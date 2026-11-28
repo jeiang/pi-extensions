@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import codemode from "../extensions/codemode/index.ts";
-import guards, { branchSwitch, commandViolation, maskSecrets, restrictedFolder, switchesBranch, switchViolation, writesInto } from "../extensions/guards/index.ts";
+import guards, { branchSwitch, commandViolation, maskSecrets, restrictedFolder, switchesBranch, switchViolation, usesSudo, writesInto } from "../extensions/guards/index.ts";
 import lsp from "../extensions/lsp/index.ts";
 import { storePreview } from "../extensions/lsp/edits.ts";
 import workspace from "../extensions/workspace/index.ts";
@@ -41,6 +41,15 @@ test("allows ordinary installs and git commands", () => {
 		"git commit -m 'fix: amend parser'",
 	]) {
 		assert.equal(commandViolation(command), undefined, command);
+	}
+});
+
+test("finds sudo however it is wrapped, not words that only contain it", () => {
+	for (const command of ["sudo systemctl restart nginx", "ls && sudo -n true", "bash -c 'sudo rm x'", "/run/wrappers/bin/sudo true", "doas ls", "run0 id", "pkexec id", "x |sudo tee f"]) {
+		assert.equal(usesSudo(command), true, command);
+	}
+	for (const command of ["cat /etc/sudoers", "visudo-check", "nixos-rebuild switch --sudo", "pseudo x", "ls sudo.conf"]) {
+		assert.equal(usesSudo(command), false, command);
 	}
 });
 
