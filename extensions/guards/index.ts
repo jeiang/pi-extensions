@@ -167,18 +167,28 @@ const ALLOW = "Allow";
 const DENY = "Deny";
 const DENY_WITH_REASON = "Deny with a reason";
 
-type Verdict = { allowed: true } | { allowed: false; why: string };
+type Verdict = { allowed: true; choice: string } | { allowed: false; why: string };
 
-async function ask(ctx: ExtensionContext, title: string, detail: string): Promise<Verdict> {
+async function ask(ctx: ExtensionContext, title: string, detail: string, allows: string[] = [ALLOW]): Promise<Verdict> {
 	if (!ctx.hasUI) return { allowed: false, why: "No user is attached to approve it." };
 	const started = Date.now();
-	const choice = await ctx.ui.select(`${title}\n\n${detail}`, [ALLOW, DENY, DENY_WITH_REASON], { timeout: WAIT_SECONDS * 1000 });
-	if (choice === ALLOW) return { allowed: true };
+	const choice = await ctx.ui.select(`${title}\n\n${detail}`, [...allows, DENY, DENY_WITH_REASON], { timeout: WAIT_SECONDS * 1000 });
+	if (choice !== undefined && allows.includes(choice)) return { allowed: true, choice };
 	// Escape also returns nothing; only a dialog that ran its full time went unanswered.
 	if (choice === undefined && Date.now() - started >= WAIT_SECONDS * 1000 - 500)
 		return { allowed: false, why: `Nobody answered within ${WAIT_SECONDS} seconds; the user may be away. Do not retry it; leave it for the user.` };
 	const reason = choice === DENY_WITH_REASON ? (await ctx.ui.input("Why is it denied? The agent sees this.", "", { timeout: WAIT_SECONDS * 1000 }))?.trim() : undefined;
 	return { allowed: false, why: reason ? `The user denied it: ${reason}` : "The user denied it." };
+}
+
+const SUDO_GRANT_MINUTES = 60;
+const ALLOW_SUDO_TIMED = `Allow sudo for the next ${SUDO_GRANT_MINUTES} minutes`;
+const ALLOW_SUDO_SESSION = "Allow sudo for this session";
+const SUDO = "Running a command as root needs the user's approval.";
+
+/** Whether `command` elevates anywhere in its text, quoted `bash -c` bodies included, so wrapping it does not hide it. */
+export function usesSudo(command: string): boolean {
+	return /(^|[^\w.-])(sudo|doas|run0|pkexec)(\s|$)/.test(command);
 }
 
 const block = (why: string, guidance: string) => ({ block: true as const, reason: `${why} ${guidance}` });
@@ -191,6 +201,7 @@ export function guardsPrompt(): string {
 		"- Permanent installs (brew or port install, npm -g, cargo or go install, pip --user, pipx, uv tool, nix profile, nix-env). Use nix shell, nix run, or the devshell.",
 		"- History rewrites: git commit --amend, rebase, reset --hard/--soft/--keep/--merge or to HEAD~, force pushes.",
 		"- Switching the main checkout off its branch, or checking out the default branch anywhere else. Other branch switches in a worktree are fine; fast-forward the default branch with worktree ff_main.",
+		`- sudo, doas, run0, pkexec. The user may allow it once, for ${SUDO_GRANT_MINUTES} minutes, or for the session. Once allowed, sudo over ssh on the NixOS hosts needs no password; elsewhere, without tty it fails at once.`,
 		`- Restricted folders: ${folders}.`,
 		"A denial is final for this request: do not retry it another way. Follow the reason the user gave.",
 	].join("\n");
@@ -200,6 +211,30 @@ const STATE = "guards";
 
 export default function (pi: ExtensionAPI) {
 	let enabled = true;
+	/** Until when sudo runs without asking, in ms since the epoch; the grant lives only in this process. */
+	let sudoUntil = 0;
+	let sudoAsking: Promise<Verdict> | undefined;
+	const allowSudo = async (ctx: ExtensionContext, command: string): Promise<Verdict> => {
+		// Parallel commands wait for the open dialog, so one grant answers them all.
+		while (sudoAsking) await sudoAsking;
+		if (Date.now() < sudoUntil) return { allowed: true, choice: ALLOW };
+		sudoAsking = ask(ctx, "Allow sudo?", command, [ALLOW, ALLOW_SUDO_TIMED, ALLOW_SUDO_SESSION]);
+		try {
+			const verdict = await sudoAsking;
+			if (verdict.allowed && verdict.choice !== ALLOW) {
+				sudoUntil = verdict.choice === ALLOW_SUDO_SESSION ? Number.POSITIVE_INFINITY : Date.now() + SUDO_GRANT_MINUTES * 60_000;
+				const until = new Date(sudoUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+				ctx.ui.setStatus(`${STATE}-sudo`, verdict.choice === ALLOW_SUDO_SESSION ? "sudo allowed" : `sudo allowed until ${until}`);
+			}
+			return verdict;
+		} finally {
+			sudoAsking = undefined;
+		}
+	};
+	pi.on("session_start", (_event, ctx) => {
+		sudoUntil = 0;
+		ctx.ui.setStatus(`${STATE}-sudo`, undefined);
+	});
 	const restore = (_event: unknown, ctx: ExtensionContext) => {
 		const saved = ctx.sessionManager
 			.getBranch()
@@ -212,7 +247,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_tree", restore);
 
 	pi.registerCommand(STATE, {
-		description: "Show or change the install, history, branch, and folder guards for this session: /guards [on|off]",
+		description: "Show or change the install, history, branch, sudo, and folder guards for this session: /guards [on|off]",
 		getArgumentCompletions: (prefix) => ["on", "off"].filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value })),
 		handler: async (args, ctx) => {
 			const arg = args.trim();
@@ -238,6 +273,10 @@ export default function (pi: ExtensionAPI) {
 			if (violation) {
 				const verdict = await ask(ctx, "Allow blocked command?", `${violation}\n\n${command}`);
 				if (!verdict.allowed) return block(verdict.why, violation);
+			}
+			if (usesSudo(command)) {
+				const verdict = await allowSudo(ctx, command);
+				if (!verdict.allowed) return block(verdict.why, SUDO);
 			}
 			// A command on another host runs elsewhere, so a path in it is not a local folder.
 			if (typeof input.host === "string" && input.host.trim() !== "") return;

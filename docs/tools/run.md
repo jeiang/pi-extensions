@@ -6,7 +6,7 @@ Run one command: locally in bash inside the directory's devshell, or with `host`
 - `bash`, `sh`, `ssh host cmd`, `nix develop .#name -c cmd` → run(cmd, { host, devshell })
 - `cmd | head`, `cmd | tail` → run(cmd, { tail: N }), then read the log
 - `cmd &`, `sleep N; check`, `pkill` → run(cmd, { background: true }) and job wait/kill
-- `sudo` without a terminal → fails at once; ask the user, or tty: true when they are there
+- `sudo` → asks the user first; over ssh to a NixOS host it then needs no password, elsewhere without a terminal it fails at once (tty: true when the user is there)
 
 ## Examples
 ```js
