@@ -11,6 +11,7 @@ import { sessionDir } from "../workspace/cwd.ts";
 import { readableJson } from "../workspace/readable.ts";
 import { registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
+import { registerWakeRenderer } from "../workspace/wake.ts";
 
 const run = promisify(execFile);
 const POLL_MS = 15_000;
@@ -307,6 +308,7 @@ export default function (pi: ExtensionAPI) {
 	const shutdown = new AbortController();
 	pi.on("session_shutdown", () => shutdown.abort());
 	registerInterrupt(pi);
+	registerWakeRenderer(pi, "github");
 
 	/** Runs a long watch until it ends or the user interrupts; then it keeps going as a job that wakes the session. */
 	const detachable = async (id: string, label: string, op: string, work: (signal: AbortSignal, attached: () => boolean) => Promise<Result>, signal: AbortSignal | undefined): Promise<Result> => {

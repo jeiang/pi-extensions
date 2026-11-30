@@ -3,6 +3,7 @@ import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition, type T
 import { readableArgs, readableJson } from "../workspace/readable.ts";
 import { inBackground, registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
+import { registerWakeRenderer } from "../workspace/wake.ts";
 
 /** A script with no `timeout_ms` gets this deadline; the runner kills it, so a stuck script cannot hold a worker. */
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
@@ -219,4 +220,5 @@ export default function (pi: ExtensionAPI) {
 	const shutdown = new AbortController();
 	pi.on("session_shutdown", () => shutdown.abort());
 	registerInterrupt(pi);
+	registerWakeRenderer(pi, "codemode-background", readableOutput);
 }
