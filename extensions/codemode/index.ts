@@ -35,12 +35,15 @@ function prelude(spill: string): string {
 	].join(" ");
 }
 
-const HELPERS = `Helpers defined in every script:
-- run(cmd, opts) → { output, stderr, exit_code, status, log, truncated, wall_time_seconds }, also for a non-zero exit; output is stdout up to 1 MiB and the log holds both streams. Chain await run(cmd).json(), .jsonErr(), .text(), or .lines(). Options: cwd, tail, check (throw on a non-zero exit), timeout (kill after N s), stdin (text), tty (a pty, for a program that refuses without one), devshell (a named flake devshell), host and ssh (run on another machine over one shared connection).
+/** The helper docs; `callable` names the tools this session can reach, so the guideline names only those. */
+function helpers(callable: string[]): string {
+	const covered = ["github", "nix"].filter((name) => callable.includes(name));
+	return `Helpers defined in every script:
+- run(cmd, opts) → { output, stderr, exit_code, status, log, truncated, wall_time_seconds }, also for a non-zero exit; output is stdout up to 1 MiB and the log holds both streams. Chain await run(cmd).json(), .jsonErr(), .text(), or .lines(). Options: cwd, tail, check (throw on a non-zero exit), timeout (kill after N s), stdin (text), tty (a pty, for a program that refuses without one), devshell (a named flake devshell), host and ssh (run on another machine over one shared connection). The raw tool takes one object instead: tools.run({ command, ...opts }).
 - A command still running after wait_seconds (default 120), on a wait_on match, or at once with background: true returns a handle { job, status: "running", output }: handle.wait({ wait_on, wait_seconds }), read(), write(text) (start it with interactive: true), kill(). tools.job reaches the same jobs, background subagents, and scripts; you are woken when one exits. tools.transfer copies files to or from a host.
 - fs: text(path) → raw file text; rows(path, from = 1, count = 200) → numbered window; write(path, content); glob(pattern); ls(path) → names.
 - Text: lines(text) · page(text, from, count) · count(items, key?) → sorted [value, n] · unique · sum · median · p95.
-- put(key, value) / get(key): JSON state across scripts. Above 64 KiB it spills to a file and returns that path; load()/store() stay for small values, at most 256 KiB each and 1 MiB together.
+- await put(key, value) / await get(key): JSON state across scripts; both return promises. Above 64 KiB put spills to a file and returns that path; load()/store() stay for small values, at most 256 KiB each and 1 MiB together.
 - tools.<tool>.<op>(args) calls a tool that takes an op or action: tools.github.pr_view({ pr: "12" }) is tools.github({ op: "pr_view", pr: "12" }).
 - settle(promises) → each value, or "Error: …". mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes; raise it on the first line with \`// @options: {"timeout_ms": N}\`.
@@ -50,8 +53,7 @@ The script is the program; a command runs one external program:
 - One program per run(). Independent commands go in separate calls under settle(), so each keeps its own exit code and output and one failure does not hide the rest.
 - Filter, count, sort, and join in JS, not with \`;\` chains or pipes into head, tail, grep, sort, awk, or jq. For a --json command, reach for run(cmd).json().
 - Keep intermediate results in variables, or in put()/get() across scripts.
-- Declared tools work here too. Use tools.github and tools.nix instead of the gh and nix commands they cover.
-- Return only what you need to see.
+${covered.length ? `- Declared tools work here too. Use ${covered.map((name) => `tools.${name}`).join(" and ")} instead of the ${covered.map((name) => (name === "github" ? "gh" : name)).join(" and ")} commands they cover.\n` : ""}- Return only what you need to see.
 
 \`\`\`js
 const [log, status, top, readme] = await settle([
@@ -72,6 +74,7 @@ if (r.exit_code === 0) return "tests pass";
 const { lines: failures } = await tools.grep({ pattern: "FAIL|Error", path: r.log, context: 2 });
 return { tail: r.output, failures: failures.map((l) => l.text) };
 \`\`\``;
+}
 
 const GUIDELINE =
 	"Run commands through codemode and write the work as a JS program: one external program per run(), independent commands in parallel with settle(), output filtered and joined in JS instead of pipes, `;` chains, or /tmp files.";
@@ -166,7 +169,7 @@ export default function (pi: ExtensionAPI) {
 					const description = result.descriptions?.[original.name];
 					return {
 						...result,
-						...(description ? { descriptions: { ...result.descriptions, [original.name]: `${description}\n\n${HELPERS}` } } : {}),
+						...(description ? { descriptions: { ...result.descriptions, [original.name]: `${description}\n\n${helpers(loadout.callable.map((tool) => tool.name))}` } } : {}),
 						hiddenDeclarations: [...(result.hiddenDeclarations ?? []), ...scriptOnly],
 					};
 				}
