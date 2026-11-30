@@ -195,7 +195,7 @@ const block = (why: string, guidance: string) => ({ block: true as const, reason
 
 /** What the agent is told up front, so it avoids the calls that stop for the user. */
 export function guardsPrompt(): string {
-	const folders = RESTRICTED.map((folder) => (folder.readable ? `${folder.path} (writes only; reading is fine)` : folder.path)).join(", ");
+	const folders = RESTRICTED.map((folder) => `${folder.path} (${folder.readable ? "writes only; reading is fine" : "reads and writes"})`).join(", ");
 	return [
 		`These calls stop and wait for the user's approval; unattended, they are denied after ${WAIT_SECONDS} seconds. Avoid them, or ask the user first:`,
 		"- Permanent installs (brew or port install, npm -g, cargo or go install, pip --user, pipx, uv tool, nix profile, nix-env). Use nix shell, nix run, or the devshell.",

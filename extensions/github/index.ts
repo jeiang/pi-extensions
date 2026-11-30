@@ -16,6 +16,9 @@ import { registerWakeRenderer } from "../workspace/wake.ts";
 const run = promisify(execFile);
 const POLL_MS = 15_000;
 const LOG_LINES = 80;
+/** How long run_watch waits for a commit's first run to register, and how often it looks. */
+const REGISTER_MS = 120_000;
+const REGISTER_POLL_MS = 5_000;
 
 interface Step {
 	name: string;
@@ -492,24 +495,35 @@ export default function (pi: ExtensionAPI) {
 					break;
 			}
 
-			let ids: string[];
+			let ids: string[] = [];
+			let sha: string | undefined;
 			let label: string;
 			if (input.run) {
 				ids = [input.run];
 				label = `run_watch ${input.run}`;
 			} else {
-				// A PR's runs are its head commit's; a ref resolves locally, or on GitHub for another repository.
-				const sha = input.pr
+				// A PR's runs are its head commit's; a named ref resolves on GitHub, so a stale local branch cannot stand in for it.
+				const remote = (ref: string) => gh<{ sha: string }>(target, ["api", `repos/{owner}/{repo}/commits/${encodeURIComponent(ref)}`]).then((c) => c.sha);
+				const local = async (ref: string) => (await run("git", ["rev-parse", ref], { cwd })).stdout.trim();
+				sha = input.pr
 					? (await fetchPr(input.pr)).headRefOid
 					: input.repo
-						? (await gh<{ sha: string }>(target, ["api", `repos/{owner}/{repo}/commits/${encodeURIComponent(input.ref ?? "HEAD")}`])).sha
-						: (await run("git", ["rev-parse", input.ref ?? "HEAD"], { cwd })).stdout.trim();
-				const listed = await gh<{ databaseId: number }[]>(target, ["run", "list", "--commit", sha, "--json", "databaseId"]);
-				ids = listed.map((r) => String(r.databaseId));
+						? await remote(input.ref ?? "HEAD")
+						: input.ref
+							? await remote(input.ref).catch(() => local(input.ref as string))
+							: await local("HEAD");
 				label = `run_watch ${input.pr ? `PR ${input.pr}` : (input.ref ?? "HEAD")}`;
-				if (ids.length === 0) return reply(op, `No runs for ${sha} yet.`, { conclusion: "none", runs: [] });
 			}
 			return detachable(id, label, op, async (watchSignal, attached) => {
+				// A just-pushed commit's runs take a moment to register, so wait a while for the first one.
+				const registerBy = Date.now() + REGISTER_MS;
+				while (sha && ids.length === 0 && !watchSignal.aborted) {
+					const listed = await gh<{ databaseId: number }[]>(target, ["run", "list", "--commit", sha, "--json", "databaseId"]);
+					ids = listed.map((r) => String(r.databaseId));
+					if (ids.length > 0) break;
+					if (Date.now() >= registerBy) return reply(op, `No runs for ${sha} after ${REGISTER_MS / 1000}s.`, { conclusion: "none", runs: [] });
+					await sleep(REGISTER_POLL_MS, undefined, { signal: watchSignal }).catch(() => undefined);
+				}
 				let runs: RunView[] = [];
 				while (!watchSignal.aborted) {
 					runs = await Promise.all(ids.map((runId) => gh<RunView>(target, ["run", "view", runId, "--json", RUN_FIELDS])));
