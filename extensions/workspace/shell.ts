@@ -142,11 +142,10 @@ const jobParams = Type.Object({
 });
 type JobParams = Static<typeof jobParams>;
 
-/** The last `lines` lines of `output`, and whether that left anything out. */
-export function lastLines(output: string, lines: number) {
-	const rows = output.replace(/\n$/, "").split("\n");
-	const shown = rows.slice(-Math.max(1, Math.floor(lines)));
-	return { content: shown.join("\n"), truncated: shown.length < rows.length };
+/** The last `lines` lines of `output`, cut to `maxBytes` (pi's default when omitted), and whether that left anything out. */
+export function lastLines(output: string, lines: number, maxBytes?: number) {
+	const { content, truncated } = truncateTail(output.replace(/\n$/, ""), { maxLines: Math.max(1, Math.floor(lines)), ...(maxBytes ? { maxBytes } : {}) });
+	return { content, truncated };
 }
 
 const shellOutputSchema = Type.Object({
@@ -461,7 +460,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		const base = finished(job, input.tail);
 		const stdout = job.stdout ?? readLog(job);
 		// `tail` is the agent's own cut; truncated says whether this output left out any of stdout.
-		const shown = input.tail === undefined ? truncateTail(stdout, { maxBytes: STRUCTURED_MAX_BYTES, maxLines: Number.MAX_SAFE_INTEGER }) : lastLines(stdout, input.tail);
+		const shown = input.tail === undefined ? truncateTail(stdout, { maxBytes: STRUCTURED_MAX_BYTES, maxLines: Number.MAX_SAFE_INTEGER }) : lastLines(stdout, input.tail, STRUCTURED_MAX_BYTES);
 		const killed = job.status === "killed" && input.timeout !== undefined ? `Killed after the ${input.timeout}s timeout.` : "";
 		const structuredContent: ShellResult = {
 			...shape(job, shown.content),
