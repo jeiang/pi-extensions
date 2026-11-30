@@ -1,8 +1,36 @@
 {
   lib,
-  stdenvNoCC,
+  stdenv,
   fetchurl,
   makeWrapper,
+  autoPatchelfHook,
+  alsa-lib,
+  at-spi2-atk,
+  cairo,
+  cups,
+  dbus,
+  expat,
+  gdk-pixbuf,
+  glib,
+  gtk3,
+  libdrm,
+  libgbm,
+  libGL,
+  libpulseaudio,
+  libx11,
+  libxcb,
+  libxcomposite,
+  libxdamage,
+  libxext,
+  libxfixes,
+  libxkbcommon,
+  libxrandr,
+  libxshmfence,
+  nspr,
+  nss,
+  pango,
+  systemd,
+  vulkan-loader,
 }: let
   version = "0.16.4";
   sources = {
@@ -19,9 +47,9 @@
       hash = "sha256-/muPBWrrhkgi5JRqwbaUH7qL8XzbAB71rRkSe8R3LTA=";
     };
   };
-  source = sources.${stdenvNoCC.hostPlatform.system} or (throw "terminal-browser: unsupported system ${stdenvNoCC.hostPlatform.system}");
+  source = sources.${stdenv.hostPlatform.system} or (throw "terminal-browser: unsupported system ${stdenv.hostPlatform.system}");
 in
-  stdenvNoCC.mkDerivation {
+  stdenv.mkDerivation {
     pname = "terminal-browser";
     inherit version;
 
@@ -30,10 +58,40 @@ in
       inherit (source) hash;
     };
 
-    nativeBuildInputs = [makeWrapper];
+    nativeBuildInputs = [makeWrapper] ++ lib.optional stdenv.hostPlatform.isLinux autoPatchelfHook;
+
+    # The Electron libraries nixpkgs' electron-bin links against.
+    buildInputs = lib.optionals stdenv.hostPlatform.isLinux [
+      alsa-lib
+      at-spi2-atk
+      cairo
+      cups
+      dbus
+      expat
+      gdk-pixbuf
+      glib
+      gtk3
+      libdrm
+      libgbm
+      libx11
+      libxcb
+      libxcomposite
+      libxdamage
+      libxext
+      libxfixes
+      libxkbcommon
+      libxrandr
+      libxshmfence
+      nspr
+      nss
+      pango
+      (lib.getLib stdenv.cc.cc)
+    ];
+    # Chromium dlopens these instead of linking them.
+    runtimeDependencies = lib.optionals stdenv.hostPlatform.isLinux [libGL libpulseaudio systemd vulkan-loader];
 
     # The macOS app bundle is code-signed; fixup would rewrite its binaries and break the signature.
-    dontFixup = stdenvNoCC.hostPlatform.isDarwin;
+    dontFixup = stdenv.hostPlatform.isDarwin;
 
     installPhase = ''
       runHook preInstall
