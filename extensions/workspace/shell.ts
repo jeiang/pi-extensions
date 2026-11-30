@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, write, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -26,6 +27,7 @@ const TAIL_LINES = 30;
 const STDERR_MAX_BYTES = 256 * 1024;
 /** A pipe write that waits off the event loop, so a full pipe never freezes the session. */
 const writeFd = promisify(write);
+const execRemote = promisify(execFile);
 const quotePath = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
 
 /** The command under a pty, so a program that insists on a terminal (sudo) can prompt. The inner shell writes its pid, which is its session's id too. */
@@ -49,6 +51,17 @@ export function jobCommand(command: string, errFile: string, tty: boolean, pidFi
 	const wrapped = `{ ${body}\n} 2> ${quotePath(errFile)}${stdinFile ? ` < ${quotePath(stdinFile)}` : ""}`;
 	return tty ? ttyCommand(wrapped, undefined, pidFile) : wrapped;
 }
+/**
+ * A command for a host that records its shell's pid, so a kill can end its ssh session's process group:
+ * without a pty, the remote command outlives the local ssh that started it.
+ */
+export function remoteJob(command: string, pidFile: string): string {
+	return `echo $$ > ${pidFile}\ntrap "rm -f ${pidFile}" EXIT\n${command}`;
+}
+/** Ends the process group of the remote shell that `remoteJob` started. */
+export function remoteKill(pidFile: string): string {
+	return `[ -s ${pidFile} ] && kill -TERM -- "-$(ps -o pgid= -p "$(cat ${pidFile})" | tr -d ' ')" 2>/dev/null; rm -f ${pidFile}`;
+}
 const MAX_WAKES = 5;
 /** pi's limit on the `output` codemode scripts get from `bash`. */
 const STRUCTURED_MAX_BYTES = 1024 * 1024;
@@ -69,6 +82,8 @@ interface Job {
 	stderr?: string;
 	/** A tty job's shell writes its pid here; it is the session `script`(1) made. */
 	pidFile?: string;
+	/** The local command that ends a host job's remote process group. */
+	remoteStop?: string;
 	/** `overwrite`: the line replaces the one before it, as after a carriage return. */
 	listeners: Set<(line: string, overwrite: boolean) => void>;
 	done: Promise<void>;
@@ -207,6 +222,7 @@ interface StartOptions {
 	stdin?: string;
 	interactive?: boolean;
 	devshell?: string;
+	remoteStop?: string;
 }
 
 export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
@@ -293,7 +309,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			if (overwrite && line === "") return;
 			for (const listener of listeners) listener(line, overwrite);
 		};
-		const job: Job = { id, command: label, log, started: Date.now(), status: "running", controller, cursor: 0, listeners, pidFile, done: Promise.resolve(), stdin: stdinFd };
+		const job: Job = { id, command: label, log, started: Date.now(), status: "running", controller, cursor: 0, listeners, pidFile, remoteStop: start.remoteStop, done: Promise.resolve(), stdin: stdinFd };
 		job.done = ops
 			.exec(jobCommand(command, errFile, tty, pidFile, stdinFile), cwd, {
 				signal: controller.signal,
@@ -436,6 +452,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 				// It exited between the read and the signal.
 			}
 		}
+		if (job.remoteStop) await execRemote("bash", ["-c", job.remoteStop], { timeout: 5000 }).catch(() => undefined);
 		job.controller.abort();
 		if (pty === undefined && job.pidFile) {
 			// `script`(1) may still be starting the pty's shell; one that writes its pid after the abort is still ours.
@@ -495,9 +512,10 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			if (input.host !== undefined && !input.host.trim()) throw new Error("host is empty; leave it out to run locally.");
 			if (input.ssh && !input.host) throw new Error("ssh options need a host.");
 			if (input.host && input.devshell) throw new Error("devshell applies to local commands; a host runs its own shell.");
-			const command = input.host
-				? await options.sshCommand({ host: input.host, command: input.command, cwd: input.cwd, tty: input.tty, stdin: input.stdin !== undefined || input.interactive, ssh: input.ssh })
-				: input.command;
+			// A run on a host records its remote pid in a file named for this job, so stop can end it there.
+			const remotePid = input.host ? `/tmp/pi-run-${randomBytes(8).toString("hex")}` : undefined;
+			const ssh = (command: string, cwd?: string, tty?: boolean, stdin?: boolean) => options.sshCommand({ host: input.host as string, command, cwd, tty, stdin, ssh: input.ssh });
+			const command = remotePid ? await ssh(remoteJob(input.command, remotePid), input.cwd, input.tty, input.stdin !== undefined || input.interactive) : input.command;
 			const label = input.host ? `${input.host}${input.cwd ? ` (in ${input.cwd})` : ""}: ${input.command}` : input.command;
 			const job = await start(command, input.host ? dirOf() : dirOf(input.cwd), {
 				label,
@@ -505,6 +523,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 				stdin: input.stdin,
 				interactive: input.interactive,
 				devshell: input.devshell,
+				...(remotePid ? { remoteStop: await ssh(remoteKill(remotePid)) } : {}),
 			});
 			if (input.timeout !== undefined) {
 				const timer = setTimeout(() => void stop(job), input.timeout * 1000);
