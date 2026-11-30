@@ -25,7 +25,8 @@ Prefer a page's WebMCP tool when it covers the task. Confirm consequential
 actions with the user before invoking them.
 
 The extension clears the agent overlay when the run ends and closes its Rex
-floating pane when the session ends. It leaves non-Rex splits open.
+floating pane when the session ends. `close` closes that pane early. It leaves
+non-Rex splits open; use `tab close` to close their active tab.
 
 ## Errors
 - No compatible terminal: use a terminal with kitty graphics and split support.
