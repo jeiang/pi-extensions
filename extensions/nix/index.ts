@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { relative, resolve } from "node:path";
-import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { type AgentToolResult, type ExtensionAPI, keyHint } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { sessionDir } from "../workspace/cwd.ts";
+import { readableJson } from "../workspace/readable.ts";
 
 const SEARCH_API = "https://search.nixos.org/backend";
 // The public credentials search.nixos.org's own frontend sends.
@@ -14,6 +16,8 @@ const MAX_TEXT = 20_000;
 /** A build log per output; the tail is what matters and the whole result stays readable. */
 const LOG_TEXT = 8_000;
 const MAX_SHOWN_DRVS = 300;
+/** Result lines a collapsed row shows, as pi's default tool row does. */
+const PREVIEW_LINES = 10;
 /** Derivations that take long to build from source; a hint beside nixpkgs' big-parallel feature. */
 const HEAVY_NAME = /^(gcc|clang|llvm|rustc|ghc|linux|chromium|firefox|thunderbird|webkitgtk|qtbase|qtwebengine|electron|libreoffice|nodejs|openjdk|zulu|go|swift)(-|$)/;
 
@@ -684,6 +688,14 @@ export default function (pi: ExtensionAPI) {
 			// SAFETY: every field is JSON from nix, NixHub, or search.nixos.org; option values and eval results are typed unknown only because they are arbitrary JSON.
 			const structuredContent = output as unknown as AgentToolResult<undefined>["structuredContent"];
 			return { content: [{ type: "text", text: render(output) }], details: undefined, structuredContent };
+		},
+		renderResult(result, { expanded }, theme) {
+			const raw = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+			const lines = (readableJson(raw) ?? raw).split("\n");
+			const shown = expanded ? lines : lines.slice(0, PREVIEW_LINES);
+			const hidden = lines.length - shown.length;
+			const more = hidden > 0 ? [`${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`] : [];
+			return new Text([...shown.map((line) => theme.fg("toolOutput", line)), ...more].join("\n"), 0, 0);
 		},
 	});
 }

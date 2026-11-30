@@ -8,6 +8,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { formatDuration } from "../turn-time/index.ts";
 import { sessionDir } from "../workspace/cwd.ts";
+import { readableJson } from "../workspace/readable.ts";
 import { registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
 
@@ -530,9 +531,13 @@ export default function (pi: ExtensionAPI) {
 				return { ...reply(op, text, { conclusion, runs: runsOf(runs), ...(failedLog ? { failed_log: failedLog } : {}) }, runs), isError: Boolean(failure) };
 			}, signal);
 		},
-		renderResult(result, options, theme) {
+		renderResult(result, options, theme, context) {
 			const runs = result.details?.runs ?? [];
-			if (runs.length === 0) return new Text(result.content.map((part) => (part.type === "text" ? part.text : "")).join(""), 0, 0);
+			if (runs.length === 0) {
+				const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+				// A repo_file that happens to be JSON stays as written.
+				return new Text((context.args.op !== "repo_file" && readableJson(text)) || text, 0, 0);
+			}
 			return new Text(renderRuns(runs, theme, options.expanded), 0, 0);
 		},
 	});
