@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
-import { relative, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { type AgentToolResult, type ExtensionAPI, keyHint } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
@@ -555,10 +556,14 @@ async function cache(input: Params, flake: string, cwd: string, signal: AbortSig
 }
 
 async function inputs(input: Params, flakeDir: string, signal: AbortSignal | undefined): Promise<Output> {
-	const expr = `let l = builtins.fromJSON (builtins.readFile ./flake.lock); in builtins.mapAttrs (n: v: if builtins.isString v then (builtins.fetchTree l.nodes.\${v}.locked).outPath else null) l.nodes.\${l.root}.inputs`;
+	// A flake whose inputs come from tack pins (.tack) has an empty root in flake.lock.
+	const tack = existsSync(join(flakeDir, ".tack", "default.nix"));
+	const expr = tack
+		? `builtins.mapAttrs (n: v: if builtins.isAttrs v && v ? outPath then toString v.outPath else null) (import ./.tack {})`
+		: `let l = builtins.fromJSON (builtins.readFile ./flake.lock); in builtins.mapAttrs (n: v: if builtins.isString v then (builtins.fetchTree l.nodes.\${v}.locked).outPath else null) l.nodes.\${l.root}.inputs`;
 	const all = JSON.parse(await nixOk(["eval", "--impure", "--json", "--expr", expr], flakeDir, signal)) as Record<string, string | null>;
-	const list = Object.entries(all).flatMap(([name, path]) => (path ? [{ name, path }] : []));
-	if (!input.input) return { action: "inputs", inputs: list, note: "Inputs that follow another input are left out." };
+	const list = Object.entries(all).flatMap(([name, path]) => (path && !name.startsWith("_") ? [{ name, path }] : []));
+	if (!input.input) return { action: "inputs", inputs: list, note: tack ? "Inputs are tack pins; pins with no source are left out." : "Inputs that follow another input are left out." };
 	const root = list.find((entry) => entry.name === input.input)?.path;
 	if (!root) throw new Error(`No input ${input.input}; known: ${list.map((entry) => entry.name).join(", ")}.`);
 	const target = resolve(root, input.path ?? ".");
