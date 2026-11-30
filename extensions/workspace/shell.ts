@@ -12,6 +12,7 @@ import {
 import { promisify } from "node:util";
 import { type Static, Type } from "typebox";
 import { type TrackedJob, trackedJob, trackedJobs } from "./jobs.ts";
+import { registerWakeRenderer } from "./wake.ts";
 
 /** A wait with no bound of its own returns after this many seconds; the job keeps running. */
 const DEFAULT_WAIT_S = 120;
@@ -210,6 +211,7 @@ interface StartOptions {
 }
 
 export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
+	registerWakeRenderer(pi, "shell-job");
 	const jobs = new Map<string, Job>();
 	const ops = createLocalBashOperations();
 	let logDir = join(tmpdir(), "pi-shell");

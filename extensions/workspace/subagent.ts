@@ -10,6 +10,7 @@ import { readSteps, renderSteps, todoFile } from "../plan/todo.ts";
 import { addUsage } from "../footer/cost.ts";
 import { untilInterrupt } from "./interrupt.ts";
 import { claimed, trackJob } from "./jobs.ts";
+import { registerWakeRenderer } from "./wake.ts";
 
 const DEFAULT_MAX_CONCURRENT = 3;
 const DEFAULT_TIMEOUT_S = 30 * 60;
@@ -192,6 +193,7 @@ export interface SubagentOptions {
 }
 
 export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
+	registerWakeRenderer(pi, "subagent");
 	const agents = loadAgents(join(getAgentDir(), "agents"));
 	if (agents.length === 0) return;
 

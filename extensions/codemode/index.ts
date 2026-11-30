@@ -1,7 +1,9 @@
 import { stripVTControlCharacters } from "node:util";
 import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition, type ToolLoadout } from "@earendil-works/pi-coding-agent";
+import { readableArgs, readableJson } from "../workspace/readable.ts";
 import { inBackground, registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
+import { registerWakeRenderer } from "../workspace/wake.ts";
 
 /** A script with no `timeout_ms` gets this deadline; the runner kills it, so a stuck script cannot hold a worker. */
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
@@ -113,6 +115,19 @@ function spillDir(ctx: { sessionManager: { getSessionFile(): string | undefined 
 	return file ? `${file.replace(/\.jsonl$/, "")}/spill` : "";
 }
 
+/** Script output with each JSON item, between the `==> text N/M <==` headers, shown as a tree. */
+export function readableOutput(text: string): string {
+	return text
+		.split(/(?=^==> text \d+\/\d+ <==$|^<console_output>$)/m)
+		.map((part) => {
+			const head = /^==> text \d+\/\d+ <==\n/.exec(part)?.[0] ?? "";
+			const body = part.slice(head.length).trimEnd();
+			const shown = readableJson(body);
+			return shown === undefined ? part : `${head}${shown}${part.slice(head.length + body.length)}`;
+		})
+		.join("");
+}
+
 /** Script-only tools listed first in the codemode description; the rest follow in registration order. */
 const FIRST = ["run", "job", "transfer", "read_text", "find", "ls", "substitute", "tool_docs", "sleep"];
 
@@ -159,9 +174,10 @@ export default function (pi: ExtensionAPI) {
 		renderResult: original.renderResult
 			? (result, options, theme, context) => {
 					// Nested errors keep the command's ANSI codes, which reset the tool row's background.
-					const details = result.details as { calls?: { error?: string }[] } | undefined;
-					const calls = details?.calls?.map((call) => (call.error ? { ...call, error: stripVTControlCharacters(call.error) } : call));
-					return original.renderResult!(calls ? { ...result, details: { ...details, calls } } : result, options, theme, context);
+					const details = result.details as { calls?: { args: string; error?: string }[] } | undefined;
+					const calls = details?.calls?.map((call) => ({ ...call, args: readableArgs(call.args), ...(call.error ? { error: stripVTControlCharacters(call.error) } : {}) }));
+					const content = result.content.map((part) => (part.type === "text" ? { ...part, text: readableOutput(part.text) } : part));
+					return original.renderResult!({ ...result, content, ...(calls ? { details: { ...details, calls } } : {}) }, options, theme, context);
 				}
 			: undefined,
 		execute: async (id, params: { code: string }, signal, onUpdate, ctx) => {
@@ -204,4 +220,5 @@ export default function (pi: ExtensionAPI) {
 	const shutdown = new AbortController();
 	pi.on("session_shutdown", () => shutdown.abort());
 	registerInterrupt(pi);
+	registerWakeRenderer(pi, "codemode-background", readableOutput);
 }
