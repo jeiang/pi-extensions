@@ -2,7 +2,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
+import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { askAdvisor, type Review } from "../advisor/review.ts";
 import { effectsOf } from "../workspace/effects.ts";
@@ -149,7 +150,7 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		const card = notes ? `${readFileSync(file, "utf8")}\n\n---\n\n**Advisor**\n\n${notes}` : readFileSync(file, "utf8");
-		pi.sendMessage({ customType: PROPOSAL, content: card, display: true });
+		pi.sendMessage({ customType: PROPOSAL, content: card, display: true, details: { file } });
 		for (;;) {
 			const choice = await ctx.ui.select(`Plan: ${file}`, [
 				"Approve and execute here",
@@ -226,6 +227,17 @@ export default function (pi: ExtensionAPI) {
 			const verdict = !advice ? "" : !advice.answered ? " The advisor did not answer." : notes ? " The advisor left nits for the user." : " The advisor found no problems.";
 			return { content: [{ type: "text", text: `Plan ready for review: ${file}.${verdict}` }], details: { file }, usage: advice?.usage, terminate: true };
 		},
+	});
+
+	// The proposal reads like an assistant message, not the tinted box pi gives custom messages and compactions.
+	pi.registerMessageRenderer<{ file?: string }>(PROPOSAL, (message, { outputPad }, theme) => {
+		const body = typeof message.content === "string" ? message.content : message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+		const title = `${theme.fg("accent", theme.bold("Plan"))}${message.details?.file ? ` ${theme.fg("muted", message.details.file)}` : ""}`;
+		const card = new Container();
+		card.addChild(new Text(title, outputPad, 0));
+		card.addChild(new Spacer(1));
+		card.addChild(new Markdown(body, outputPad, 0, getMarkdownTheme()));
+		return card;
 	});
 
 	pi.registerCommand(ENTRY, {
