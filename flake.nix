@@ -11,6 +11,7 @@
     forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
   in {
     packages = forAllSystems (pkgs: {
+      terminal-browser = pkgs.callPackage ./nix/terminal-browser.nix {};
       default = pkgs.buildNpmPackage {
         pname = "pi-extensions";
         version = "0.1.0";
@@ -29,6 +30,8 @@
           mkdir -p $out
           cp -r extensions prompts agents skills docs package.json $out/
           if [ -d node_modules ]; then cp -r node_modules $out/; fi
+          substituteInPlace $out/extensions/browser/index.ts \
+            --replace-fail 'const BIN = "terminal-browser";' 'const BIN = "${self.packages.${pkgs.stdenv.hostPlatform.system}.terminal-browser}/bin/terminal-browser";'
           # pi-web-access reads any `data:` as an inline data URI, so Rust source like `data: &[u8]`
           # became an omission marker; a comma-less token that holds whitespace is code, not a URI.
           substituteInPlace $out/node_modules/pi-web-access/dist/index.js \
