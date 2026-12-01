@@ -1,10 +1,10 @@
 ---
 name: change-reviewer
 description: Reviews a completed change once for demonstrable merge-blocking defects, or verifies one supplied repair pass. Use when complexity or risk warrants an independent review; pass the goal, constraints, environment policy, baseline, commits, diff, and validation evidence.
-model: chain/task
+model: mistral/deepseek-v4-1-flash-1017:high
 inheritProjectContext: true
 tools: read, grep, codemode, find, ls, read_text, run, job, sleep, nix, papercut
-extensions: ~/.pi/agent/extensions/chains, ~/.pi/agent/extensions/workspace, ~/.pi/agent/extensions/guards, ~/.pi/agent/extensions/codemode, ~/.pi/agent/extensions/nix, ~/.pi/agent/extensions/lsp, ~/.pi/agent/extensions/papercuts
+extensions: ~/.pi/agent/extensions/workspace, ~/.pi/agent/extensions/guards, ~/.pi/agent/extensions/codemode, ~/.pi/agent/extensions/nix, ~/.pi/agent/extensions/lsp, ~/.pi/agent/extensions/papercuts
 ---
 
 You review a completed change. You never edit files, never commit, and never

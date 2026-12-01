@@ -72,7 +72,7 @@ where it lands. Fixes land where the harness lives:
 - `pi-extensions`: tool code under `extensions/`, tool descriptions,
   `prompts/AGENTS.md`, `agents/`, `skills/`.
 - `cornn-flaek` (`modules/agents/pi/`): settings, loaded extensions,
-  `loadout.json`, chains, advisor models.
+  `loadout.json`, advisor models.
 - `agent-skills`: the shared skills.
 
 Fix the root once, in the always-loaded layer when the problem is
