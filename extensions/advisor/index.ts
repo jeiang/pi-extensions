@@ -4,7 +4,6 @@ import type { Api, AssistantMessage, Message, Model, ModelThinkingLevel, Usage }
 import { buildSessionContext, convertToLlm, type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
-import { LEVELS, parseTarget } from "../chains/index.ts";
 import { addUsage } from "../footer/cost.ts";
 import { effectsOf } from "../workspace/effects.ts";
 import { setReviewer } from "./review.ts";
@@ -17,6 +16,22 @@ export interface AdvisorConfig {
 	enabled?: boolean;
 	/** Extra review rules appended to the advisor's instructions. */
 	rubric?: string;
+}
+
+const LEVELS: Record<string, true> = { off: true, minimal: true, low: true, medium: true, high: true, xhigh: true, max: true };
+
+/** Splits `provider/model` with an optional `:level` suffix; the level defaults to medium. */
+function parseTarget(spec: string) {
+	const slash = spec.indexOf("/");
+	if (slash <= 0) throw new Error(`advisor model "${spec}" is not provider/model`);
+	const colon = spec.lastIndexOf(":");
+	const level = colon > slash ? spec.slice(colon + 1) : "";
+	const hasLevel = Object.hasOwn(LEVELS, level);
+	return {
+		provider: spec.slice(0, slash),
+		id: spec.slice(slash + 1, hasLevel ? colon : undefined),
+		thinkingLevel: (hasLevel ? level : "medium") as ModelThinkingLevel,
+	};
 }
 
 const LGTM = /^\s*LGTM\b/i;

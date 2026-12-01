@@ -92,9 +92,8 @@ export default function (pi: ExtensionAPI) {
 
 	const segments = (ctx: ExtensionContext, theme: Theme, statuses: ReadonlyMap<string, string>, fallbackBranch: string | null): string[] => {
 		const out: string[] = [];
-		const model = ctx.model ? (ctx.model.provider === "chain" ? `chain/${ctx.model.id}` : ctx.model.id) : "no model";
-		// A chain sets the thinking level per target, so the session level says nothing.
-		out.push(ctx.model?.provider === "chain" ? theme.fg("accent", model) : `${theme.fg("accent", model)} ${theme.fg("muted", THINKING[pi.getThinkingLevel()] ?? "")}`);
+		const model = ctx.model?.id ?? "no model";
+		out.push(`${theme.fg("accent", model)} ${theme.fg("muted", THINKING[pi.getThinkingLevel()] ?? "")}`);
 
 		const dir = sessionDir(ctx);
 		const home = homedir();
