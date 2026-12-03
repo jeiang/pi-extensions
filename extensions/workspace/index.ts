@@ -21,6 +21,7 @@ import { shareEditStore } from "./mutation.ts";
 import { readTextTool, structuredFind, structuredLs } from "./listing.ts";
 import { registerShell } from "./shell.ts";
 import { registerSsh } from "./ssh.ts";
+import { LINK_ENV, registerChildLink } from "./link.ts";
 import { registerSubagent } from "./subagent.ts";
 import { substituteTool } from "./substitute.ts";
 import {
@@ -161,6 +162,8 @@ export default function (pi: ExtensionAPI) {
 	const ssh = registerSsh(pi, () => env(cwd()), (path) => cwd(path));
 	registerShell(pi, { cwd, env, devshellError: (dir, name) => devshellErrors.get(name ? `${dir}#${name}` : dir), sshCommand: ssh.command });
 	registerSubagent(pi, { cwd: () => cwd(), env });
+	const link = process.env[LINK_ENV];
+	if (link) registerChildLink(pi, link);
 	registerInterrupt(pi);
 	pi.registerTool({
 		name: "sleep",

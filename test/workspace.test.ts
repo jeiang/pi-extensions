@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { cacheUsable, fromNulEnv } from "../extensions/workspace/devshell.ts";
 import workspace from "../extensions/workspace/index.ts";
+import { launchScript } from "../extensions/workspace/pane.ts";
 import { jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound } from "../extensions/workspace/shell.ts";
 import { childArgs, loadAgents, sessionDigest, sessionExists, sessionTail } from "../extensions/workspace/subagent.ts";
 import { carryChanges, createWorktree, fastForwardBranch, pruneWorktrees, remapPath, removeWorktree } from "../extensions/workspace/worktree.ts";
@@ -511,4 +512,21 @@ test("a carriage-return progress line updates in place in the live view", async 
 test("a cached devshell that names a store path the store lost is a miss", () => {
 	assert.equal(cacheUsable({ PATH: "/usr/bin:/bin" }), true);
 	assert.equal(cacheUsable({ PATH: "/nix/store/00000000000000000000000000000000-gone/bin" }), false);
+});
+
+test("a pane's launch script passes hostile arguments and environment through the shell unchanged", () => {
+	const dir = mkdtempSync(join(tmpdir(), "ws-pane-"));
+	const events = join(dir, "it's events");
+	const hostile = "a'b \"$(touch " + join(dir, "pwned") + ")\" `id` $HOME\nline two";
+	const launch = launchScript(["printf", "%s|%s", hostile, "end"], { KEEP: hostile, "BAD NAME": "x", REX_BLOCK: "parent", OSC7577_TOKEN: "parent" }, events);
+	const file = join(dir, "launch.sh");
+	writeFileSync(file, launch.script);
+	writeFileSync(`${file}.env`, `${launch.env}printf '%s' "$KEEP" > "$0.kept"; printf '%s' "\${REX_BLOCK-unset}\${OSC7577_TOKEN-unset}" > "$0.terminal"\n`);
+	const out = execFileSync("/bin/sh", [file], { env: { PATH: process.env.PATH }, encoding: "utf8" });
+	assert.equal(out, `${hostile}|end`);
+	assert.equal(readFileSync(`${file}.kept`, "utf8"), hostile);
+	assert.equal(readFileSync(`${file}.terminal`, "utf8"), "unsetunset");
+	assert.equal(existsSync(join(dir, "pwned")), false);
+	assert.equal(existsSync(`${file}.env`), false);
+	assert.equal(readFileSync(events, "utf8"), '{"type":"exit","code":0}\n');
 });
