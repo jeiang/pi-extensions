@@ -293,7 +293,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			signal?.removeEventListener("abort", kill);
 			if (!exit && answer && stop !== "error" && stop !== "aborted") return { text: answer, failed: false, usage };
 			const failure = timedOut ? `timed out after ${timeout}s` : exit;
-			const reason = [failure, stop === "error" || stop === "aborted" ? `model ${stop}` : "", !answer ? "no answer" : ""].filter(Boolean).join(", ");
+			const reason = [failure, stop === "error" || stop === "aborted" || stop === "length" ? `model ${stop}` : "", !answer ? "no answer" : ""].filter(Boolean).join(", ");
 			const text = [
 				`${agent.name} failed (${reason}).`,
 				error,

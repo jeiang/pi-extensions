@@ -53,6 +53,14 @@ const rgPath = () => {
 	return existsSync(local) ? local : "rg";
 };
 
+/** At most this many lines of ripgrep's stderr; a search over unreadable directories prints one per directory. */
+const ERROR_LINES = 20;
+
+function errorText(text: string): string {
+	const rows = text.trim().split("\n");
+	return rows.length > ERROR_LINES ? `${rows.slice(0, ERROR_LINES).join("\n")}\n[${rows.length - ERROR_LINES} more error lines; narrow path or glob]` : rows.join("\n");
+}
+
 /**
  * A multiline search with ripgrep, in the builtin's text format (`path:N: text`, `path-N- text`),
  * paths relative to the searched directory. The builtin grep has no multiline mode.
@@ -105,9 +113,12 @@ export function structuredGrep(dir: string): ReturnType<typeof createGrepToolDef
 			const target = resolve(dir, typeof input.path === "string" ? input.path.replace(/^@/, "") : ".");
 			const options = input as GrepInput;
 			if (options.multiline && !existsSync(target)) throw new Error(`Path not found: ${target}`);
-			const result = options.multiline
-				? { content: [{ type: "text" as const, text: await multilineGrep(target, options, signal) }], details: undefined }
-				: await builtin.execute(id, input, signal, onUpdate, ctx);
+			const result = await (options.multiline
+				? multilineGrep(target, options, signal).then((text) => ({ content: [{ type: "text" as const, text }], details: undefined }))
+				: builtin.execute(id, input, signal, onUpdate, ctx)
+			).catch((error: Error) => {
+				throw new Error(errorText(error.message));
+			});
 			const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 			const base = statSync(target, { throwIfNoEntry: false })?.isDirectory() ? target : dirname(target);
 			const parsed = parseGrep(text);
