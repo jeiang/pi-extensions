@@ -26,6 +26,10 @@ export interface Agent {
 	tools?: string;
 	extensions: string[];
 	inheritProjectContext: boolean;
+	/** Left out of the tool's list of agents: another tool writes its brief. */
+	hidden: boolean;
+	/** Tool calls after which the child is told to wrap up. */
+	budget?: number;
 	prompt: string;
 }
 
@@ -54,6 +58,8 @@ export function loadAgents(dir: string): Agent[] {
 					tools: list(frontmatter.tools).join(",") || undefined,
 					extensions: list(frontmatter.extensions).map((path) => path.replace(/^~(?=\/)/, homedir())),
 					inheritProjectContext: frontmatter.inheritProjectContext !== false,
+					hidden: frontmatter.hidden === true,
+					budget: typeof frontmatter.budget === "number" && frontmatter.budget > 0 ? frontmatter.budget : undefined,
 					prompt: body.trim(),
 				},
 			];
@@ -74,7 +80,7 @@ export function childArgs(agent: Agent, task: string, sessionDir: string | undef
 		...(agent.model ? ["--model", agent.model] : []),
 		...(agent.thinking ? ["--thinking", agent.thinking] : []),
 		...(agent.tools ? ["--tools", mode.ask ? `${agent.tools},ask_parent` : agent.tools] : ["--exclude-tools", "subagent"]),
-		// Without -ne the child would discover every installed extension, the advisor included.
+		// Without -ne the child would discover every installed extension, check included.
 		"-ne",
 		...agent.extensions.flatMap((path) => ["-e", path]),
 		...(agent.prompt ? ["--append-system-prompt", agent.prompt] : []),
@@ -309,6 +315,9 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					record.progress.push(line);
 					if (record.progress.length > 20) record.progress.shift();
 					hooks.onProgress?.(line);
+					// A child that explores until its model or the timeout fails returns nothing; this gets an answer first.
+					if (link && tools === agent.budget)
+						appendLine(inboxFile(link), { text: `You have used your budget of ${tools} tool calls. Stop inspecting and give your final answer now from what you have, naming what you did not reach.` });
 				}
 				if (event.type === "ask" && event.question) {
 					record.question = event.question;
@@ -409,8 +418,9 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		for (const child of children.values()) child.kill();
 	});
 
+	const listed = agents.filter((agent) => !agent.hidden);
 	const params = Type.Object({
-		agent: Type.Optional(Type.String({ description: `One of: ${agents.map((agent) => agent.name).join(", ")}.` })),
+		agent: Type.Optional(Type.String({ description: `One of: ${listed.map((agent) => agent.name).join(", ")}.` })),
 		task: Type.Optional(
 			Type.String({ description: "The whole assignment: the question, the file paths and facts you already have, and what to return. Leave it out when resume is given." }),
 		),
@@ -456,8 +466,8 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	pi.registerTool({
 		name: "subagent",
 		label: "Subagent",
-		description: `Run one read-only child agent in this session's directory and get its final answer. Children never edit files. Put the file paths and facts you already have in the task. The child starts with the project instructions and nothing else. For several children, pass briefs in one call (or make several calls, or Promise.all in a script); at most ${limit} run at once and the rest wait. If the user interrupts, a running child moves to the background. A failed, timed-out, or aborted child names its session and what it last did; pass the session as resume, with the same agent, to continue it where it stopped. A child is stopped after ${timeoutSeconds}s (pass timeout: 0 to disable), so a stuck one wakes you instead of holding a slot. In Rex each child runs in a pane beside the session, where the user can watch it and type to it. A child may ask you a question: the call returns it (or you are woken with it) and send answers it. send also steers a running child. status lists running children, or with session shows a child's progress and transcript tail; kill stops one by session. Scripts get { agent, status, answer, session }.\nAgents:\n${agents.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n")}`,
-		promptSnippet: `Delegate to a read-only child agent (${agents.map((agent) => agent.name).join(", ")})`,
+		description: `Run one read-only child agent in this session's directory and get its final answer. Children never edit files. Put the file paths and facts you already have in the task. The child starts with the project instructions and nothing else. For several children, pass briefs in one call (or make several calls, or Promise.all in a script); at most ${limit} run at once and the rest wait. If the user interrupts, a running child moves to the background. A failed, timed-out, or aborted child names its session and what it last did; pass the session as resume, with the same agent, to continue it where it stopped. A child is stopped after ${timeoutSeconds}s (pass timeout: 0 to disable), so a stuck one wakes you instead of holding a slot. In Rex each child runs in a pane beside the session, where the user can watch it and type to it. A child may ask you a question: the call returns it (or you are woken with it) and send answers it. send also steers a running child. status lists running children, or with session shows a child's progress and transcript tail; kill stops one by session. Scripts get { agent, status, answer, session }.\nAgents:\n${listed.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n")}`,
+		promptSnippet: `Delegate to a read-only child agent (${listed.map((agent) => agent.name).join(", ")})`,
 		parameters: params,
 		outputSchema,
 		async execute(id, input: Static<typeof params>, signal, onUpdate, ctx) {
@@ -507,7 +517,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				const results = await Promise.all(
 					input.briefs.map(async (brief) => {
 						const found = agents.find((candidate) => candidate.name === brief.agent);
-						if (!found) throw new Error(`No agent "${brief.agent}"; known: ${agents.map((candidate) => candidate.name).join(", ")}.`);
+						if (!found) throw new Error(`No agent "${brief.agent}"; known: ${listed.map((candidate) => candidate.name).join(", ")}.`);
 						const session = randomUUID();
 						const outcome = await run(found, brief.task, sessionDir, session, signal, { pane }, input.timeout);
 						return {
@@ -528,9 +538,9 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					structuredContent: { agent: "fan-out", status: failed ? "failed" : "done", answer, session: "" },
 				};
 			}
-			if (!input.agent) throw new Error(`subagent needs an agent; known: ${agents.map((candidate) => candidate.name).join(", ")}.`);
+			if (!input.agent) throw new Error(`subagent needs an agent; known: ${listed.map((candidate) => candidate.name).join(", ")}.`);
 			const agent = agents.find((candidate) => candidate.name === input.agent);
-			if (!agent) throw new Error(`No agent "${input.agent}"; known: ${agents.map((candidate) => candidate.name).join(", ")}.`);
+			if (!agent) throw new Error(`No agent "${input.agent}"; known: ${listed.map((candidate) => candidate.name).join(", ")}.`);
 			const task = input.task?.trim() || (input.resume ? "You were interrupted mid-task. Continue from where you stopped and give your final answer." : "");
 			if (!task) throw new Error("subagent needs a task, unless resume names a session to continue.");
 			if (input.resume && !(sessionDir && sessionExists(sessionDir, input.resume)))

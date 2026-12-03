@@ -5,7 +5,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { askAdvisor, type Review } from "../advisor/review.ts";
+import { askChecker, type Review } from "../check/review.ts";
 import { scratchDir } from "../scratch/index.ts";
 import { effectsOf } from "../workspace/effects.ts";
 import { LIST, registerTodo } from "./todo.ts";
@@ -82,7 +82,7 @@ function executionPrompt(plan: string, file: string): string {
 ${plan}`;
 }
 
-function advisorRequest(plan: string): string {
+function checkRequest(plan: string): string {
 	return `The agent proposes the plan below for the user's approval; nothing has changed yet. Review the plan, not the run: flag a step that would fail or break something, a requirement or caller the transcript shows it misses, or an assumption it relies on that a cheap check would settle. Use the same labels, or answer LGTM.
 
 <plan>
@@ -103,9 +103,9 @@ export default function (pi: ExtensionAPI) {
 	let state: PlanState = { enabled: false };
 	let reviewPending = false;
 	let reviewing = false;
-	/** Whether the advisor already sent this input's plan back; a second proposal goes straight to the user. */
-	let advised = false;
-	/** The advisor's nits on the proposed plan, shown on the review card. */
+	/** Whether the checker already sent this input's plan back; a second proposal goes straight to the user. */
+	let checked = false;
+	/** The checker's nits on the proposed plan, shown on the review card. */
 	let notes = "";
 
 	const save = (next: PlanState, ctx: ExtensionContext) => {
@@ -154,7 +154,7 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify("No plan to review. Start one with /plan.", "warning");
 			return;
 		}
-		const card = notes ? `${readFileSync(file, "utf8")}\n\n---\n\n**Advisor**\n\n${notes}` : readFileSync(file, "utf8");
+		const card = notes ? `${readFileSync(file, "utf8")}\n\n---\n\n**Check**\n\n${notes}` : readFileSync(file, "utf8");
 		pi.sendMessage({ customType: PROPOSAL, content: card, display: true, details: { file } });
 		for (;;) {
 			const choice = await ctx.ui.select(`Plan: ${file}`, [
@@ -218,18 +218,18 @@ export default function (pi: ExtensionAPI) {
 			const dir = planDir(ctx);
 			const file = findPlan(dir, params.title);
 			if (!file) throw new Error(`No plan in ${dir}. Write it to ${join(dir, `${params.title}.md`)} first.`);
-			const pending = advised ? undefined : askAdvisor(ctx, advisorRequest(readFileSync(file, "utf8")), signal);
-			if (pending) onUpdate?.({ content: [{ type: "text", text: "Advisor reviewing the plan…" }], details: { file } });
+			const pending = checked ? undefined : askChecker(ctx, checkRequest(readFileSync(file, "utf8")), signal);
+			if (pending) onUpdate?.({ content: [{ type: "text", text: "Checking the plan…" }], details: { file } });
 			const advice = await pending?.catch((): Review => ({ answered: false, serious: "", nits: "" }));
 			if (advice?.serious) {
-				advised = true;
-				const text = `Advisor:\n${advice.serious}\n\nWeigh these points: fix the plan file for the ones the evidence supports, reject the others in one line each, then call ${PROPOSE} again.`;
+				checked = true;
+				const text = `Check:\n${advice.serious}\n\nWeigh these points: fix the plan file for the ones the evidence supports, reject the others in one line each, then call ${PROPOSE} again.`;
 				return { content: [{ type: "text", text }], details: { file }, usage: advice.usage };
 			}
-			notes = advice && !advice.answered ? "The advisor did not answer; this plan is unreviewed." : (advice?.nits ?? "");
+			notes = advice && !advice.answered ? "The checker did not answer; this plan is unreviewed." : (advice?.nits ?? "");
 			save({ ...state, file }, ctx);
 			reviewPending = true;
-			const verdict = !advice ? "" : !advice.answered ? " The advisor did not answer." : notes ? " The advisor left nits for the user." : " The advisor found no problems.";
+			const verdict = !advice ? "" : !advice.answered ? " The checker did not answer." : notes ? " The checker left nits for the user." : " The checker found no problems.";
 			return { content: [{ type: "text", text: `Plan ready for review: ${file}.${verdict}` }], details: { file }, usage: advice?.usage, terminate: true };
 		},
 	});
@@ -277,7 +277,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("input", () => {
-		advised = false;
+		checked = false;
 	});
 
 	pi.on("tool_call", (event, ctx) => {

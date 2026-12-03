@@ -200,13 +200,13 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("agent_settled", (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
-		// The advisor records its review's usage after the last turn ends.
+		// check records its review's usage after the last turn ends.
 		recount(ctx);
 		refreshGit(ctx);
 	});
 
 	pi.registerCommand("cost", {
-		description: "Show the cost and tokens of this branch per source: main agent, advisor, subagents, tools, and other (compaction, summaries)",
+		description: "Show the cost and tokens of this branch per source: main agent, checks, subagents, tools, and other (compaction, summaries)",
 		handler: async (_args, ctx) => {
 			const { total, sources } = costBreakdown(ctx.sessionManager.getBranch());
 			const row = (name: string, part: Totals) =>

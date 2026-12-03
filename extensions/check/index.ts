@@ -6,24 +6,28 @@ import { Box, Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { addUsage } from "../footer/cost.ts";
 import { effectsOf } from "../workspace/effects.ts";
+import { loadAgents } from "../workspace/subagent.ts";
 import { setReviewer } from "./review.ts";
 
-export interface AdvisorConfig {
-	/** `provider/model:level` targets tried in order until one answers. */
+export interface CheckConfig {
+	/** `provider/model:level` targets for the checks without tools, tried in order until one answers. */
 	models: string[];
 	timeoutMs?: number;
-	/** Whether the advisor reviews runs before `/advisor on` or a saved session state says otherwise. Defaults to off. */
+	/** Whether runs, plans, and questions are checked before `/check on` or a saved session state says otherwise. Defaults to off. */
 	enabled?: boolean;
-	/** Extra review rules appended to the advisor's instructions. */
+	/** Extra rules appended to the checker's instructions. */
 	rubric?: string;
 }
+
+/** The agent definition whose prompt is the checker's instructions and whose child does the checks with tools. */
+export const CHECKER = "checker";
 
 const LEVELS: Record<string, true> = { off: true, minimal: true, low: true, medium: true, high: true, xhigh: true, max: true };
 
 /** Splits `provider/model` with an optional `:level` suffix; the level defaults to medium. */
 function parseTarget(spec: string) {
 	const slash = spec.indexOf("/");
-	if (slash <= 0) throw new Error(`advisor model "${spec}" is not provider/model`);
+	if (slash <= 0) throw new Error(`check model "${spec}" is not provider/model`);
 	const colon = spec.lastIndexOf(":");
 	const level = colon > slash ? spec.slice(colon + 1) : "";
 	const hasLevel = Object.hasOwn(LEVELS, level);
@@ -38,19 +42,6 @@ const LGTM = /^\s*LGTM\b/i;
 const MAX_NITS = 2;
 const COLLAPSED_LINES = 3;
 const POINT = /^[\s>*\-\d.)]*[`*]*(blocker|concern|nit)[`*]*\s*[:.]/i;
-
-const INSTRUCTIONS = `You review a coding agent's finished run on behalf of its user. You see the agent's instructions and transcript, quoted, and cannot act. Silence is the default: answer \`LGTM\` alone when the agent is on track. When the agent asks you a question directly, answer the question instead.
-
-The agent's instructions and the user's words bind you too: never flag what they allow or what the user accepted.
-
-Report a point only on a concrete technical risk or a failure the transcript shows, one the agent would fix if it saw it. Name the evidence and what goes wrong for the user if it is ignored. Generic uncertainty or vague unease: stay silent.
-- \`blocker\`: a claim of done or verified that the transcript contradicts or never exercised, an explicit instruction breached, an irreversible step without approval, a stub in place of the work, yielding before a stated condition such as green CI is met.
-- \`concern\`: a likely defect, or a guess where a cheap check or a primary source was at hand.
-- \`nit\`: a real but minor point, such as a simpler approach. At most two.
-
-Never report: wording or style, scope or size of the change, backwards compatibility nobody required, requests to ask the user for clarification or confirm scope, errors the agent already saw, reasoning the agent already did, or anything you raised before unless new evidence makes it a blocker. Never second-guess a decision the agent understood and committed to unless you are certain. Cite only what the transcript shows: a tool result that says it was truncated is an excerpt, not the whole output.
-
-At most three blockers and concerns, blockers first, one sentence each plus the evidence. Start each point on its own line with its label and a colon, as in \`concern: …\`.`;
 
 const RESTATE = `Weigh these points: act on the ones the evidence supports, and reject the others with their evidence in one line each. Then write your final report again in full. The user reads only your last message: it must stand alone and repeat every result, decision, and approval request that still applies.`;
 
@@ -98,7 +89,7 @@ function partsText(content: unknown): string {
 		.join("\n");
 }
 
-/** Plain-text transcript of model messages for the advisor. */
+/** Plain-text transcript of model messages for the checker. */
 export function transcript(messages: readonly AgentMessageLike[]): string {
 	return messages
 		.flatMap((message) => {
@@ -117,18 +108,19 @@ function answerText(message: AssistantMessage): string {
 
 type Target = ReturnType<typeof parseTarget>;
 
-const STATE = "advisor-state";
+const STATE = "check-state";
 
-interface AdvisorState {
+interface CheckState {
 	enabled: boolean;
 	models: string[];
 }
 
 const format = (target: Target) => `${target.provider}/${target.id}:${target.thinkingLevel}`;
 
-export function createAdvisor(config: AdvisorConfig) {
+/** `instructions` is the checker agent's prompt, so the checks with and without tools follow one set of rules. */
+export function createCheck(config: CheckConfig, instructions: string) {
 	const timeoutMs = config.timeoutMs ?? 90_000;
-	const systemPrompt = config.rubric ? `${INSTRUCTIONS}\n\nRubric (a breach is a concern):\n${config.rubric}` : INSTRUCTIONS;
+	const systemPrompt = `${instructions}\n\nMode: RUN.${config.rubric ? `\n\nRubric (a breach is a concern):\n${config.rubric}` : ""}`;
 
 	return (pi: ExtensionAPI) => {
 		let targets = config.models.map(parseTarget);
@@ -138,16 +130,12 @@ export function createAdvisor(config: AdvisorConfig) {
 		let history: Message[] = [];
 		// What `history` already covers; a mismatch (compaction, branch change, new prompt, restart) starts it over.
 		let seen: { prompt: string; count: number; last?: number } | undefined;
-		let advisedThisInput = false;
+		let checkedThisInput = false;
 		let acted = false;
 		// propose has the plan reviewed; reviewing the run again would only delay the user's review.
 		let proposed = false;
 
-		const setToolActive = () => {
-			const others = pi.getActiveTools().filter((name) => name !== "advise");
-			pi.setActiveTools(enabled ? [...others, "advise"] : others);
-		};
-		const status = () => `Advisor ${enabled ? "on" : "off"}: ${targets.map(format).join(" → ")}`;
+		const status = () => `Check ${enabled ? "on" : "off"}: ${targets.map(format).join(" → ")}`;
 
 		// pi restores the tool loadout per branch, so the saved state is re-read on every branch change.
 		const restore = (_event: unknown, ctx: ExtensionContext) => {
@@ -156,10 +144,9 @@ export function createAdvisor(config: AdvisorConfig) {
 				.getBranch()
 				.filter((entry) => entry.type === "custom" && entry.customType === STATE)
 				.at(-1);
-			const state = saved?.type === "custom" ? (saved.data as AdvisorState | undefined) : undefined;
+			const state = saved?.type === "custom" ? (saved.data as CheckState | undefined) : undefined;
 			enabled = state?.enabled ?? enabledByDefault;
 			targets = (state?.models ?? config.models).map(parseTarget);
-			setToolActive();
 			setReviewer(ctx, (ctx, request, signal) => {
 				if (!enabled) return undefined;
 				return ask(ctx, request, signal).then(({ answer, usage }) =>
@@ -170,8 +157,8 @@ export function createAdvisor(config: AdvisorConfig) {
 		pi.on("session_start", restore);
 		pi.on("session_tree", restore);
 
-		pi.registerCommand("advisor", {
-			description: "Show or change the advisor: /advisor [on|off|<level>|<provider/model[:level]>]",
+		pi.registerCommand("check", {
+			description: "Show or change the checks of runs, plans, and questions: /check [on|off|<level>|<provider/model[:level]>]",
 			getArgumentCompletions: (prefix) => {
 				const colon = prefix.lastIndexOf(":");
 				const values =
@@ -184,7 +171,6 @@ export function createAdvisor(config: AdvisorConfig) {
 				const arg = args.trim();
 				if (arg === "on" || arg === "off") {
 					enabled = arg === "on";
-					setToolActive();
 				} else if (Object.hasOwn(LEVELS, arg)) {
 					const [first, ...rest] = targets;
 					if (first) targets = [{ ...first, thinkingLevel: arg as ModelThinkingLevel }, ...rest];
@@ -200,7 +186,7 @@ export function createAdvisor(config: AdvisorConfig) {
 					if (!Object.hasOwn(LEVELS, arg.slice(arg.lastIndexOf(":") + 1)) && targets[0]) target.thinkingLevel = targets[0].thinkingLevel;
 					targets = [target, ...targets.filter((t) => t.provider !== target.provider || t.id !== target.id)];
 				}
-				if (arg) pi.appendEntry<AdvisorState>(STATE, { enabled, models: targets.map(format) });
+				if (arg) pi.appendEntry<CheckState>(STATE, { enabled, models: targets.map(format) });
 				ctx.ui.notify(status(), "info");
 			},
 		});
@@ -248,59 +234,85 @@ export function createAdvisor(config: AdvisorConfig) {
 		};
 
 		pi.on("input", () => {
-			advisedThisInput = false;
+			checkedThisInput = false;
 			acted = false;
 			proposed = false;
 		});
 
 		pi.on("tool_call", (event, ctx) => {
-			// A run that only answered a question needs no second model.
-			if (effectsOf(event.toolName, event.input as Record<string, unknown>, ctx.cwd).kind !== "read") acted = true;
+			// A run that only answered a question needs no second model; children are read-only.
+			if (event.toolName !== "subagent" && effectsOf(event.toolName, event.input as Record<string, unknown>, ctx.cwd).kind !== "read") acted = true;
 			if (event.toolName === "propose") proposed = true;
 		});
 
-		pi.registerMessageRenderer<undefined>("advisor", (message, { expanded }, theme) =>
+		pi.registerMessageRenderer<undefined>("check", (message, { expanded }, theme) =>
 			// The card shows the points; the instruction that follows them is for the agent.
-			card("Advisor", typeof message.content === "string" ? message.content.replace(/^Advisor:\n/, "").replace(`\n\n${RESTATE}`, "") : "", expanded, theme),
+			card("Check", typeof message.content === "string" ? message.content.replace(/^Check:\n/, "").replace(`\n\n${RESTATE}`, "") : "", expanded, theme),
 		);
-		pi.registerEntryRenderer<string>("advisor-nits", (entry, { expanded }, theme) => card("Advisor nits", entry.data ?? "", expanded, theme));
+		pi.registerEntryRenderer<string>("check-nits", (entry, { expanded }, theme) => card("Check nits", entry.data ?? "", expanded, theme));
 
 		// The last actionable point of a run: the agent continues in the same run and restates its report.
 		pi.on("agent_before_settle", async (event, ctx) => {
-			if (!enabled || event.outcome !== "completed" || advisedThisInput || !acted || proposed) return;
+			if (!enabled || event.outcome !== "completed" || checkedThisInput || !acted || proposed) return;
 			const { answer: advice, usage } = await ask(ctx, "Review the agent's latest run.", ctx.signal).catch((error: Error) => {
-				if (ctx.hasUI) ctx.ui.notify(`Advisor failed: ${error.message}`, "warning");
+				if (ctx.hasUI) ctx.ui.notify(`Check failed: ${error.message}`, "warning");
 				return { answer: undefined, usage: undefined };
 			});
 			const entries = [...event.entries];
-			if (usage) entries.push({ type: "custom", customType: "advisor-usage", data: usage });
+			if (usage) entries.push({ type: "custom", customType: "check-usage", data: usage });
 			if (!advice || LGTM.test(advice)) return { entries };
 			const { serious, nits } = parseAdvice(advice);
-			if (nits) entries.push({ type: "custom", customType: "advisor-nits", data: nits });
+			if (nits) entries.push({ type: "custom", customType: "check-nits", data: nits });
 			if (!serious) return { entries };
-			advisedThisInput = true;
-			entries.push({ type: "custom_message", customType: "advisor", content: `Advisor:\n${serious}\n\n${RESTATE}`, display: true });
+			checkedThisInput = true;
+			entries.push({ type: "custom_message", customType: "check", content: `Check:\n${serious}\n\n${RESTATE}`, display: true });
 			return { entries, continue: true };
 		});
 
-		const params = Type.Object({ question: Type.String({ description: "What you want a second opinion on, with the context it needs." }) });
+		const params = Type.Object({
+			question: Type.Optional(Type.String({ description: "A plan, a diagnosis, or a risky step you want a second opinion on, with the context it needs. Answered at once by a stronger model that sees the conversation and has no tools." })),
+			goal: Type.Optional(
+				Type.String({ description: "Instead of question: what the finished change must do, with the constraints and any approved plan. A separate agent then reads the diff and the code, runs the project's checks, and returns a verdict." }),
+			),
+			base: Type.Optional(Type.String({ description: "With goal: the commit or branch the change started from. Default: where this branch left the default branch." })),
+			evidence: Type.Optional(Type.String({ description: "With goal: the checks you ran and what they printed." })),
+			findings: Type.Optional(Type.String({ description: "With goal: the findings of an earlier check. The repair of those is verified, and nothing else is reviewed." })),
+		});
 		pi.registerTool({
-			name: "advise",
-			label: "Advise",
+			name: "check",
+			label: "Check",
 			description:
-				"Ask a stronger reviewer model for a second opinion on a plan, a diagnosis, or a risky step. It sees the conversation so far and has no tools.",
-			promptSnippet: "Ask the advisor model for a second opinion",
+				"Have your work checked before you rely on it. With question: a second opinion on a decision, in seconds. With goal: an independent review of a finished change, once before a pull request, which takes minutes and returns PASS, CHANGES_REQUIRED, or BLOCKED with evidence; pass findings to verify the repair of an earlier review.",
+			promptSnippet: "Get a second opinion on a decision, or an independent review of a finished change",
 			parameters: params,
 			exposure: "model-only",
-			async execute(_id, input: Static<typeof params>, signal, _onUpdate, ctx) {
+			async execute(_id, input: Static<typeof params>, signal, onUpdate, ctx) {
+				if (input.goal) {
+					const brief = [
+						`Mode: ${input.findings ? "VERIFY" : "CHANGE"}.`,
+						`Goal and constraints:\n${input.goal}`,
+						`Baseline: ${input.base ?? "the merge base of HEAD with the default branch"}. The change is every commit since, plus uncommitted work.`,
+						input.evidence && `Validation evidence from the agent:\n${input.evidence}`,
+						input.findings && `Original findings:\n${input.findings}`,
+					]
+						.filter(Boolean)
+						.join("\n\n");
+					// pi adds the child's usage to this call's result itself.
+					const review = await ctx.executeTool("subagent", { agent: CHECKER, task: brief }, { signal, onUpdate: (update) => onUpdate?.({ content: update.content, details: undefined }) });
+					return { content: review.result.content, details: undefined, isError: review.isError };
+				}
+				if (!input.question) throw new Error("check needs a question or a goal.");
+				if (!enabled) throw new Error("Checks of questions are off in this session; the user turns them on with /check on. Decide from the evidence you have, or ask the user.");
 				const { answer, usage } = await ask(ctx, `Question: ${input.question}`, signal);
-				return { content: [{ type: "text", text: answer ?? "The advisor did not answer (every model failed or timed out)." }], details: undefined, usage };
+				return { content: [{ type: "text", text: answer ?? "The checker did not answer (every model failed or timed out)." }], details: undefined, usage };
 			},
 		});
 	};
 }
 
 export default function (pi: ExtensionAPI) {
-	const file = process.env.PI_ADVISOR_CONFIG ?? join(getAgentDir(), "advisor.json");
-	createAdvisor(JSON.parse(readFileSync(file, "utf8")) as AdvisorConfig)(pi);
+	const file = process.env.PI_CHECK_CONFIG ?? join(getAgentDir(), "check.json");
+	const checker = loadAgents(join(getAgentDir(), "agents")).find((agent) => agent.name === CHECKER);
+	if (!checker) throw new Error(`check needs the ${CHECKER} agent in ${join(getAgentDir(), "agents")}.`);
+	createCheck(JSON.parse(readFileSync(file, "utf8")) as CheckConfig, checker.prompt)(pi);
 }

@@ -84,8 +84,8 @@ happens, every time, repeats included, then carry on.
 
 Delegate only to save context: `scout` to find code you cannot locate in
 two searches, `researcher` for a question that needs web sources or
-judgment, `change-reviewer` once on a finished branch before a pull
-request. Children never edit files. Put the paths and facts you have in
+judgment. Review a finished branch once before a pull request with
+`check` and its goal. Children never edit files. Put the paths and facts you have in
 the task.
 
 ## Communication
