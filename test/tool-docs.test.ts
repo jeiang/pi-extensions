@@ -7,6 +7,7 @@ import nix from "../extensions/nix/index.ts";
 import papercuts from "../extensions/papercuts/index.ts";
 import plan from "../extensions/plan/index.ts";
 import questionnaire from "../extensions/questionnaire/index.ts";
+import scratch from "../extensions/scratch/index.ts";
 import toolDocs, { habitsSection, loadDocs, rank, renderParams } from "../extensions/tool-docs/index.ts";
 import workspace from "../extensions/workspace/index.ts";
 
@@ -28,7 +29,7 @@ function registered(extension: (pi: never) => void): { name: string; description
 }
 
 // A hidden tool withdraws one of pi's; nothing calls it, so it needs no doc.
-const ours = [workspace, github, nix, plan, goal, papercuts, toolDocs, lsp, questionnaire].flatMap(registered).filter((tool) => tool.exposure !== "hidden");
+const ours = [workspace, github, nix, plan, goal, papercuts, toolDocs, lsp, questionnaire, scratch].flatMap(registered).filter((tool) => tool.exposure !== "hidden");
 
 test("every tool these extensions register has a doc with its purpose, habits, and examples", () => {
 	const docs = loadDocs();

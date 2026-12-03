@@ -6,6 +6,7 @@ import { type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext,
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { askAdvisor, type Review } from "../advisor/review.ts";
+import { scratchDir } from "../scratch/index.ts";
 import { effectsOf } from "../workspace/effects.ts";
 import { LIST, registerTodo } from "./todo.ts";
 
@@ -39,14 +40,18 @@ function planDir(ctx: ExtensionContext): string {
 	return file ? `${file.replace(/\.jsonl$/, "")}/plans` : join(tmpdir(), "pi-plans", ctx.sessionManager.getSessionId());
 }
 
+/** The session's scratch directory, which plan mode allows too: notes are not a change the user reviews. */
+const scratchOf = (ctx: ExtensionContext): string => scratchDir(ctx.sessionManager.getSessionFile(), ctx.sessionManager.getSessionId());
+
 function insideDir(path: string, dir: string, cwd: string): boolean {
 	const rel = relative(dir, resolve(cwd, path.replace(/^@/, "")));
 	return rel !== "" && !rel.startsWith("..") && !rel.startsWith("/");
 }
 
-/** Why a tool call would change something outside the plan directory, or undefined when it may run. */
-export function planViolation(tool: string, input: Record<string, unknown>, dir: string, cwd: string): string | undefined {
-	const outside = `Plan mode: only files in ${dir} may change until the user approves the plan.`;
+/** Why a tool call would change something outside the plan and scratch directories, or undefined when it may run. */
+export function planViolation(tool: string, input: Record<string, unknown>, dir: string, cwd: string, also: string[] = []): string | undefined {
+	const allowed = [dir, ...also];
+	const outside = `Plan mode: only files in ${allowed.join(" and ")} may change until the user approves the plan.`;
 	const effect = effectsOf(tool, input, cwd);
 	// A shell command, a subagent, or a tool nobody classified: the prompt forbids state changes, and only the model can tell.
 	if (effect.kind === "read" || effect.kind === "opaque") return undefined;
@@ -58,14 +63,14 @@ export function planViolation(tool: string, input: Record<string, unknown>, dir:
 	if (tool === "edit" && typeof input.input === "string" && /^(REM|MV)\b/m.test(input.input)) return "Plan mode: deleting or renaming files is not allowed.";
 	// No known target is not permission: a call nobody can place stays outside.
 	if (effect.paths.length === 0) return outside;
-	return effect.paths.every((path) => insideDir(path, dir, cwd)) ? undefined : outside;
+	return effect.paths.every((path) => allowed.some((root) => insideDir(path, root, cwd))) ? undefined : outside;
 }
 
-function planningPrompt(dir: string): string {
+function planningPrompt(dir: string, scratch: string): string {
 	return `[PLAN MODE]
 You are planning. The user reviews your plan before anything changes.
 
-- Read-only: never create, edit, delete, or rename files outside ${dir}, and run no command that changes state (commits, installs, worktree creation, migrations, deploys, remote changes). Edit tools are blocked outside that directory.
+- Read-only: never create, edit, delete, or rename files outside ${dir} and the session's scratch directory ${scratch}, and run no command that changes state (commits, installs, worktree creation, migrations, deploys, remote changes). Edit tools are blocked outside those directories.
 - Find facts in the code and tools instead of asking. Ask the user, with the questionnaire tool, only about preferences or trade-offs that change the plan.
 - Write the plan to ${dir}/<slug>.md, where <slug> is short kebab-case. It must stand alone: someone without this conversation executes it. Include the goal and context, the ordered concrete changes with file paths and symbols, how to verify each, and assumptions with what to do if one is wrong. End with a \`## Steps\` checklist, one \`- [ ] step\` line per change: it becomes the progress list the user watches. Leave no design choice open, and do not refer to this conversation.
 - When the plan is complete, call ${PROPOSE} with the slug. Never ask for approval in prose. After feedback, update the same file and call ${PROPOSE} again.`;
@@ -277,13 +282,13 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("tool_call", (event, ctx) => {
 		if (!state.enabled) return;
-		const reason = planViolation(event.toolName, event.input as Record<string, unknown>, planDir(ctx), ctx.cwd);
+		const reason = planViolation(event.toolName, event.input as Record<string, unknown>, planDir(ctx), ctx.cwd, [scratchOf(ctx)]);
 		if (reason) return { block: true, reason };
 	});
 
 	pi.on("before_agent_start", (event, ctx) => {
 		if (!state.enabled || event.messageType !== "user") return;
-		return { message: { customType: CONTEXT, content: planningPrompt(planDir(ctx)), display: false } };
+		return { message: { customType: CONTEXT, content: planningPrompt(planDir(ctx), scratchOf(ctx)), display: false } };
 	});
 
 	// The proposal card is for the user; old planning instructions would mislead the agent once it executes.
