@@ -36,6 +36,7 @@ const READ_ONLY = new Set([
 	"sleep",
 	"advise",
 	"papercut",
+	"scratch",
 	"nix",
 	"propose",
 ]);

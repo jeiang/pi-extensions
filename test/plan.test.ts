@@ -7,8 +7,10 @@ import { findPlan, planViolation } from "../extensions/plan/index.ts";
 import { addStep, parseSteps, progressLine, setDone } from "../extensions/plan/todo.ts";
 
 const dir = "/s/plans";
+// The session's scratch directory holds the agent's own notes, not a change the user reviews.
+const scratch = "/s/scratch";
 const cwd = "/w";
-const reason = (tool: string, input: Record<string, unknown>) => planViolation(tool, input, dir, cwd);
+const reason = (tool: string, input: Record<string, unknown>) => planViolation(tool, input, dir, cwd, [scratch]);
 
 test("a proposal names the plan that exists, and nothing outside the plan directory", () => {
 	const dir = mkdtempSync(join(tmpdir(), "plan-files-"));
@@ -21,9 +23,11 @@ test("a proposal names the plan that exists, and nothing outside the plan direct
 	assert.equal(findPlan(dir, "../outside-plan"), undefined);
 });
 
-test("plan mode blocks writes outside the plan directory and allows the plan's own files", () => {
+test("plan mode blocks writes outside the plan and scratch directories and allows files in both", () => {
 	assert.equal(reason("write", { path: "/s/plans/a.md" }), undefined);
-	assert.match(reason("write", { path: "/w/x.ts" }) ?? "", /only files in \/s\/plans/);
+	assert.equal(reason("write", { path: "/s/scratch/facts/parser.md" }), undefined);
+	assert.match(reason("write", { path: "/w/x.ts" }) ?? "", /only files in \/s\/plans and \/s\/scratch/);
+	assert.match(reason("write", { path: "/s/scratch/../../w/x.ts" }) ?? "", /only files in/);
 	assert.equal(reason("replace", { path: "/s/plans/a.md" }), undefined);
 	assert.equal(reason("edit", { path: "/s/plans/a.md", edits: [] }), undefined);
 	assert.match(reason("edit", { path: "/w/source.ts", edits: [] }) ?? "", /only files in/);
