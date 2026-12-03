@@ -248,7 +248,7 @@ const worktreeParams = Type.Object({
 		]),
 		name: Type.Optional(
 			Type.String({
-				description: "create: short kebab-case name for the new branch and directory. enter: an existing local or origin branch. remove with repo: the branch whose worktree to delete. ff_main: the branch or commit to fast-forward the default branch to.",
+				description: "create: short kebab-case name for the new branch and directory. enter: an existing local or origin branch. remove: the branch whose worktree to delete instead of the current one; required with repo. ff_main: the branch or commit to fast-forward the default branch to.",
 			}),
 		),
 		paths: Type.Optional(Type.Array(Type.String(), { description: "carry: paths changed in the main checkout to move into this worktree." })),
@@ -268,6 +268,14 @@ const worktreeParams = Type.Object({
 		if (main === "HEAD") throw new Error("No default branch (main or master) to fast-forward.");
 		return `${await fastForwardBranch(root, main, target ?? base)} This is local; push only when the user asked.`;
 	};
+	const removeNamed = async (root: string, branch: string, force: boolean) => {
+		const target = (await ownWorktrees(root)).find((w) => w.branch === branch);
+		if (!target) throw new Error(`No worktree of branch ${branch} under ${root}/.worktrees/.`);
+		const refusal = await removeWorktree(root, target.path, force);
+		if (refusal) throw new Error(refusal);
+		await fastForwardMain(root, await baseRef(root));
+		return text(`Removed ${target.path}; branch ${branch} is kept.`);
+	};
 	/** Worktree actions in a repository other than the session's; the session's directory stays unchanged. */
 	const inOtherRepo = async (root: string, input: Static<typeof worktreeParams>) => {
 		const hint = "Run commands there with run's cwd and use absolute file paths; this session's directory is unchanged.";
@@ -281,12 +289,7 @@ const worktreeParams = Type.Object({
 			}
 			case "remove": {
 				if (!input.name) throw new Error("remove with repo needs the branch name of the worktree.");
-				const target = (await ownWorktrees(root)).find((w) => w.branch === input.name);
-				if (!target) throw new Error(`No worktree of branch ${input.name} under ${root}/.worktrees/.`);
-				const refusal = await removeWorktree(root, target.path, input.force ?? false);
-				if (refusal) throw new Error(refusal);
-				await fastForwardMain(root, await baseRef(root));
-				return text(`Removed ${target.path}; branch ${input.name} is kept.`);
+				return removeNamed(root, input.name, input.force ?? false);
 			}
 			case "list": {
 				const rows = (await ownWorktrees(root)).map((w) => `  ${w.path} ${w.branch ?? "(detached)"}`);
@@ -311,7 +314,7 @@ const worktreeParams = Type.Object({
 		name: "worktree",
 		label: "Worktree",
 		description:
-			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged, the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. Writes in the main checkout are blocked until create or enter.",
+			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree, or with name that branch's worktree, and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged, the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch unless origin already merged it, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. Writes in the main checkout are blocked until create or enter.",
 		promptSnippet: "Create, enter, exit, remove, list, or prune .worktrees/ worktrees; carry main-checkout changes in; fast-forward main. Create one before writing",
 		parameters: worktreeParams,
 		async execute(_id, input: Static<typeof worktreeParams>, _signal, _onUpdate, ctx) {
@@ -340,6 +343,7 @@ const worktreeParams = Type.Object({
 					return text(`Now in worktree ${next.path} on branch ${next.branch} (from ${next.base} at ${next.commit}). All paths resolve there; the main checkout stays untouched.`);
 				}
 				case "remove": {
+					if (input.name && input.name !== worktree?.branch) return removeNamed(root, input.name, input.force ?? false);
 					if (!worktree) return text("No current worktree to remove.");
 					const refusal = await removeWorktree(root, worktree.path, input.force ?? false);
 					if (refusal) throw new Error(refusal);
@@ -389,8 +393,11 @@ const worktreeParams = Type.Object({
 					const status = await carryChanges(root, worktree.path, input.paths.map((p) => p.replace(/^@/, "")));
 					return text(`Moved into ${worktree.path}:\n${status}`);
 				}
-				case "ff_main":
-					return text(await fastForwardDefault(root, input.name ?? worktree?.branch));
+				case "ff_main": {
+					// A branch origin already merged cannot fast-forward main; origin's default branch holds it.
+					const merged = worktree && (await mergedBranch(root, await baseRef(root), worktree.branch));
+					return text(await fastForwardDefault(root, input.name ?? (merged ? undefined : worktree?.branch)));
+				}
 			}
 			throw new Error(`Unknown action ${String(input.action)}.`);
 		},
