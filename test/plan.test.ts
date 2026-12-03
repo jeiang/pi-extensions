@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findPlan, planViolation } from "../extensions/plan/index.ts";
-import { addStep, parseSteps, progressLine, setDone } from "../extensions/plan/todo.ts";
+import { addChildStep, addStep, parseSteps, progressLine, renderSteps, setDone } from "../extensions/plan/todo.ts";
 
 const dir = "/s/plans";
 // The session's scratch directory holds the agent's own notes, not a change the user reviews.
@@ -47,14 +47,36 @@ test("plan mode blocks renames, worktree changes, and pull requests, and leaves 
 	assert.equal(reason("codemode", { code: "return 1" }), undefined);
 });
 
-test("the progress list checks, unchecks, and adds steps in place, leaving the rest of the plan alone", () => {
-	const plan = "# Plan\n\nText with [ ] brackets.\n\n## Steps\n- [ ] parse\n  - [x] nested\n- [ ] wire\n\n## Notes\nend\n";
-	assert.deepEqual(parseSteps(plan).map((s) => [s.id, s.done, s.text]), [[1, false, "parse"], [2, true, "nested"], [3, false, "wire"]]);
-	const checked = setDone(plan, 3, true);
+test("steps group under the step above them, and a group is done once its steps are", () => {
+	const plan = "# Plan\n\nText with [ ] brackets.\n\n## Steps\n- [ ] fix bug\n  - [ ] remove flag\n  - [x] fix resolution\n- [ ] deploy\n\n## Notes\nend\n";
+	assert.deepEqual(parseSteps(plan).map((s) => [s.id, s.done, s.text]), [["1", false, "fix bug"], ["2", false, "deploy"]]);
+	assert.deepEqual(parseSteps(plan)[0]?.steps.map((s) => [s.id, s.done, s.text]), [["1a", false, "remove flag"], ["1b", true, "fix resolution"]]);
+	// A group is done once its steps are, whatever its own mark says.
+	assert.equal(parseSteps("- [ ] fix bug\n  - [x] remove flag\n  - [x] fix resolution\n")[0]?.done, true);
+	assert.equal(parseSteps("- [x] fix bug\n  - [ ] remove flag\n")[0]?.done, false);
+	// The steps that carry a mark are the sub-steps, so the totals do not count a group twice.
+	assert.equal(progressLine(parseSteps(plan)), "☐ 1/3 · 1a remove flag");
+	assert.equal(renderSteps(parseSteps(plan)), "1. [ ] fix bug\n  1a. [ ] remove flag\n  1b. [x] fix resolution\n2. [ ] deploy");
+});
+
+test("the progress list checks, unchecks, adds, and groups steps in place, leaving the rest of the plan alone", () => {
+	const plan = "# Plan\n\n## Steps\n- [ ] parse\n  - [x] nested\n  - [ ] last\n- [ ] wire\n\n## Notes\nend\n";
+	const checked = setDone(plan, "2", true);
 	assert.equal(checked, plan.replace("- [ ] wire", "- [x] wire"));
-	assert.equal(setDone(checked, 3, false), plan);
+	assert.equal(setDone(checked, "2", false), plan);
+	// A group's mark follows its steps: checking its last open step checks it, unchecking one opens it.
+	const groupDone = plan.replace("- [ ] parse", "- [x] parse").replace("  - [ ] last", "  - [x] last");
+	assert.equal(setDone(plan, "1b", true), groupDone);
+	assert.equal(setDone(plan, "1", true), groupDone);
+	assert.equal(setDone(groupDone, "1a", false), groupDone.replace("- [x] parse", "- [ ] parse").replace("  - [x] nested", "  - [ ] nested"));
 	assert.equal(addStep(plan, "ship"), plan.replace("- [ ] wire\n", "- [ ] wire\n- [ ] ship\n"));
 	assert.equal(addStep("", "first"), "- [ ] first\n");
-	assert.throws(() => setDone(plan, 9, true), /No step 9/);
-	assert.equal(progressLine(parseSteps(checked)), "☐ 2/3 · parse");
+	// A step added under a group lands after its steps, and one for a new group carries its own.
+	assert.equal(addChildStep(plan, "1", "validate"), plan.replace("  - [ ] last\n", "  - [ ] last\n  - [ ] validate\n"));
+	assert.equal(addStep("", "deploy", ["create module", "wire module"]), "- [ ] deploy\n  - [ ] create module\n  - [ ] wire module\n");
+	// A step added under a checked group opens the group again.
+	const reopened = groupDone.replace("- [x] parse", "- [ ] parse").replace("  - [x] last\n", "  - [x] last\n  - [ ] validate\n");
+	assert.equal(addChildStep(groupDone, "1", "validate"), reopened);
+	assert.throws(() => setDone(plan, "9", true), /No step 9/);
+	assert.throws(() => addChildStep(plan, "9", "x"), /No step 9 to add under/);
 });
