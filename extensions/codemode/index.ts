@@ -43,7 +43,7 @@ function helpers(callable: string[]): string {
 - A command still running after wait_seconds (default 120), on a wait_on match, or at once with background: true returns a handle { job, status: "running", output }: handle.wait({ wait_on, wait_seconds }), read(), write(text) (start it with interactive: true), kill(). tools.job reaches the same jobs, background subagents, and scripts; you are woken when one exits. tools.transfer copies files to or from a host.
 - fs: text(path) → raw file text; rows(path, from = 1, count = 200) → numbered window; write(path, content); glob(pattern); ls(path) → names.
 - Text: lines(text) · page(text, from, count) · count(items, key?) → sorted [value, n] · unique · sum · median · p95.
-- await put(key, value) / await get(key): JSON state across scripts; both return promises. Above 64 KiB put spills to a file and returns that path; load()/store() stay for small values, at most 256 KiB each and 1 MiB together.
+- Each script starts with a fresh scope: variables from an earlier call are gone. await put(key, value) / await get(key): JSON state across scripts; both return promises. Above 64 KiB put spills to a file and returns that path; load()/store() stay for small values, at most 256 KiB each and 1 MiB together.
 - tools.<tool>.<op>(args) calls a tool that takes an op or action: tools.github.pr_view({ pr: "12" }) is tools.github({ op: "pr_view", pr: "12" }).
 - settle(promises) → each value, or "Error: …". mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes; raise it on the first line with \`// @options: {"timeout_ms": N}\`.

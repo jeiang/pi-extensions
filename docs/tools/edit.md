@@ -13,7 +13,7 @@ PUT 12.=14:
 ```
 
 ## Errors
-- A stale tag or unseen lines are refused with the current tag; re-read first.
+- Unseen lines are refused with their current content. A stale tag may be rebased onto the current file with a warning; re-read after any other change rather than rely on it.
 
 ## Related
 read, replace, write
