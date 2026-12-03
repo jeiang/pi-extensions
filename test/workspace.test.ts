@@ -169,6 +169,20 @@ test("ff_main fast-forwards main in the main checkout or by ref, and refuses a d
 	assert.equal(git(dir, "rev-parse", "main"), before);
 });
 
+test("remove with a name deletes that branch's worktree and leaves the session's own", async () => {
+	const dir = repo();
+	const { session: s } = await session(dir, [
+		{ tool: "worktree", args: { action: "create", name: "other" } },
+		{ tool: "worktree", args: { action: "create", name: "current" } },
+		{ tool: "worktree", args: { action: "remove", name: "other" } },
+		{ tool: "write", args: { path: "a.txt", content: "a\n" } },
+	]);
+	await s.prompt("go");
+	s.dispose();
+	assert.equal(existsSync(join(dir, ".worktrees", "other")), false);
+	assert.equal(readFileSync(join(dir, ".worktrees", "current", "a.txt"), "utf8"), "a\n");
+});
+
 test("remove refuses a worktree with uncommitted changes and keeps the branch", async () => {
 	const dir = repo();
 	const wt = await createWorktree(dir, "rm");
