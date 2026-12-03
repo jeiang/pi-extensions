@@ -32,19 +32,20 @@ export function registerInterrupt(pi: ExtensionAPI) {
 /**
  * Runs `work` for tool call `id` to its end or until the user interrupts, then `background` holds the work still running.
  * `work` gets its own signal, which the call's `signal` aborts only until the call returns; `attached` turns false then.
+ * `detach` lets the work itself hand the call back, as an interrupt would.
  */
 export async function untilInterrupt<T>(
 	id: string,
 	signal: AbortSignal | undefined,
-	work: (signal: AbortSignal, attached: () => boolean) => Promise<T>,
+	work: (signal: AbortSignal, attached: () => boolean, detach: () => void) => Promise<T>,
 ): Promise<{ value: T } | { background: Promise<T> }> {
 	const controller = new AbortController();
 	const cancel = () => controller.abort();
 	if (signal?.aborted) cancel();
 	signal?.addEventListener("abort", cancel, { once: true });
 	let attached = true;
-	const result = work(controller.signal, () => attached);
 	const interrupted = Promise.withResolvers<void>();
+	const result = work(controller.signal, () => attached, interrupted.resolve);
 	calls.running.set(interrupted.resolve, id);
 	try {
 		const outcome = (await Promise.race([result.then((value) => ({ value })), interrupted.promise])) ?? { background: result };

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Usage } from "@earendil-works/pi-ai";
@@ -10,6 +10,8 @@ import { readSteps, renderSteps, todoFile } from "../plan/todo.ts";
 import { addUsage } from "../footer/cost.ts";
 import { untilInterrupt } from "./interrupt.ts";
 import { claimed, trackJob } from "./jobs.ts";
+import { appendLine, ASK_ENV, eventsFile, follow, inboxFile, LINK_ENV } from "./link.ts";
+import { hostBlock, openPane, type Pane } from "./pane.ts";
 import { registerWakeRenderer } from "./wake.ts";
 
 const DEFAULT_MAX_CONCURRENT = 3;
@@ -58,15 +60,20 @@ export function loadAgents(dir: string): Agent[] {
 		});
 }
 
+export interface ChildMode {
+	/** Runs the child's own interface in a pane instead of printing a JSON stream; `trusted` answers the project-trust prompt it would show there. */
+	pane?: { trusted: boolean };
+	/** Gives the child `ask_parent`. */
+	ask?: boolean;
+}
+
 /** Arguments of the `pi` child for `agent`. `subagent` stays out of the child, so children cannot nest. */
-export function childArgs(agent: Agent, task: string, sessionDir: string | undefined, sessionId?: string): string[] {
+export function childArgs(agent: Agent, task: string, sessionDir: string | undefined, sessionId?: string, mode: ChildMode = {}): string[] {
 	return [
-		"--mode",
-		"json",
-		"-p",
+		...(mode.pane ? [mode.pane.trusted ? "--approve" : "--no-approve"] : ["--mode", "json", "-p"]),
 		...(agent.model ? ["--model", agent.model] : []),
 		...(agent.thinking ? ["--thinking", agent.thinking] : []),
-		...(agent.tools ? ["--tools", agent.tools] : ["--exclude-tools", "subagent"]),
+		...(agent.tools ? ["--tools", mode.ask ? `${agent.tools},ask_parent` : agent.tools] : ["--exclude-tools", "subagent"]),
 		// Without -ne the child would discover every installed extension, the advisor included.
 		"-ne",
 		...agent.extensions.flatMap((path) => ["-e", path]),
@@ -185,6 +192,19 @@ interface Child {
 	/** The last progress lines this child reported. */
 	progress: string[];
 	kill: () => void;
+	/** The directory the child reads messages from, when its session is saved. */
+	link?: string;
+	/** A question the child asked with `ask_parent` and still waits on. */
+	question?: string;
+}
+
+/** What a caller of one child run wants beyond its final answer. */
+interface RunHooks {
+	onProgress?: (line: string) => void;
+	/** The child asked a question; without this the child has no `ask_parent`. */
+	onAsk?: (question: string) => void;
+	/** Show the child in a pane beside the session, with this project-trust decision, where the terminal can. */
+	pane?: { trusted: boolean };
 }
 
 export interface SubagentOptions {
@@ -198,7 +218,8 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	if (agents.length === 0) return;
 
 	const configFile = join(getAgentDir(), "subagent.json");
-	const config = existsSync(configFile) ? (JSON.parse(readFileSync(configFile, "utf8")) as { maxConcurrent?: number; timeoutSeconds?: number }) : {};
+	const config = existsSync(configFile) ? (JSON.parse(readFileSync(configFile, "utf8")) as { maxConcurrent?: number; timeoutSeconds?: number; panes?: boolean }) : {};
+	const panes = config.panes !== false;
 	let limit = config.maxConcurrent ?? DEFAULT_MAX_CONCURRENT;
 	const timeoutSeconds = config.timeoutSeconds && config.timeoutSeconds > 0 ? config.timeoutSeconds : DEFAULT_TIMEOUT_S;
 	let active = 0;
@@ -222,6 +243,13 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		waiting.shift()?.();
 	};
 
+	// The footer's count of children, and of those waiting on an answer.
+	let ui: { setStatus: (key: string, text: string | undefined) => void } | undefined;
+	const showCount = () => {
+		const asking = [...children.values()].filter((child) => child.question).length;
+		ui?.setStatus("subagents", children.size > 0 ? `${children.size} subagent${children.size > 1 ? "s" : ""}${asking > 0 ? `, ${asking} asking` : ""}` : undefined);
+	};
+
 	/** Runs one child to its end. `text` is its final answer, or on failure the reason, what it last did, and the session to resume; `usage` sums its model calls. */
 	const run = async (
 		agent: Agent,
@@ -229,19 +257,105 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		sessionDir: string | undefined,
 		session: string,
 		signal: AbortSignal | undefined,
-		onProgress?: (line: string) => void,
+		hooks: RunHooks = {},
 		timeout = timeoutSeconds,
 	): Promise<{ text: string; failed: boolean; usage?: Usage }> => {
 		await acquire();
 		const id = `sub${next++}`;
 		let timer: NodeJS.Timeout | undefined;
+		let watch: NodeJS.Timeout | undefined;
+		let stopFollowing: (() => void) | undefined;
+		let pane: Pane | undefined;
 		try {
 			if (signal?.aborted) throw new Error("Cancelled before the child started.");
 			const cwd = options.cwd();
-			const child = spawn("pi", childArgs(agent, task, sessionDir, session), { cwd, env: await options.env(cwd), stdio: ["ignore", "pipe", "pipe"] });
-			const kill = () => void child.kill("SIGTERM");
-			const record: Child = { id, agent: agent.name, session, started: Date.now(), progress: [], kill };
+			const link = sessionDir ? join(sessionDir, `${session}.link`) : undefined;
+			if (link) {
+				mkdirSync(link, { recursive: true });
+				writeFileSync(eventsFile(link), "");
+				writeFileSync(inboxFile(link), "");
+			}
+			const ask = Boolean(link && hooks.onAsk);
+			const host = link && hooks.pane && panes ? hostBlock() : undefined;
+			const args = childArgs(agent, task, sessionDir, session, { pane: host ? hooks.pane : undefined, ask });
+			const env = { ...(await options.env(cwd)), ...(link ? { [LINK_ENV]: link } : {}), ...(ask ? { [ASK_ENV]: "1" } : {}) };
+
+			let answer = "";
+			let stop = "";
+			let error = "";
+			let stderr = "";
+			let tools = 0;
+			let usage: Usage | undefined;
+			let typed = false;
+			const exited = Promise.withResolvers<string>();
+			const settled = Promise.withResolvers<string>();
+			const record: Child = { id, agent: agent.name, session, started: Date.now(), progress: [], kill: () => undefined, link };
+			const onLine = (line: string) => {
+				let event: {
+					type?: string;
+					toolName?: string;
+					question?: string;
+					aborted?: boolean;
+					code?: number;
+					message?: { role?: string; stopReason?: string; errorMessage?: string; content?: unknown; usage?: Usage };
+				};
+				try {
+					event = JSON.parse(line);
+				} catch {
+					return;
+				}
+				if (event.type === "tool_execution_start") {
+					const line = `${agent.name}: ${++tools} tool calls, now ${event.toolName ?? "?"}`;
+					record.progress.push(line);
+					if (record.progress.length > 20) record.progress.shift();
+					hooks.onProgress?.(line);
+				}
+				if (event.type === "ask" && event.question) {
+					record.question = event.question;
+					showCount();
+					hooks.onAsk?.(event.question);
+				}
+				if (event.type === "typed") typed = true;
+				// An aborted run means the user took the pane over; their next run's answer is the child's.
+				if (event.type === "settled" && !event.aborted) settled.resolve("");
+				if (event.type === "exit") exited.resolve(event.code ? `exit ${event.code}` : "");
+				if (event.type !== "message_end" || event.message?.role !== "assistant") return;
+				usage = addUsage(usage, event.message.usage);
+				const parts = Array.isArray(event.message.content) ? (event.message.content as { type?: string; text?: string }[]) : [];
+				answer = parts.flatMap((part) => (part.type === "text" && part.text ? [part.text] : [])).join("\n");
+				stop = event.message.stopReason ?? "";
+				error = event.message.errorMessage ?? "";
+			};
+
+			if (host && link) {
+				const opened = await openPane(host, link, `${agent.name}: ${task.split("\n")[0]?.slice(0, 40)}`, cwd, ["pi", ...args], env, eventsFile(link));
+				pane = opened;
+				record.kill = () => {
+					exited.resolve("stopped");
+					void opened.close();
+				};
+				// A pane the user closed never writes its exit line.
+				watch = setInterval(() => void opened.alive().then((alive) => alive || exited.resolve("its pane was closed")), 5000);
+			} else {
+				const child = spawn("pi", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+				record.kill = () => void child.kill("SIGTERM");
+				let buffered = "";
+				child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+					const lines = (buffered + chunk).split("\n");
+					buffered = lines.pop() ?? "";
+					for (const line of lines) onLine(line);
+				});
+				child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+					// pi says so for every new child session; in a failure report it reads as the cause.
+					stderr = (stderr + chunk).split("\n").filter((line) => !line.startsWith("No project session found with id")).slice(-STDERR_TAIL_LINES).join("\n");
+				});
+				child.on("error", (spawnError) => exited.resolve(spawnError.message));
+				child.on("close", (code, killedBy) => exited.resolve(code === 0 ? "" : killedBy ? `killed by ${killedBy}` : `exit ${code}`));
+			}
+			const kill = () => record.kill();
 			children.set(id, record);
+			showCount();
+			if (link) stopFollowing = follow(eventsFile(link), onLine);
 			signal?.addEventListener("abort", kill, { once: true });
 			let timedOut = false;
 			if (timeout > 0) {
@@ -252,46 +366,18 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				}, timeout * 1000);
 			}
 
-			let answer = "";
-			let stop = "";
-			let error = "";
-			let stderr = "";
-			let buffered = "";
-			let tools = 0;
-			let usage: Usage | undefined;
-			child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-				const lines = (buffered + chunk).split("\n");
-				buffered = lines.pop() ?? "";
-				for (const line of lines) {
-					let event: { type?: string; toolName?: string; message?: { role?: string; stopReason?: string; errorMessage?: string; content?: unknown; usage?: Usage } };
-					try {
-						event = JSON.parse(line);
-					} catch {
-						continue;
-					}
-					if (event.type === "tool_execution_start") {
-						const line = `${agent.name}: ${++tools} tool calls, now ${event.toolName ?? "?"}`;
-						record.progress.push(line);
-						if (record.progress.length > 20) record.progress.shift();
-						onProgress?.(line);
-					}
-					if (event.type !== "message_end" || event.message?.role !== "assistant") continue;
-					usage = addUsage(usage, event.message.usage);
-					const parts = Array.isArray(event.message.content) ? (event.message.content as { type?: string; text?: string }[]) : [];
-					answer = parts.flatMap((part) => (part.type === "text" && part.text ? [part.text] : [])).join("\n");
-					stop = event.message.stopReason ?? "";
-					error = event.message.errorMessage ?? "";
-				}
-			});
-			child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-				stderr = (stderr + chunk).split("\n").slice(-STDERR_TAIL_LINES).join("\n");
-			});
-			const exited = Promise.withResolvers<string>();
-			child.on("error", (spawnError) => exited.resolve(spawnError.message));
-			child.on("close", (code, killedBy) => exited.resolve(code === 0 ? "" : killedBy ? `killed by ${killedBy}` : `exit ${code}`));
-			const exit = await exited.promise;
+			const exit = await Promise.race([exited.promise, settled.promise]);
+			stopFollowing?.();
+			stopFollowing = undefined;
 			signal?.removeEventListener("abort", kill);
-			if (!exit && answer && stop !== "error" && stop !== "aborted") return { text: answer, failed: false, usage };
+			if (!exit && answer && stop !== "error" && stop !== "aborted") {
+				// A pane the user typed into is theirs to keep.
+				if (typed) {
+					pane?.release();
+					pane = undefined;
+				}
+				return { text: answer, failed: false, usage };
+			}
 			const failure = timedOut ? `timed out after ${timeout}s` : exit;
 			const reason = [failure, stop === "error" || stop === "aborted" || stop === "length" ? `model ${stop}` : "", !answer ? "no answer" : ""].filter(Boolean).join(", ");
 			const text = [
@@ -307,7 +393,11 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			return { text, failed: true, usage };
 		} finally {
 			clearTimeout(timer);
+			clearInterval(watch);
+			stopFollowing?.();
+			void pane?.close();
 			children.delete(id);
+			showCount();
 			release();
 		}
 	};
@@ -330,27 +420,29 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		background: Type.Optional(Type.Boolean({ description: "Return at once; you are woken with the result." })),
 		briefs: Type.Optional(
 			Type.Array(Type.Object({ agent: Type.String(), task: Type.String() }), {
-				description: "Several children in one call, each at most maxConcurrent at a time; returns one section per brief and fails if any child failed.",
+				description: "Several children in one call, each at most maxConcurrent at a time; returns one section per brief and fails only if every child failed.",
 			}),
 		),
 		action: Type.Optional(
-			Type.Union([Type.Literal("status"), Type.Literal("kill")], {
-				description: "status: list running children, or with session show that child's progress and transcript tail. kill: stop a running child by session.",
+			Type.Union([Type.Literal("status"), Type.Literal("send"), Type.Literal("kill")], {
+				description:
+					"status: list running children, or with session show that child's progress and transcript tail. send: give a running child a message, which answers the question it asked or else steers it after its current tool call. kill: stop a running child by session.",
 			}),
 		),
-		session: Type.Optional(Type.String({ description: "status, kill: the child session id from its launch or a previous status." })),
+		session: Type.Optional(Type.String({ description: "status, send, kill: the child session id from its launch or a previous status." })),
+		message: Type.Optional(Type.String({ description: "send: the answer or the new instruction." })),
 		timeout: Type.Optional(Type.Number({ description: `Seconds before a child is stopped; 0 disables it. Default ${timeoutSeconds}.` })),
 	});
 	const outputSchema = Type.Object({
 		agent: Type.String(),
-		status: Type.String({ description: "done, failed, running, or background (you are woken with the result later)" }),
+		status: Type.String({ description: "done, failed, running, background (you are woken with the result later), or asking (answer is the child's question; reply with send)" }),
 		answer: Type.String({ description: "The child's final answer, why it failed, or its progress." }),
 		session: Type.String({ description: "The child's session id; pass it back as resume to continue that child." }),
 	});
 	const text = (
 		value: string,
 		agent: string,
-		status: "done" | "failed" | "running" | "background",
+		status: "done" | "failed" | "running" | "background" | "asking",
 		session: string,
 		usage?: Usage,
 	): AgentToolResult<undefined> & { structuredContent: Static<typeof outputSchema> } => ({
@@ -364,7 +456,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	pi.registerTool({
 		name: "subagent",
 		label: "Subagent",
-		description: `Run one read-only child agent in this session's directory and get its final answer. Children never edit files. Put the file paths and facts you already have in the task. The child starts with the project instructions and nothing else. For several children, pass briefs in one call (or make several calls, or Promise.all in a script); at most ${limit} run at once and the rest wait. If the user interrupts, a running child moves to the background. A failed, timed-out, or aborted child names its session and what it last did; pass the session as resume, with the same agent, to continue it where it stopped. A child is stopped after ${timeoutSeconds}s (pass timeout: 0 to disable), so a stuck one wakes you instead of holding a slot. status lists running children, or with session shows a child's progress and transcript tail; kill stops one by session. Scripts get { agent, status, answer, session }.\nAgents:\n${agents.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n")}`,
+		description: `Run one read-only child agent in this session's directory and get its final answer. Children never edit files. Put the file paths and facts you already have in the task. The child starts with the project instructions and nothing else. For several children, pass briefs in one call (or make several calls, or Promise.all in a script); at most ${limit} run at once and the rest wait. If the user interrupts, a running child moves to the background. A failed, timed-out, or aborted child names its session and what it last did; pass the session as resume, with the same agent, to continue it where it stopped. A child is stopped after ${timeoutSeconds}s (pass timeout: 0 to disable), so a stuck one wakes you instead of holding a slot. In Rex each child runs in a pane beside the session, where the user can watch it and type to it. A child may ask you a question: the call returns it (or you are woken with it) and send answers it. send also steers a running child. status lists running children, or with session shows a child's progress and transcript tail; kill stops one by session. Scripts get { agent, status, answer, session }.\nAgents:\n${agents.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n")}`,
 		promptSnippet: `Delegate to a read-only child agent (${agents.map((agent) => agent.name).join(", ")})`,
 		parameters: params,
 		outputSchema,
@@ -372,6 +464,24 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			const sessionFile = ctx.sessionManager.getSessionFile();
 			const sessionDir = sessionFile ? join(ctx.sessionManager.getSessionDir(), "subagents", ctx.sessionManager.getSessionId()) : undefined;
 			const running = [...children.values()];
+			if (ctx.hasUI) ui = ctx.ui;
+			const pane = { trusted: ctx.isProjectTrusted() };
+			if (input.action === "send") {
+				if (!input.session || !input.message) throw new Error("send needs the child's session id and a message; status lists the running children.");
+				const target = running.find((child) => child.session === input.session);
+				if (!target) throw new Error(`No running child session ${input.session}; continue a finished one with { agent, resume: "${input.session}", task }.`);
+				if (!target.link) throw new Error("This session is unsaved, so its children have no channel for messages.");
+				const question = target.question;
+				target.question = undefined;
+				showCount();
+				appendLine(inboxFile(target.link), { text: input.message });
+				return text(
+					question ? `Answered ${target.agent}'s question; it carries on.` : `Sent to ${target.agent}; it reads the message after its current tool call.`,
+					target.agent,
+					"running",
+					input.session,
+				);
+			}
 			if (input.action === "kill") {
 				if (!input.session) throw new Error("kill needs the child's session id; status lists them.");
 				const target = running.find((child) => child.session === input.session);
@@ -381,13 +491,15 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			}
 			if (input.action === "status") {
 				if (!input.session) {
-					const rows = running.map((child) => `${child.id} ${child.agent} session ${child.session} ${elapsed(Date.now() - child.started)}: ${child.progress.at(-1) ?? "starting"}`);
+					const rows = running.map(
+						(child) => `${child.id} ${child.agent} session ${child.session} ${elapsed(Date.now() - child.started)}: ${child.question ? `asks: ${child.question}` : (child.progress.at(-1) ?? "starting")}`,
+					);
 					return text(rows.join("\n") || "No subagents running.", "", "done", "");
 				}
 				const child = running.find((entry) => entry.session === input.session);
 				const tail = sessionDir ? sessionTail(sessionDir, input.session) : [];
 				const head = child
-					? `${child.agent} ${child.id} running ${elapsed(Date.now() - child.started)}: ${child.progress.at(-1) ?? "starting"}`
+					? `${child.agent} ${child.id} running ${elapsed(Date.now() - child.started)}: ${child.question ? `asks: ${child.question}` : (child.progress.at(-1) ?? "starting")}`
 					: `No running child for session ${input.session}; its transcript's last activity:`;
 				return text([head, tail.length > 0 ? tail.join("\n") : "(no transcript for this session)"].join("\n"), child?.agent ?? "", child ? "running" : "done", input.session);
 			}
@@ -397,7 +509,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 						const found = agents.find((candidate) => candidate.name === brief.agent);
 						if (!found) throw new Error(`No agent "${brief.agent}"; known: ${agents.map((candidate) => candidate.name).join(", ")}.`);
 						const session = randomUUID();
-						const outcome = await run(found, brief.task, sessionDir, session, signal, undefined, input.timeout);
+						const outcome = await run(found, brief.task, sessionDir, session, signal, { pane }, input.timeout);
 						return {
 							failed: outcome.failed,
 							usage: outcome.usage,
@@ -406,7 +518,8 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					}),
 				);
 				const answer = results.map((result) => result.text).join("\n\n");
-				const failed = results.some((result) => result.failed);
+				// One failed brief must not cost a script the answers of the others.
+				const failed = results.every((result) => result.failed);
 				return {
 					content: [{ type: "text" as const, text: answer }],
 					details: undefined,
@@ -437,27 +550,51 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					if (closed || claimed(session)) return;
 					pi.sendMessage({ customType: "subagent", content, display: true, details: { error, usage } }, { triggerTurn: true, deliverAs: "steer" });
 				}, 200);
+			const answerWith = `Answer with { action: "send", session: "${session}", message }; it waits, and you are woken with its result.`;
+			const wakeToAnswer = (question: string) => {
+				if (!closed) pi.sendMessage({ customType: "subagent", content: `Subagent ${agent.name} asks (session ${session}):\n${question}\n${answerWith}`, display: true, details: {} }, { triggerTurn: true, deliverAs: "steer" });
+			};
 			if (input.background) {
 				// A background child outlives the tool call, so the call's signal does not cancel it.
-				report(run(agent, task, sessionDir, session, undefined, undefined, input.timeout));
+				report(run(agent, task, sessionDir, session, undefined, { pane, onAsk: wakeToAnswer }, input.timeout));
 				return text(
-					`Launched ${agent.name} in the background as session ${session}; status with { action: "status", session: "${session}" } shows what it is doing, job waits on it as ${session}, kill stops it, and you are woken with its result or failure.`,
+					`Launched ${agent.name} in the background as session ${session}; status with { action: "status", session: "${session}" } shows what it is doing, send steers it, job waits on it as ${session}, kill stops it, and you are woken with its result or failure.`,
 					agent.name,
 					"background",
 					session,
 				);
 			}
-			const outcome = await untilInterrupt(id, signal, (childSignal, attached) =>
-				run(agent, task, sessionDir, session, childSignal, (line) => {
-					if (attached()) onUpdate?.({ content: [{ type: "text", text: line }], details: undefined });
-				}, input.timeout),
+			let asked: string | undefined;
+			const outcome = await untilInterrupt(id, signal, (childSignal, attached, detach) =>
+				run(
+					agent,
+					task,
+					sessionDir,
+					session,
+					childSignal,
+					{
+						pane,
+						onProgress: (line) => {
+							if (attached()) onUpdate?.({ content: [{ type: "text", text: line }], details: undefined });
+						},
+						// This call must return for the agent to answer; the child carries on in the background.
+						onAsk: (question) => {
+							if (!attached()) return wakeToAnswer(question);
+							asked = question;
+							detach();
+						},
+					},
+					input.timeout,
+				),
 			);
 			if ("value" in outcome) return text(outcome.value.text, agent.name, outcome.value.failed ? "failed" : "done", session, outcome.value.usage);
 			report(outcome.background);
 			return text(
-				`The user interrupted; ${agent.name} moved to the background as session ${session}. status with { action: "status", session: "${session}" } shows what it is doing, kill stops it, and you are woken with its result or failure.`,
+				asked
+					? `${agent.name} asks:\n${asked}\n${answerWith}`
+					: `The user interrupted; ${agent.name} moved to the background as session ${session}. status with { action: "status", session: "${session}" } shows what it is doing, send steers it, kill stops it, and you are woken with its result or failure.`,
 				agent.name,
-				"background",
+				asked ? "asking" : "background",
 				session,
 			);
 		},
@@ -485,7 +622,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			if (!scout) return ctx.ui.notify("No btw agent in the agents directory.", "error");
 			ctx.ui.setStatus("btw", "thinking");
 			try {
-				const outcome = await run(scout, sessionDigest(ctx.sessionManager.getBranch() as Entry[], question, ctx.sessionManager.getSessionFile()), undefined, randomUUID(), undefined, undefined, 120);
+				const outcome = await run(scout, sessionDigest(ctx.sessionManager.getBranch() as Entry[], question, ctx.sessionManager.getSessionFile()), undefined, randomUUID(), undefined, {}, 120);
 				pi.appendEntry("btw", { question, answer: outcome.text });
 				ctx.ui.notify(outcome.text, outcome.failed ? "error" : "info");
 			} finally {
