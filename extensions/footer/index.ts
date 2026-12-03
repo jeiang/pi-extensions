@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { usageLevel, usageShared } from "../usage/index.ts";
-import { sessionDir } from "../workspace/cwd.ts";
+import { sessionDir, sessionRoot } from "../workspace/cwd.ts";
 import { costBreakdown, SOURCES, type Totals } from "./cost.ts";
 
 const SEPARATOR = " \ue0b1 ";
@@ -95,9 +95,10 @@ export default function (pi: ExtensionAPI) {
 		const model = ctx.model?.id ?? "no model";
 		out.push(`${theme.fg("accent", model)} ${theme.fg("muted", THINKING[pi.getThinkingLevel()] ?? "")}`);
 
-		const dir = sessionDir(ctx);
+		const dir = sessionRoot(ctx);
+		const worktree = dir !== sessionDir(ctx) || dir.includes("/.worktrees/");
 		const home = homedir();
-		out.push(`${dir.includes("/.worktrees/") ? "\uf1bb" : "\uf07c"} ${dir.startsWith(home) ? `~${dir.slice(home.length)}` : dir}`);
+		out.push(`${worktree ? "\uf1bb" : "\uf07c"} ${dir.startsWith(home) ? `~${dir.slice(home.length)}` : dir}`);
 
 		const branch = git?.branch || fallbackBranch;
 		if (branch) {

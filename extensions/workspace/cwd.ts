@@ -23,6 +23,11 @@ export function sessionDir(ctx: ExtensionContext): string {
 	return dirs.get(ctx.sessionManager.getSessionId()) ?? ctx.cwd;
 }
 
+/** The main checkout of a tool-controlled worktree, else the session directory. */
+export function sessionRoot(ctx: ExtensionContext): string {
+	return roots.get(ctx.sessionManager.getSessionId()) ?? sessionDir(ctx);
+}
+
 /** An absolute path for a tool argument: relative to the session directory, a main-checkout path mapped into the worktree. */
 export function sessionPath(ctx: ExtensionContext, path: string): string {
 	const dir = sessionDir(ctx);
