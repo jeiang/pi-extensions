@@ -1,7 +1,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
-export const SOURCES = ["main", "advisor", "subagent", "tools", "other"] as const;
+export const SOURCES = ["main", "check", "subagent", "tools", "other"] as const;
 export type Source = (typeof SOURCES)[number];
 
 export interface Totals {
@@ -41,12 +41,12 @@ function attribute(entry: SessionEntry): [Source, Usage] | undefined {
 		const { message } = entry;
 		if (message.role === "assistant") return ["main", message.usage];
 		if (message.role !== "toolResult" || !message.usage) return undefined;
-		return [message.toolName === "advise" ? "advisor" : message.toolName === "subagent" ? "subagent" : "tools", message.usage];
+		return [message.toolName === "check" ? "check" : message.toolName === "subagent" ? "subagent" : "tools", message.usage];
 	}
 	if (entry.type === "usage") return ["main", entry.usage];
 	if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) return ["other", entry.usage];
-	// The advisor's own review at the end of a run is no tool call, so it records its usage in this entry.
-	if (entry.type === "custom" && entry.customType === "advisor-usage" && isUsage(entry.data)) return ["advisor", entry.data];
+	// The check at the end of a run is no tool call, so it records its usage in this entry.
+	if (entry.type === "custom" && entry.customType === "check-usage" && isUsage(entry.data)) return ["check", entry.data];
 	if (entry.type === "custom_message") {
 		const usage = (entry.details as { usage?: unknown } | undefined)?.usage;
 		if (isUsage(usage)) return [entry.customType === "subagent" ? "subagent" : "other", usage];

@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { createAdvisor, parseAdvice } from "../extensions/advisor/index.ts";
+import { readFileSync } from "node:fs";
+import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { createCheck, parseAdvice } from "../extensions/check/index.ts";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import { type Call, createTestSession, scriptedProviders } from "./harness.ts";
 
@@ -28,7 +30,7 @@ async function run(advice: string, acts = true, tool = "edit", args: JsonObject 
 			}, calls),
 			(pi) => fakeTool(pi, "edit"),
 			(pi) => fakeTool(pi, "github"),
-			createAdvisor({ models: ["p2/m:low"], enabled: true }),
+			createCheck({ models: ["p2/m:low"], enabled: true }, parseFrontmatter(readFileSync("agents/checker.md", "utf8")).body),
 		],
 		model: ["p1", "m"],
 	});
@@ -37,12 +39,12 @@ async function run(advice: string, acts = true, tool = "edit", args: JsonObject 
 	session.dispose();
 	return {
 		models: calls.map((call) => call.model),
-		nits: entries.flatMap((entry) => (entry.type === "custom" && entry.customType === "advisor-nits" ? [entry.data] : [])),
+		nits: entries.flatMap((entry) => (entry.type === "custom" && entry.customType === "check-nits" ? [entry.data] : [])),
 		lastRole: calls.at(-1)?.lastRole,
 	};
 }
 
-test("a concern continues the run once, and the advisor does not loop", async () => {
+test("a concern continues the run once, and the checker does not loop", async () => {
 	const { models, lastRole } = await run("concern: the tests were never run.");
 	assert.deepEqual(models, ["p1/m", "p1/m", "p2/m", "p1/m"]);
 	// The advice reaches the model as the newest message.

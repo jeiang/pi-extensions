@@ -5,7 +5,7 @@ import { patchTargets } from "./hashline.ts";
 /**
  * What a tool call does to the working tree, in the four shapes its callers need to tell apart.
  * The worktree guard reads `write` paths, plan mode blocks `write` outside the plan and `mutate`,
- * and the advisor reviews a run that did anything but read. An unrecognized tool that names a path
+ * and check reviews a run that did anything but read. An unrecognized tool that names a path
  * is a write, so a new file tool cannot slip past the guard.
  */
 export type Effect =
@@ -34,7 +34,7 @@ const READ_ONLY = new Set([
 	"todo",
 	"questionnaire",
 	"sleep",
-	"advise",
+	"check",
 	"papercut",
 	"scratch",
 	"nix",
