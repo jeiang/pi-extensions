@@ -77,7 +77,7 @@ You are planning. The user reviews your plan before anything changes.
 }
 
 function executionPrompt(plan: string, file: string): string {
-	return `Execute this approved plan step by step with full tool access. Verify each step before the next, and check it off with the todo tool (toggle by number) so the user sees the progress. The plan is also saved at ${file}.
+	return `Execute this approved plan step by step with full tool access. Verify each step before the next, and check it off with the todo tool (toggle by its id: 1, or 1a for a step grouped under 1) so the user sees the progress. The plan is also saved at ${file}.
 
 ${plan}`;
 }
