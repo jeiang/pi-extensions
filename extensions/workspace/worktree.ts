@@ -163,8 +163,9 @@ export async function removeWorktree(root: string, path: string, force: boolean)
 /** True when `tip` is already in `base`, by a merge or fast-forward, or its work is there by a squash or rebase. */
 async function mergedInto(root: string, base: string, tip: string): Promise<boolean> {
 	if ((await tryGit(root, "merge-base", "--is-ancestor", tip, base)) !== undefined) return true;
-	// A squash or rebase merge leaves the tip off base; the squash commit holds the branch's files as the tip has them.
-	// A merge test would miss a later commit that reverts part of the branch, and later edits on base would hide the squash.
+	// A squash or rebase merge leaves the tip off base. A squash commit whose change to the branch's files equals the
+	// branch's own change holds its work, even when base edited those files before the squash; one that holds the files
+	// as the tip has them covers a rebase. A later commit that reverts part of the branch matches neither.
 	// Commits after the squash that change no content pass too, so prune reports each removed tip.
 	const fork = await tryGit(root, "merge-base", base, tip);
 	if (!fork) return false;
@@ -172,8 +173,15 @@ async function mergedInto(root: string, base: string, tip: string): Promise<bool
 	const files = [...new Set((await git(root, "log", "--name-only", "--no-renames", "--format=", `${fork}..${tip}`)).split("\n").filter(Boolean))];
 	if (files.length === 0) return false;
 	const candidates = (await git(root, "rev-list", "--first-parent", `${fork}..${base}`, "--", ...files)).split("\n").filter(Boolean);
+	const change = async (from: string, to: string) =>
+		(await git(root, "diff", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", from, to, "--", ...files))
+			.split("\n")
+			.filter((row) => /^(diff |[+-])/.test(row))
+			.join("\n");
+	const own = await change(fork, tip);
 	for (const commit of candidates) {
 		if ((await tryGit(root, "diff", "--quiet", commit, tip, "--", ...files)) !== undefined) return true;
+		if ((await change(`${commit}^`, commit)) === own) return true;
 	}
 	return false;
 }

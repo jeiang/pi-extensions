@@ -243,6 +243,27 @@ test("prune removes merged, squash-merged, fast-forwarded, unused, and detached 
 	assert.equal(git(dir, "branch", "--list", "merged", "squashed", "unused", "fast-forwarded"), "");
 });
 
+test("prune spots a squash merge after main changed the branch's file, and keeps a branch whose change differs", async () => {
+	const dir = repo();
+	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+	const write = (cwd: string, text: string, message: string) => {
+		writeFileSync(join(cwd, "shared"), text);
+		git(cwd, "add", "shared");
+		git(cwd, "commit", "-qm", message);
+	};
+	write(dir, "a\nb\nc\nd\ne\n", "shared");
+	const squashed = await createWorktree(dir, "squashed");
+	const differs = await createWorktree(dir, "differs");
+	write(squashed.path, "a\nb\nc\nd\nE\n", "edit e");
+	write(differs.path, "a\nb\nc\nD\nE\n", "edit d and e");
+	write(dir, "A\nb\nc\nd\ne\n", "edit a on main");
+	git(dir, "merge", "-q", "--squash", "squashed");
+	git(dir, "commit", "-qm", "squash squashed");
+	const tip = git(dir, "rev-parse", "--short=12", "squashed").trim();
+	assert.deepEqual(await pruneWorktrees(dir, "main"), [`${squashed.path} (squashed at ${tip})`]);
+	assert.equal(existsSync(differs.path), true);
+});
+
 test("exit removes a worktree the session started in, deletes its merged branch, and returns to the main checkout", async () => {
 	const dir = repo();
 	const wt = await createWorktree(dir, "exit-merged");
