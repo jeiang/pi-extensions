@@ -256,6 +256,8 @@ export default function (pi: ExtensionAPI) {
 	let enabled = true;
 	/** Until when each guard passes without asking, in ms since the epoch, Infinity for a session grant. */
 	const grants = new Map<string, number>();
+	/** Bumped when the grants are replaced, so a dialog answered after that does not write one back. */
+	let epoch = 0;
 	/** The open dialog of a guard; parallel calls for one guard share it. */
 	const asking = new Map<string, Promise<Verdict>>();
 	const granted = (key: string) => (grants.get(key) ?? 0) > Date.now();
@@ -281,9 +283,10 @@ export default function (pi: ExtensionAPI) {
 				if (!verdict.allowed) return verdict;
 				continue;
 			}
+			const at = epoch;
 			const pending = ask(ctx, guard.title, detail).then((verdict) => {
 				const minutes = verdict.allowed ? GRANTS.find((grant) => grant.choice === verdict.choice)?.minutes : undefined;
-				if (minutes !== undefined) {
+				if (minutes !== undefined && at === epoch) {
 					grants.set(guard.key, minutes === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : Date.now() + minutes * 60_000);
 					save();
 					showGrants(ctx);
@@ -305,6 +308,7 @@ export default function (pi: ExtensionAPI) {
 			.at(-1);
 		const data = saved?.type === "custom" ? (saved.data as { enabled?: boolean; grants?: unknown } | undefined) : undefined;
 		enabled = data?.enabled !== false;
+		epoch += 1;
 		grants.clear();
 		for (const [key, until] of restoredGrants(data?.grants, Date.now())) grants.set(key, until);
 		ctx.ui.setStatus(STATE, enabled ? undefined : "guards off");
@@ -323,6 +327,7 @@ export default function (pi: ExtensionAPI) {
 				save();
 				ctx.ui.setStatus(STATE, enabled ? undefined : "guards off");
 			} else if (arg === "reset") {
+				epoch += 1;
 				grants.clear();
 				save();
 				showGrants(ctx);
@@ -334,7 +339,8 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.on("before_agent_start", (event) => {
+	pi.on("before_agent_start", (event, ctx) => {
+		showGrants(ctx);
 		if (enabled) event.systemPromptOptions.sections = { ...event.systemPromptOptions.sections, guards: guardsPrompt() };
 	});
 
