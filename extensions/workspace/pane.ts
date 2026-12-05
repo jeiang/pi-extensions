@@ -69,6 +69,11 @@ export async function openPane(host: string, link: string, label: string, cwd: s
 			focus: false,
 			layout,
 		});
+	// Each split halves the pane above it, so even out the column once the child is in it.
+	const even = async () => {
+		const last = column.length - 1;
+		for (let i = 0; i < last; i++) await call("session.resize_pane", { direction: "vertical", before_block_id: column[i], after_block_id: column[i + 1], ratio: 1 / (column.length - i) }).catch(() => undefined);
+	};
 	const create = async (): Promise<{ block: string; layer?: string }> => {
 		if (column.length >= TILED) {
 			const { layer_id: layer, block_ids } = JSON.parse(await call("session.new_layer", { bounds: FLOATING, window_id: window, focus: false, layout })) as {
@@ -91,6 +96,7 @@ export async function openPane(host: string, link: string, label: string, cwd: s
 		const [block] = (JSON.parse(created) as { block_ids: string[] }).block_ids;
 		if (!block) throw new Error("Rex created the split without a pane.");
 		column.push(block);
+		await even();
 		return { block };
 	};
 	let opened: { block: string; layer?: string };
