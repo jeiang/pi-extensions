@@ -5,9 +5,16 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { previewPaths } from "../lsp/edits.ts";
 import { sessionDir } from "../workspace/cwd.ts";
 
+interface Guard {
+	/** What a grant past one call names; a grant for one guard never covers another. */
+	key: string;
+	title: string;
+	guidance: string;
+}
+
 interface Rule {
 	pattern: RegExp;
-	reason: string;
+	guard: Guard;
 }
 
 const COMMAND_TOOLS: Record<string, true> = { run: true };
@@ -16,25 +23,28 @@ const READ_TOOLS: Record<string, true> = { read: true, read_text: true, grep: tr
 
 const INSTALL = "Permanent installs are not allowed. Use `nix shell nixpkgs#<pkg> -c <cmd>` or `nix run`, or add the tool to the repository's devshell.";
 const HISTORY = "Rewriting git history needs the user's explicit request.";
+const INSTALLS: Guard = { key: "install", title: "Allow a permanent install?", guidance: INSTALL };
+const REWRITE: Guard = { key: "history", title: "Allow a history rewrite?", guidance: HISTORY };
 
 export const COMMAND_RULES: Rule[] = [
-	{ pattern: /\b(brew|port)\s+install\b/, reason: INSTALL },
-	{ pattern: /\b(npm|pnpm)\s+(i|install|add)\b[^|;&]*\s(-g|--global)\b/, reason: INSTALL },
-	{ pattern: /\byarn\s+global\s+add\b/, reason: INSTALL },
-	{ pattern: /\bcargo\s+install\b/, reason: INSTALL },
-	{ pattern: /\bgo\s+install\b/, reason: INSTALL },
-	{ pattern: /\bpip3?\s+install\b[^|;&]*\s--user\b/, reason: INSTALL },
-	{ pattern: /\b(pipx|uv\s+tool)\s+install\b/, reason: INSTALL },
-	{ pattern: /\bnix\s+profile\s+(install|add)\b/, reason: INSTALL },
-	{ pattern: /\bnix-env\s+(-i|--install)/, reason: INSTALL },
-	{ pattern: /\bgit\s+commit\b[^|;&]*\s--amend\b/, reason: HISTORY },
-	{ pattern: /\bgit\s+rebase\b/, reason: HISTORY },
-	{ pattern: /\bgit\s+reset\b[^|;&]*\s(--hard|--soft|--keep|--merge|HEAD[~^])/, reason: HISTORY },
-	{ pattern: /\bgit\s+push\b[^|;&]*\s(-f\b|--force\b|--force-with-lease\b|\+\S)/, reason: HISTORY },
+	{ pattern: /\b(brew|port)\s+install\b/, guard: INSTALLS },
+	{ pattern: /\b(npm|pnpm)\s+(i|install|add)\b[^|;&]*\s(-g|--global)\b/, guard: INSTALLS },
+	{ pattern: /\byarn\s+global\s+add\b/, guard: INSTALLS },
+	{ pattern: /\bcargo\s+install\b/, guard: INSTALLS },
+	{ pattern: /\bgo\s+install\b/, guard: INSTALLS },
+	{ pattern: /\bpip3?\s+install\b[^|;&]*\s--user\b/, guard: INSTALLS },
+	{ pattern: /\b(pipx|uv\s+tool)\s+install\b/, guard: INSTALLS },
+	{ pattern: /\bnix\s+profile\s+(install|add)\b/, guard: INSTALLS },
+	{ pattern: /\bnix-env\s+(-i|--install)/, guard: INSTALLS },
+	{ pattern: /\bgit\s+commit\b[^|;&]*\s--amend\b/, guard: REWRITE },
+	{ pattern: /\bgit\s+rebase\b/, guard: REWRITE },
+	{ pattern: /\bgit\s+reset\b[^|;&]*\s(--hard|--soft|--keep|--merge|HEAD[~^])/, guard: REWRITE },
+	{ pattern: /\bgit\s+push\b[^|;&]*\s(-f\b|--force\b|--force-with-lease\b|\+\S)/, guard: REWRITE },
 ];
 
 const SWITCH =
 	"The main checkout stays on its branch, and the default branch stays in the main checkout. Switch branches inside a worktree, use the worktree tool (enter, create), or fast-forward the default branch with worktree ff_main.";
+const SWITCH_GUARD: Guard = { key: "switch", title: "Allow this branch switch?", guidance: SWITCH };
 
 /** `command` without heredoc bodies and quoted strings, so text that only mentions a command does not count. */
 export function unquoted(command: string): string {
@@ -105,8 +115,9 @@ const SECRETS: RegExp[] = [
 	/\bxox[abpr]-[A-Za-z0-9-]{10,}\b/g,
 ];
 
-export function commandViolation(command: string): string | undefined {
-	return COMMAND_RULES.find((rule) => rule.pattern.test(command))?.reason;
+/** The guard `command` trips first, if any. */
+export function commandGuard(command: string): Guard | undefined {
+	return COMMAND_RULES.find((rule) => rule.pattern.test(command))?.guard;
 }
 
 const expand = (path: string) => (path.startsWith("~/") ? `${homedir()}${path.slice(1)}` : path);
@@ -125,6 +136,13 @@ export function restrictedFolder(path: string, cwd: string): string | undefined 
 export function readableFolder(folder: string): boolean {
 	return RESTRICTED.some((entry) => entry.path === folder && entry.readable);
 }
+
+/** The guard for `folder`: one grant covers every read and write in it, whichever tool asks. */
+const folderGuard = (folder: string): Guard => ({
+	key: `folder:${folder}`,
+	title: `Allow ${readableFolder(folder) ? "a write to" : "access to"} ${folder}?`,
+	guidance: `${folder} is restricted.`,
+});
 
 function commandMentionsRestricted(command: string): string | undefined {
 	return RESTRICTED.find(({ path }) => variants(path).some((variant) => new RegExp(`(^|[\\s'"=:<>])${escaped(variant)}(/|\\b|$)`).test(command)))?.path;
@@ -167,11 +185,19 @@ const ALLOW = "Allow";
 const DENY = "Deny";
 const DENY_WITH_REASON = "Deny with a reason";
 
+/** What a grant past the one call lasts, and the option that offers it, in the order the prompt lists them. */
+const GRANTS: Array<{ choice: string; minutes: number }> = [
+	{ choice: "Allow for 10 minutes", minutes: 10 },
+	{ choice: "Allow for 60 minutes", minutes: 60 },
+	{ choice: "Allow for this session", minutes: Number.POSITIVE_INFINITY },
+];
+
 type Verdict = { allowed: true; choice: string } | { allowed: false; why: string };
 
-async function ask(ctx: ExtensionContext, title: string, detail: string, allows: string[] = [ALLOW]): Promise<Verdict> {
+async function ask(ctx: ExtensionContext, title: string, detail: string): Promise<Verdict> {
 	if (!ctx.hasUI) return { allowed: false, why: "No user is attached to approve it." };
 	const started = Date.now();
+	const allows = [ALLOW, ...GRANTS.map((grant) => grant.choice)];
 	const choice = await ctx.ui.select(`${title}\n\n${detail}`, [...allows, DENY, DENY_WITH_REASON], { timeout: WAIT_SECONDS * 1000 });
 	if (choice !== undefined && allows.includes(choice)) return { allowed: true, choice };
 	// Escape also returns nothing; only a dialog that ran its full time went unanswered.
@@ -181,14 +207,30 @@ async function ask(ctx: ExtensionContext, title: string, detail: string, allows:
 	return { allowed: false, why: reason ? `The user denied it: ${reason}` : "The user denied it." };
 }
 
-const SUDO_GRANT_MINUTES = 60;
-const ALLOW_SUDO_TIMED = `Allow sudo for the next ${SUDO_GRANT_MINUTES} minutes`;
-const ALLOW_SUDO_SESSION = "Allow sudo for this session";
 const SUDO = "Running a command as root needs the user's approval.";
+const SUDO_GUARD: Guard = { key: "sudo", title: "Allow sudo?", guidance: SUDO };
 
 /** Whether `command` elevates anywhere in its text, quoted `bash -c` bodies included, so wrapping it does not hide it. */
 export function usesSudo(command: string): boolean {
 	return /(^|[^\w.-])(sudo|doas|run0|pkexec)(\s|$)/.test(command);
+}
+
+/** The grants as the session writes them: a session grant has no end, so it survives a resume. */
+export function savedGrants(grants: Map<string, number>): Array<{ key: string; until: number | null }> {
+	return [...grants].map(([key, until]) => ({ key, until: Number.isFinite(until) ? until : null }));
+}
+
+/** The grants a resumed session still holds; anything malformed or past its end is dropped. */
+export function restoredGrants(saved: unknown, now: number): Map<string, number> {
+	const grants = new Map<string, number>();
+	if (!Array.isArray(saved)) return grants;
+	for (const entry of saved) {
+		const { key, until } = (entry ?? {}) as { key?: unknown; until?: unknown };
+		if (typeof key !== "string") continue;
+		if (until === null) grants.set(key, Number.POSITIVE_INFINITY);
+		else if (typeof until === "number" && until > now) grants.set(key, until);
+	}
+	return grants;
 }
 
 const block = (why: string, guidance: string) => ({ block: true as const, reason: `${why} ${guidance}` });
@@ -197,66 +239,98 @@ const block = (why: string, guidance: string) => ({ block: true as const, reason
 export function guardsPrompt(): string {
 	const folders = RESTRICTED.map((folder) => `${folder.path} (${folder.readable ? "writes only; reading is fine" : "reads and writes"})`).join(", ");
 	return [
-		`These calls stop and wait for the user's approval; unattended, they are denied after ${WAIT_SECONDS} seconds. Avoid them, or ask the user first:`,
+		`These calls stop and wait for the user's approval; unattended, they are denied after ${WAIT_SECONDS} seconds. The user can allow one call, or grant that rule for 10 minutes, 60 minutes, or the session. Avoid them, or ask the user first:`,
 		"- Permanent installs (brew or port install, npm -g, cargo or go install, pip --user, pipx, uv tool, nix profile, nix-env). Use nix shell, nix run, or the devshell.",
 		"- History rewrites: git commit --amend, rebase, reset --hard/--soft/--keep/--merge or to HEAD~, force pushes.",
 		"- Switching the main checkout off its branch, or checking out the default branch anywhere else. Other branch switches in a worktree are fine; fast-forward the default branch with worktree ff_main.",
-		`- sudo, doas, run0, pkexec. The user may allow it once, for ${SUDO_GRANT_MINUTES} minutes, or for the session. Once allowed, sudo over ssh on the NixOS hosts needs no password; elsewhere, without tty it fails at once.`,
+		"- sudo, doas, run0, pkexec. Once allowed, sudo over ssh on the NixOS hosts needs no password; elsewhere, without tty it fails at once.",
 		`- Restricted folders: ${folders}.`,
 		"A denial is final for this request: do not retry it another way. Follow the reason the user gave.",
 	].join("\n");
 }
 
 const STATE = "guards";
+const GRANT_STATUS = `${STATE}-grants`;
 
 export default function (pi: ExtensionAPI) {
 	let enabled = true;
-	/** Until when sudo runs without asking, in ms since the epoch; the grant lives only in this process. */
-	let sudoUntil = 0;
-	let sudoAsking: Promise<Verdict> | undefined;
-	const allowSudo = async (ctx: ExtensionContext, command: string): Promise<Verdict> => {
-		// Parallel commands wait for the open dialog, so one grant answers them all.
-		while (sudoAsking) await sudoAsking;
-		if (Date.now() < sudoUntil) return { allowed: true, choice: ALLOW };
-		sudoAsking = ask(ctx, "Allow sudo?", command, [ALLOW, ALLOW_SUDO_TIMED, ALLOW_SUDO_SESSION]);
-		try {
-			const verdict = await sudoAsking;
-			if (verdict.allowed && verdict.choice !== ALLOW) {
-				sudoUntil = verdict.choice === ALLOW_SUDO_SESSION ? Number.POSITIVE_INFINITY : Date.now() + SUDO_GRANT_MINUTES * 60_000;
-				const until = new Date(sudoUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-				ctx.ui.setStatus(`${STATE}-sudo`, verdict.choice === ALLOW_SUDO_SESSION ? "sudo allowed" : `sudo allowed until ${until}`);
+	/** Until when each guard passes without asking, in ms since the epoch, Infinity for a session grant. */
+	const grants = new Map<string, number>();
+	/** The open dialog of a guard; parallel calls for one guard share it. */
+	const asking = new Map<string, Promise<Verdict>>();
+	const granted = (key: string) => (grants.get(key) ?? 0) > Date.now();
+	const showGrants = (ctx: ExtensionContext) => {
+		const live = [...grants].filter(([, until]) => until > Date.now());
+		if (!live.length) return ctx.ui.setStatus(GRANT_STATUS, undefined);
+		const soonest = Math.min(...live.map(([, until]) => until));
+		const left = Number.isFinite(soonest) ? ` · ${Math.max(1, Math.round((soonest - Date.now()) / 60_000))}m` : "";
+		ctx.ui.setStatus(GRANT_STATUS, `${live.length} grant${live.length === 1 ? "" : "s"}${left}`);
+	};
+	const save = () => pi.appendEntry(STATE, { enabled, grants: savedGrants(grants) });
+	/**
+	 * Ask about `detail` under `guard`. A timed or session grant answers every later call by itself;
+	 * calls for one guard that arrive together share a dialog, and an allow for one call covers that call.
+	 */
+	const review = async (ctx: ExtensionContext, guard: Guard, detail: string): Promise<Verdict> => {
+		for (;;) {
+			if (granted(guard.key)) return { allowed: true, choice: ALLOW };
+			const open = asking.get(guard.key);
+			if (open) {
+				const verdict = await open;
+				// A denial answers every waiting call; an allow for one call leaves the others to ask.
+				if (!verdict.allowed) return verdict;
+				continue;
 			}
-			return verdict;
-		} finally {
-			sudoAsking = undefined;
+			const pending = ask(ctx, guard.title, detail).then((verdict) => {
+				const minutes = verdict.allowed ? GRANTS.find((grant) => grant.choice === verdict.choice)?.minutes : undefined;
+				if (minutes !== undefined) {
+					grants.set(guard.key, minutes === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : Date.now() + minutes * 60_000);
+					save();
+					showGrants(ctx);
+				}
+				return verdict;
+			});
+			asking.set(guard.key, pending);
+			try {
+				return await pending;
+			} finally {
+				if (asking.get(guard.key) === pending) asking.delete(guard.key);
+			}
 		}
 	};
-	pi.on("session_start", (_event, ctx) => {
-		sudoUntil = 0;
-		ctx.ui.setStatus(`${STATE}-sudo`, undefined);
-	});
 	const restore = (_event: unknown, ctx: ExtensionContext) => {
 		const saved = ctx.sessionManager
 			.getBranch()
 			.filter((entry) => entry.type === "custom" && entry.customType === STATE)
 			.at(-1);
-		enabled = saved?.type !== "custom" || (saved.data as { enabled?: boolean } | undefined)?.enabled !== false;
+		const data = saved?.type === "custom" ? (saved.data as { enabled?: boolean; grants?: unknown } | undefined) : undefined;
+		enabled = data?.enabled !== false;
+		grants.clear();
+		for (const [key, until] of restoredGrants(data?.grants, Date.now())) grants.set(key, until);
 		ctx.ui.setStatus(STATE, enabled ? undefined : "guards off");
+		showGrants(ctx);
 	};
 	pi.on("session_start", restore);
 	pi.on("session_tree", restore);
 
 	pi.registerCommand(STATE, {
-		description: "Show or change the install, history, branch, sudo, and folder guards for this session: /guards [on|off]",
-		getArgumentCompletions: (prefix) => ["on", "off"].filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value })),
+		description: "Show what the guards hold for this session and their grants, or change them: /guards [on|off|reset]",
+		getArgumentCompletions: (prefix) => ["on", "off", "reset"].filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value })),
 		handler: async (args, ctx) => {
 			const arg = args.trim();
 			if (arg === "on" || arg === "off") {
 				enabled = arg === "on";
-				pi.appendEntry(STATE, { enabled });
+				save();
 				ctx.ui.setStatus(STATE, enabled ? undefined : "guards off");
-			} else if (arg) return ctx.ui.notify(`Expected on or off, got "${arg}"`, "error");
-			ctx.ui.notify(`Guards ${enabled ? "on" : "off"}; secret masking stays on`, "info");
+			} else if (arg === "reset") {
+				grants.clear();
+				save();
+				showGrants(ctx);
+			} else if (arg) return ctx.ui.notify(`Expected on, off, or reset, got "${arg}"`, "error");
+			const held = [...grants]
+				.filter(([, until]) => until > Date.now())
+				.map(([key, until]) => `${key.replace(/^folder:/, "")} ${Number.isFinite(until) ? `until ${new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "for this session"}`);
+			ctx.ui.notify([`Guards ${enabled ? "on" : "off"}; secret masking stays on.`, held.length ? `Granted: ${held.join(", ")}.` : "Nothing is granted."].join(" "), "info");
 		},
 	});
 
@@ -269,13 +343,13 @@ export default function (pi: ExtensionAPI) {
 		if (COMMAND_TOOLS[event.toolName] && typeof input.command === "string") {
 			const command = input.command;
 			if (!enabled) return;
-			const violation = commandViolation(command);
-			if (violation) {
-				const verdict = await ask(ctx, "Allow blocked command?", `${violation}\n\n${command}`);
-				if (!verdict.allowed) return block(verdict.why, violation);
+			const blocked = commandGuard(command);
+			if (blocked) {
+				const verdict = await review(ctx, blocked, command);
+				if (!verdict.allowed) return block(verdict.why, blocked.guidance);
 			}
 			if (usesSudo(command)) {
-				const verdict = await allowSudo(ctx, command);
+				const verdict = await review(ctx, SUDO_GUARD, command);
 				if (!verdict.allowed) return block(verdict.why, SUDO);
 			}
 			// A command on another host runs elsewhere, so a path in it is not a local folder.
@@ -283,13 +357,14 @@ export default function (pi: ExtensionAPI) {
 			const dir = typeof input.cwd === "string" ? resolve(sessionDir(ctx), input.cwd) : sessionDir(ctx);
 			const switching = switchViolation(command, dir);
 			if (switching) {
-				const verdict = await ask(ctx, "Allow this branch switch?", command);
+				const verdict = await review(ctx, SWITCH_GUARD, command);
 				if (!verdict.allowed) return block(verdict.why, switching);
 			}
 			const folder = commandMentionsRestricted(command) ?? (typeof input.cwd === "string" ? restrictedFolder(input.cwd, sessionDir(ctx)) : undefined);
 			if (folder && (!readableFolder(folder) || writesInto(command, folder))) {
-				const verdict = await ask(ctx, `Allow ${readableFolder(folder) ? "a write to" : "access to"} ${folder}?`, command);
-				if (!verdict.allowed) return block(verdict.why, `${folder} is restricted.`);
+				const guard = folderGuard(folder);
+				const verdict = await review(ctx, guard, command);
+				if (!verdict.allowed) return block(verdict.why, guard.guidance);
 			}
 			return;
 		}
@@ -297,8 +372,9 @@ export default function (pi: ExtensionAPI) {
 			// An upload reads the local path, a download writes it.
 			const folder = restrictedFolder(input.local, sessionDir(ctx));
 			if (folder && !(input.direction === "upload" && readableFolder(folder))) {
-				const verdict = await ask(ctx, `Allow transfer ${input.direction === "upload" ? "from" : "into"} ${folder}?`, `${input.local} ${input.direction === "upload" ? "->" : "<-"} ${String(input.host)}:${String(input.remote)}`);
-				if (!verdict.allowed) return block(verdict.why, `${folder} is restricted.`);
+				const guard = folderGuard(folder);
+				const verdict = await review(ctx, guard, `${input.local} ${input.direction === "upload" ? "->" : "<-"} ${String(input.host)}:${String(input.remote)}`);
+				if (!verdict.allowed) return block(verdict.why, guard.guidance);
 			}
 			return;
 		}
@@ -308,8 +384,9 @@ export default function (pi: ExtensionAPI) {
 			for (const path of paths) {
 				const folder = restrictedFolder(path, sessionDir(ctx));
 				if (!folder || (reads && readableFolder(folder))) continue;
-				const verdict = await ask(ctx, `Allow ${event.toolName} in ${folder}?`, path);
-				if (!verdict.allowed) return block(verdict.why, `${folder} is restricted.`);
+				const guard = folderGuard(folder);
+				const verdict = await review(ctx, guard, `${event.toolName}: ${path}`);
+				if (!verdict.allowed) return block(verdict.why, guard.guidance);
 			}
 		}
 		if (enabled && event.toolName === "lsp" && input.apply && typeof input.token === "string") {
@@ -317,8 +394,9 @@ export default function (pi: ExtensionAPI) {
 			for (const path of previewPaths(input.token) ?? []) {
 				const folder = restrictedFolder(path, sessionDir(ctx));
 				if (!folder) continue;
-				const verdict = await ask(ctx, `Allow lsp apply in ${folder}?`, path);
-				if (!verdict.allowed) return block(verdict.why, `${folder} is restricted.`);
+				const guard = folderGuard(folder);
+				const verdict = await review(ctx, guard, `lsp apply: ${path}`);
+				if (!verdict.allowed) return block(verdict.why, guard.guidance);
 			}
 		}
 	});

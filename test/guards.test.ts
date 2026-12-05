@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import codemode from "../extensions/codemode/index.ts";
-import guards, { branchSwitch, commandViolation, maskSecrets, restrictedFolder, switchesBranch, switchViolation, usesSudo, writesInto } from "../extensions/guards/index.ts";
+import guards, { branchSwitch, commandGuard, maskSecrets, restrictedFolder, restoredGrants, savedGrants, switchesBranch, switchViolation, usesSudo, writesInto } from "../extensions/guards/index.ts";
 import lsp from "../extensions/lsp/index.ts";
 import { storePreview } from "../extensions/lsp/edits.ts";
 import workspace from "../extensions/workspace/index.ts";
@@ -26,7 +26,7 @@ test("blocks permanent installs and history rewrites", () => {
 		"git push origin +feat",
 		"cd repo && git push -f",
 	]) {
-		assert.ok(commandViolation(command), command);
+		assert.ok(commandGuard(command), command);
 	}
 });
 
@@ -40,8 +40,23 @@ test("allows ordinary installs and git commands", () => {
 		"git push -u origin feat",
 		"git commit -m 'fix: amend parser'",
 	]) {
-		assert.equal(commandViolation(command), undefined, command);
+		assert.equal(commandGuard(command), undefined, command);
 	}
+});
+
+test("each rule names the guard its grant covers", () => {
+	assert.equal(commandGuard("brew install jq")?.key, "install");
+	assert.equal(commandGuard("git rebase -i HEAD~3")?.key, "history");
+});
+
+test("a grant written to the session comes back until its end, a session grant without one", () => {
+	const now = Date.now();
+	const saved = savedGrants(new Map([["sudo", now + 60_000], ["folder:~/.ssh", Number.POSITIVE_INFINITY]]));
+	assert.deepEqual(saved, [{ key: "sudo", until: now + 60_000 }, { key: "folder:~/.ssh", until: null }]);
+	assert.equal(restoredGrants(saved, now + 30_000).get("sudo"), now + 60_000);
+	assert.equal(restoredGrants(saved, now + 30_000).get("folder:~/.ssh"), Number.POSITIVE_INFINITY);
+	assert.equal(restoredGrants(saved, now + 61_000).has("sudo"), false);
+	assert.equal(restoredGrants("junk", now).size, 0);
 });
 
 test("finds sudo however it is wrapped, not words that only contain it", () => {
