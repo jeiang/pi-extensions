@@ -34,6 +34,12 @@ export const hostBlock = () => process.env.REX_BLOCK;
 
 // Child panes still open, oldest first; a new one goes under the newest so the children share one column.
 const column: string[] = [];
+/** The main pane's share of the window; the child panes share the column beside it. */
+const MAIN = 0.66;
+/** How many children tile in that column; later ones float minimized instead. */
+const TILED = 3;
+/** Where a later child floats, minimized, at the bottom right of the window. */
+const FLOATING = [0.68, 0.8, 0.3, 0.19];
 
 export interface Pane {
 	block: string;
@@ -43,34 +49,64 @@ export interface Pane {
 	release: () => void;
 }
 
-/** Runs `argv` in a new pane right of `host`, or under the last pane opened here, without taking focus. */
+/** Runs `argv` in a new pane right of `host`, or under the last pane opened here, without taking focus; past `TILED` children it floats the pane, minimized, at the bottom right. */
 export async function openPane(host: string, link: string, label: string, cwd: string, argv: string[], env: NodeJS.ProcessEnv, events: string): Promise<Pane> {
-	const { session_id: session } = JSON.parse(await rex(["block", "inspect", host, "--json"])) as { session_id: string };
+	const { session_id: session, block: { window_id: window } } = JSON.parse(await rex(["block", "inspect", host, "--json"])) as { session_id: string; block: { window_id: string } };
 	const file = join(link, "launch.sh");
 	const launch = launchScript(argv, env, events);
 	writeFileSync(`${file}.env`, launch.env, { mode: 0o600 });
 	chmodSync(`${file}.env`, 0o600);
 	writeFileSync(file, launch.script);
+	const layout = { block: { flavor: "com.superlogical.terminal.shell", label, options: { command: ["/bin/sh", file], shell: "none", cwd } } };
+	const call = (method: string, args: unknown) => rex(["api", "call", "-s", session, method, "-"], args);
+	// A new child goes under the newest pane, so the column always ends with it.
 	const split = (anchor: string) =>
-		rex(["api", "call", "-s", session, "session.new_split", "-"], {
+		call("session.new_split", {
 			anchor_id: anchor,
 			direction: anchor === host ? "horizontal" : "vertical",
 			side: "after",
-			ratio: anchor === host ? 0.62 : 0.5,
+			ratio: anchor === host ? MAIN : 0.5,
 			focus: false,
-			layout: { block: { flavor: "com.superlogical.terminal.shell", label, options: { command: ["/bin/sh", file], shell: "none", cwd } } },
+			layout,
 		});
-	let created: string;
-	try {
+	// Each split halves the pane above it, so even out the column once the child is in it.
+	const even = async () => {
+		const last = column.length - 1;
+		for (let i = 0; i < last; i++) await call("session.resize_pane", { direction: "vertical", before_block_id: column[i], after_block_id: column[i + 1], ratio: 1 / (column.length - i) }).catch(() => undefined);
+	};
+	const create = async (): Promise<{ block: string; layer?: string }> => {
+		if (column.length >= TILED) {
+			const { layer_id: layer, block_ids } = JSON.parse(await call("session.new_layer", { bounds: FLOATING, window_id: window, focus: false, layout })) as {
+				layer_id: string;
+				block_ids: (string | null)[];
+			};
+			const [block] = block_ids;
+			try {
+				if (!block) throw new Error("Rex created the floating layer without a pane.");
+				// A new layer starts normal: the server cannot create one minimized.
+				await call("session.set_layer_state", { layer_id: layer, state: "minimized" });
+				return { block, layer };
+			} catch (error) {
+				await call("session.close_layer", { layer_id: layer }).catch(() => undefined);
+				throw error;
+			}
+		}
 		// The user may have closed the pane the column ends in.
-		created = await split(column.at(-1) ?? host).catch((error) => (column.length > 0 ? split(host) : Promise.reject(error)));
+		const created = await split(column.at(-1) ?? host).catch((error) => (column.length > 0 ? split(host) : Promise.reject(error)));
+		const [block] = (JSON.parse(created) as { block_ids: string[] }).block_ids;
+		if (!block) throw new Error("Rex created the split without a pane.");
+		column.push(block);
+		await even();
+		return { block };
+	};
+	let opened: { block: string; layer?: string };
+	try {
+		opened = await create();
 	} catch (error) {
 		rmSync(`${file}.env`, { force: true });
 		throw error;
 	}
-	const [block] = (JSON.parse(created) as { block_ids: string[] }).block_ids;
-	if (!block) throw new Error("Rex created the split without a pane.");
-	column.push(block);
+	const { block, layer } = opened;
 	const release = () => {
 		const at = column.indexOf(block);
 		if (at >= 0) column.splice(at, 1);
@@ -83,7 +119,7 @@ export async function openPane(host: string, link: string, label: string, cwd: s
 		close: async () => {
 			release();
 			rmSync(`${file}.env`, { force: true });
-			await rex(["block", "close", block]).catch(() => undefined);
+			await (layer ? call("session.close_layer", { layer_id: layer }) : rex(["block", "close", block])).catch(() => undefined);
 		},
 	};
 }
