@@ -282,7 +282,7 @@ export function createCheck(config: CheckConfig, instructions: string) {
 			name: "check",
 			label: "Check",
 			description:
-				"Have your work checked before you rely on it. With question: a second opinion on a decision, in seconds. With goal: an independent review of a finished change, once before a pull request, which takes minutes and returns PASS, CHANGES_REQUIRED, or BLOCKED with evidence; pass findings to verify the repair of an earlier review.",
+				"Have your work checked before you rely on it. With question: a second opinion on a decision, in seconds; questions are checked only once the session turns checks on, and the call says so when they are off. With goal: an independent review of a finished change, once before a pull request, which takes minutes and returns PASS, CHANGES_REQUIRED, or BLOCKED with evidence; pass findings to verify the repair of an earlier review.",
 			promptSnippet: "Get a second opinion on a decision, or an independent review of a finished change",
 			parameters: params,
 			exposure: "model-only",

@@ -1,6 +1,6 @@
 # worktree
 
-Control the session's git worktree under .worktrees/, or worktrees of another repository with repo.
+Control the session's git worktree under .worktrees/, or worktrees of another repository with repo. create moves the session into the new worktree, so a later command without a cwd runs there.
 
 ## Use instead of
 - `git checkout`, `git switch` in the main checkout → worktree create or enter

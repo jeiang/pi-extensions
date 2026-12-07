@@ -31,7 +31,7 @@ export default function (pi: ExtensionAPI) {
 		name: NAME,
 		label: "Scratch",
 		description:
-			"Get this session's scratch directory, for notes that must outlive the context: facts found while exploring a large codebase, work handed to a later agent, findings the user does not need as a report. It is in the session folder, outside the working tree, so nothing written there reaches the repository or a commit. The call returns the absolute path and creates the directory; write, read, and edit files under it with the file tools, as any other file.",
+			"Get this session's scratch directory, for notes that must outlive the context: facts found while exploring a large codebase, work handed to a later agent, findings the user does not need as a report. It is in the session folder, outside the working tree, so nothing written there reaches the repository or a commit. The first line of the reply is the absolute path; the lines after it list the files the directory already holds. It creates the directory; write, read, and edit files under it with the file tools, as any other file.",
 		promptSnippet: "The session's scratch directory for notes that outlive the context (write them with the file tools)",
 		parameters: Type.Object({}),
 		async execute(_id, _input, _signal, _onUpdate, ctx) {
