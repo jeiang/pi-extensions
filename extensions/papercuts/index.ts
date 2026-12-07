@@ -1,7 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFile } from "node:fs/promises";
-import { join } from "node:path";
-import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { join, resolve } from "node:path";
+import { type ExtensionAPI, getAgentDir, VERSION } from "@earendil-works/pi-coding-agent";
 import { maskSecrets } from "../guards/index.ts";
 import { type Static, Type } from "typebox";
 
@@ -15,6 +16,34 @@ const params = Type.Object({
 		description: "What you tried, what you expected, what happened, what it cost (retries, wrong turns), and the workaround if any. No secrets or large raw output.",
 	}),
 });
+
+type Checkout = Record<string, string | boolean | null>;
+
+/** A checkout's identity, for the report's version and dirty state; undefined outside a repository. */
+export function checkoutState(dir: string): Checkout | undefined {
+	const git = (...args: string[]) => {
+		try {
+			return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim();
+		} catch {
+			return undefined;
+		}
+	};
+	const root = git("rev-parse", "--show-toplevel");
+	if (!root) return undefined;
+	return {
+		root,
+		branch: git("rev-parse", "--abbrev-ref", "HEAD") ?? null,
+		head: git("rev-parse", "--short", "HEAD") ?? null,
+		// A linked worktree has its own git dir; the common one belongs to the main checkout.
+		linked: resolve(dir, git("rev-parse", "--git-dir") ?? ".git") !== resolve(dir, git("rev-parse", "--git-common-dir") ?? ".git"),
+		dirty: Boolean(git("status", "--porcelain")),
+	};
+}
+
+/** The extensions checkout this code was loaded from; its commit names the harness a report came from. */
+const HARNESS_ROOT = resolve(import.meta.dirname, "..", "..");
+let harness: Checkout | undefined;
+const harnessState = () => (harness ??= checkoutState(HARNESS_ROOT) ?? { root: HARNESS_ROOT });
 
 /** A `papercut` tool that appends agents' complaints about the harness to `papercuts.jsonl` in the agent directory. */
 export default function (pi: ExtensionAPI) {
@@ -36,6 +65,18 @@ export default function (pi: ExtensionAPI) {
 				model: ctx.model && `${ctx.model.provider}/${ctx.model.id}`,
 				cwd: ctx.cwd,
 				session: ctx.sessionManager.getSessionFile(),
+				// The harness at report time: version, checkout, active tools, and context use.
+				state: {
+					session_id: ctx.sessionManager.getSessionId(),
+					entries: ctx.sessionManager.getBranch().length,
+					mode: ctx.mode,
+					thinking: pi.getThinkingLevel(),
+					context_percent: ctx.getContextUsage?.()?.percent ?? null,
+					pi: VERSION,
+					harness: harnessState(),
+					checkout: checkoutState(ctx.cwd) ?? null,
+					tools: pi.getActiveTools(),
+				},
 			};
 			await appendFile(join(getAgentDir(), "papercuts.jsonl"), `${JSON.stringify(record)}\n`);
 			return { content: [{ type: "text", text: "Recorded. Carry on with the task." }], details: undefined };
