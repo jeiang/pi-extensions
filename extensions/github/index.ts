@@ -55,7 +55,13 @@ const OPS = [
 	"pr_comment",
 	"pr_close",
 	"pr_edit",
+	"pr_ready",
 	"run_watch",
+	"run_log",
+	"run_list",
+	"run_rerun",
+	"workflow_run",
+	"repo_create",
 	"run_log",
 	"run_list",
 	"workflow_run",
@@ -69,21 +75,22 @@ const params = Type.Object({
 		OPS.map((op) => Type.Literal(op)),
 		{
 			description:
-				"pr_view: state, checks, merge state. pr_create: open one (push: true pushes the branch first). pr_merge: merge now, or with auto once checks pass. pr_watch: wait until the PR merges or closes (until: checks, until its checks finish), failing fast on a failed check. pr_list: find PRs, e.g. by head branch. pr_comment, pr_close, pr_edit. run_watch: watch a commit's or PR's CI runs, failing fast with the failed log tail. run_log: a run's or job's log, filtered. run_list: recent runs. workflow_run: dispatch a workflow. repo_file, repo_tree: read a file or list paths at a ref, in any repository. api: a read-only GitHub API GET.",
+				"pr_view: state, checks, merge state. pr_create: open one (push: true pushes the branch first). pr_merge: merge now, or with auto once checks pass. pr_watch: wait until the PR merges or closes (until: checks, until its checks finish), failing fast on a failed check. pr_list: find PRs, e.g. by head branch. pr_comment, pr_close, pr_edit, pr_ready (mark a draft ready for review). run_watch: watch a commit's or PR's CI runs, failing fast with the failed log tail. run_log: a run's or job's log, filtered. run_list: recent runs. run_rerun: rerun a run, its failed jobs, or one job. workflow_run: dispatch a workflow. repo_file, repo_tree: read a file or list paths at a ref, in any repository. repo_create: create a repository from this checkout (repo names it, push: true pushes). api: a read-only GitHub API GET.",
 		},
 	),
-	repo: Type.Optional(Type.String({ description: "owner/name to act on instead of the checkout's repository." })),
+	repo: Type.Optional(Type.String({ description: "owner/name to act on instead of the checkout's repository; repo_create: the new repository's name." })),
 	cwd: Type.Optional(Type.String({ description: "Repository checkout to act on; an absolute path, or relative to the session directory. Default the session directory." })),
 	pr: Type.Optional(Type.String({ description: "pr_*, run_watch: number, URL, or branch; default the current branch's PR." })),
-	run: Type.Optional(Type.String({ description: "run_watch, run_log: run id." })),
-	job: Type.Optional(Type.String({ description: "run_log: job id, instead of a whole run." })),
+	run: Type.Optional(Type.String({ description: "run_watch, run_log, run_rerun: run id." })),
+	job: Type.Optional(Type.String({ description: "run_log: job id, instead of a whole run. run_rerun: the job to rerun." })),
 	ref: Type.Optional(Type.String({ description: "run_watch: commit or branch whose runs to watch (default HEAD). workflow_run: branch or tag. repo_file, repo_tree: commit, branch, or tag (default the default branch)." })),
 	title: Type.Optional(Type.String({ description: "pr_create, pr_edit: title; pr_create without it takes the first commit's subject and body." })),
 	body: Type.Optional(Type.String({ description: "pr_create, pr_edit, pr_comment, pr_close (as its comment): text." })),
 	base: Type.Optional(Type.String({ description: "pr_create, pr_edit: base branch; default the repository's default branch." })),
 	head: Type.Optional(Type.String({ description: "pr_create: head branch, default the current one. pr_list: only PRs from this branch." })),
-	push: Type.Optional(Type.Boolean({ description: "pr_create: push the current branch to origin first." })),
+	push: Type.Optional(Type.Boolean({ description: "pr_create: push the current branch to origin first. repo_create: push the new repository's HEAD." })),
 	draft: Type.Optional(Type.Boolean({ description: "pr_create: open as a draft." })),
+	visibility: Type.Optional(Type.Union([Type.Literal("public"), Type.Literal("private")], { description: "repo_create: default private." })),
 	method: Type.Optional(Type.Union([Type.Literal("merge"), Type.Literal("squash"), Type.Literal("rebase")], { description: "pr_merge: required." })),
 	auto: Type.Optional(Type.Boolean({ description: "pr_merge: merge once required checks pass; a PR already mergeable merges now." })),
 	delete_branch: Type.Optional(Type.Boolean({ description: "pr_merge, pr_close: delete the head branch." })),
@@ -96,7 +103,7 @@ const params = Type.Object({
 	workflow: Type.Optional(Type.String({ description: "run_list: only this workflow. workflow_run: the workflow file name or id." })),
 	inputs: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "workflow_run: workflow_dispatch inputs." })),
 	limit: Type.Optional(Type.Number({ description: "pr_list, run_list: most results (default 20)." })),
-	failed: Type.Optional(Type.Boolean({ description: "run_log: only the failed steps' log." })),
+	failed: Type.Optional(Type.Boolean({ description: "run_log: only the failed steps' log. run_rerun: rerun only the failed jobs." })),
 	grep: Type.Optional(Type.String({ description: "run_log: keep only lines matching this regex, with 2 lines of context." })),
 	tail: Type.Optional(Type.Number({ description: "run_log: last N lines (default 200)." })),
 	path: Type.Optional(Type.String({ description: "repo_file: file path. repo_tree: only paths under this directory. api: the endpoint, e.g. repos/{owner}/{repo}/releases." })),
@@ -335,7 +342,7 @@ export default function (pi: ExtensionAPI) {
 		name: "github",
 		label: "GitHub",
 		description:
-			"Pull requests, CI runs, and repository content on GitHub, in this checkout's repository or any owner/name in repo. Waits: pr_watch waits for a PR to merge or close, or with until: checks for its checks to finish, failing fast on a failed check, without merging anything; run_watch watches a commit's or PR's runs with the failed log tail. If the user interrupts a watch, it keeps going in the background and wakes you; job waits on it. GitHub's transient errors are retried. Use instead of gh pr view/create/merge/checks/list/comment/close/edit, gh run watch/view/list, gh workflow run, gh api GETs, and curl on raw.githubusercontent.com. Scripts get { op, pr?, prs?, conclusion?, runs?, failed_log?, output?, paths? }.",
+			"Pull requests, CI runs, and repository content on GitHub, in this checkout's repository or any owner/name in repo. Waits: pr_watch waits for a PR to merge or close, or with until: checks for its checks to finish, failing fast on a failed check, without merging anything; run_watch watches a commit's or PR's runs with the failed log tail. If the user interrupts a watch, it keeps going in the background and wakes you; job waits on it. GitHub's transient errors are retried. Use instead of gh pr view/create/merge/checks/list/comment/close/edit/ready, gh run watch/view/list/rerun, gh workflow run, gh repo create, gh api GETs, and curl on raw.githubusercontent.com. Scripts get { op, pr?, prs?, conclusion?, runs?, failed_log?, output?, paths? }.",
 		promptSnippet: "Pull requests, CI watches and logs, workflow dispatch, and repository files on GitHub",
 		parameters: params,
 		outputSchema,
@@ -360,6 +367,10 @@ export default function (pi: ExtensionAPI) {
 			switch (op) {
 				case "pr_view":
 					return view(input.pr);
+				case "pr_ready": {
+					await ghRun(target, ["pr", "ready", ...(input.pr ? [input.pr] : [])], {});
+					return view(input.pr);
+				}
 				case "pr_create": {
 					if (input.push) await run("git", ["push", "-u", "origin", input.head ?? "HEAD"], { cwd });
 					const args = ["pr", "create", ...(input.title ? ["--title", input.title, "--body", input.body ?? ""] : ["--fill-first", ...(input.body !== undefined ? ["--body", input.body] : [])])];
@@ -465,12 +476,27 @@ export default function (pi: ExtensionAPI) {
 					const output = filterLog(await ghText(target, args), input.grep, input.tail ?? 200);
 					return reply(op, output || "(no matching lines)", { output });
 				}
+				case "run_rerun": {
+					// gh reruns one job, or every failed job of the run; --job takes a database id, not a URL's job number.
+					const args = ["run", "rerun", ...(input.run ? [input.run] : []), ...(input.job ? ["--job", input.job] : []), ...(input.failed && !input.job ? ["--failed"] : [])];
+					const { stdout, stderr } = await ghRun(target, args, {});
+					const output = `${stdout}${stderr}`.trim() || "Rerun requested.";
+					return reply(op, `${output}\nrun_watch with run follows the rerun.`, { output });
+				}
 				case "workflow_run": {
 					const args = ["workflow", "run", need("workflow") as string, ...(input.ref ? ["--ref", input.ref] : [])];
 					for (const [key, value] of Object.entries(input.inputs ?? {})) args.push("-f", `${key}=${value}`);
 					const { stdout, stderr } = await ghRun(target, args, {});
 					const output = `${stdout}${stderr}`.trim() || "Dispatched.";
 					return reply(op, `${output}\nrun_list with workflow finds the run; run_watch with run watches it.`, { output });
+				}
+				case "repo_create": {
+					const name = need("repo") as string;
+					// repo names the new repository here, so the run must not carry GH_REPO for an existing one.
+					const args = ["repo", "create", name, "--source", cwd, `--${input.visibility ?? "private"}`, ...(input.push ? ["--push"] : [])];
+					const { stdout, stderr } = await ghRun({ cwd }, args, {});
+					const output = `${stdout}${stderr}`.trim() || `Created ${name}.`;
+					return reply(op, `${output}\nPass repo: "${name}" to the other ops.`, { output });
 				}
 				case "repo_file": {
 					const path = (need("path") as string).replace(/^\/+/, "");
