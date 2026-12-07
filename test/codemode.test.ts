@@ -47,6 +47,11 @@ async function script(code: string, then?: Reply) {
 	return { result: results[0] ?? "", description, woken };
 }
 
+test("an @options line without timeout_ms keeps its fields on one line", async () => {
+	const ok = await script('// @options: {"max_output_tokens": 1200}\nreturn (await run("echo hi").text()).trim();');
+	assert.match(ok.result, /Script completed[\s\S]*hi/);
+});
+
 test("the wrapped codemode lists the helpers and runs them after an options line", async () => {
 	const ok = await script('// @options: {"timeout_ms": 30000}\nconst out = await run("echo hi", { check: true }).text();\nconst r = await run("exit 3");\nreturn [out.trim(), r.exit_code, (await settle([Promise.reject(new Error("no"))]))[0]];');
 	assert.match(ok.description, /Helpers defined in every script/);

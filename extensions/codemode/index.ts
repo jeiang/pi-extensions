@@ -104,12 +104,24 @@ export function opMethods(list: { name: string; parameters?: unknown }[]): strin
 		.join(" ");
 }
 
-/** The script with an options line and the prelude around it. A default deadline is added when the script sets none. */
+/** The script with one options line carrying the default deadline, and the prelude around it. */
 function withPrelude(code: string, spill = "", methods = ""): string {
-	const options = /^\/\/ @options:[^\n]*\n?/.exec(code)?.[0] ?? "";
-	const body = code.slice(options.length);
-	const deadline = /timeout_ms/.test(code.slice(0, 300)) ? "" : `// @options: ${JSON.stringify({ timeout_ms: DEFAULT_TIMEOUT_MS })}\n`;
-	return `${options}${deadline}${prelude(spill)} ${methods} {${body}\n}`;
+	const line = /^[ \t]*\/\/ @options:[^\n]*/.exec(code)?.[0] ?? "";
+	const body = code.slice(line.length).replace(/^\n/, "");
+	const fields = optionsFields(line);
+	const options = fields && !("timeout_ms" in fields) ? `// @options: ${JSON.stringify({ ...fields, timeout_ms: DEFAULT_TIMEOUT_MS })}` : line;
+	return `${options ? `${options}\n` : ""}${prelude(spill)} ${methods} {${body}\n}`;
+}
+
+/** The fields of an options line, or undefined when it is absent or not the object pi parses; pi reports that error itself. */
+function optionsFields(line: string): Record<string, unknown> | undefined {
+	if (!line) return {};
+	try {
+		const value: unknown = JSON.parse(line.slice(line.indexOf(":") + 1).trim());
+		return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** The session's spill directory for values too big for the transcript, or "" when the session is unsaved. */
