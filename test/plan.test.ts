@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findPlan, planViolation } from "../extensions/plan/index.ts";
+import { findPlan, planFor, planViolation } from "../extensions/plan/index.ts";
 import { addChildStep, addStep, parseSteps, progressLine, renderSteps, setDone } from "../extensions/plan/todo.ts";
 
 const dir = "/s/plans";
@@ -21,6 +21,17 @@ test("a proposal names the plan that exists, and nothing outside the plan direct
 	// A typo is not another plan, and a slug cannot walk out of the directory.
 	assert.equal(findPlan(dir, "add-cach"), undefined);
 	assert.equal(findPlan(dir, "../outside-plan"), undefined);
+});
+
+test("a plan passed as text is written under the plan directory, and a slug cannot leave it", () => {
+	const dir = mkdtempSync(join(tmpdir(), "plan-write-"));
+	const file = planFor(dir, "add-cache", "# Plan");
+	assert.equal(file, join(dir, "add-cache.md"));
+	// A missing final newline is added; a revision replaces the file.
+	assert.equal(readFileSync(file as string, "utf8"), "# Plan\n");
+	planFor(dir, "add-cache", "# Revised\n");
+	assert.equal(readFileSync(file as string, "utf8"), "# Revised\n");
+	assert.equal(planFor(dir, "../outside", "# x"), undefined);
 });
 
 test("plan mode blocks writes outside the plan and scratch directories and allows files in both", () => {

@@ -9,7 +9,9 @@ disable-model-invocation: true
 Agents report harness friction with the `papercut` tool. Each report is a
 line in `papercuts.jsonl` in the agent directory: `id`, `time`, `kind`
 (`broken`, `missing`, `misleading`, `friction`), `tool`, `text`, `model`,
-`cwd`, and `session` (the transcript file, absent for unsaved sessions).
+`cwd`, `session` (the transcript file, absent for unsaved sessions), and
+`state` (the pi version, the extensions commit and checkout, the active
+tools, and the context use at report time).
 Resolutions are lines `{"resolved": "<id>", "time": "...", "fix": "..."}` in
 `papercuts-resolved.jsonl` beside it.
 
@@ -57,6 +59,7 @@ prompt, or config it blames:
   `papercut` tool call and read the calls before it. The agent may have
   misused a working tool, and then the fix is the description or prompt
   that misled it.
+- Check `state` before the code: `harness.commit` says whether the build that reported it is the one you are fixing, `checkout` names the repository and branch, `tools` whether the tool was even active, and `context_percent` whether the context was nearly full.
 - Reproduce a `broken` report where you can.
 - Give each cluster a verdict: **real** (cause confirmed, with the file
   and line), **misuse** (the tool works; name the wording that misled the

@@ -47,6 +47,22 @@ async function script(code: string, then?: Reply) {
 	return { result: results[0] ?? "", description, woken };
 }
 
+test("an @options line without timeout_ms keeps its fields on one line", async () => {
+	const ok = await script('// @options: {"max_output_tokens": 1200}\nreturn (await run("echo hi").text()).trim();');
+	assert.match(ok.result, /Script completed[\s\S]*hi/);
+});
+
+test("a finished command's result names no job, and its id still reads the output", async () => {
+	const ok = await script('const r = await run("echo done", { check: true });\nconst past = await tools.job({ action: "read", job: "job1" });\nreturn [r.job ?? null, r.status, past.output.includes("done")];');
+	assert.match(ok.result, /\[null,\s*"exited",\s*true\]/);
+});
+
+test("a script that returns an image part gets a note instead of its base64", async () => {
+	const ok = await script('return { type: "image", data: "A".repeat(2000) };');
+	assert.match(ok.result, /image data omitted/);
+	assert.doesNotMatch(ok.result, /A{600}/);
+});
+
 test("the wrapped codemode lists the helpers and runs them after an options line", async () => {
 	const ok = await script('// @options: {"timeout_ms": 30000}\nconst out = await run("echo hi", { check: true }).text();\nconst r = await run("exit 3");\nreturn [out.trim(), r.exit_code, (await settle([Promise.reject(new Error("no"))]))[0]];');
 	assert.match(ok.description, /Helpers defined in every script/);

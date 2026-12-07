@@ -234,6 +234,12 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	const children = new Map<string, Child>();
 	// A child queued behind the limit must not spawn into a session that is closing.
 	let closed = false;
+	/** A finished child's answer, so status returns it instead of the transcript's last lines. */
+	const answers = new Map<string, { agent: string; answer: string; failed: boolean }>();
+	const remember = (id: string, entry: { agent: string; answer: string; failed: boolean }) => {
+		answers.set(id, entry);
+		if (answers.size > 100) answers.delete(answers.keys().next().value as string);
+	};
 
 	const acquire = async () => {
 		while (active >= limit) {
@@ -385,6 +391,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					pane?.release();
 					pane = undefined;
 				}
+				remember(session, { agent: agent.name, answer, failed: false });
 				return { text: answer, failed: false, usage };
 			}
 			const failure = timedOut ? `timed out after ${timeout}s` : exit;
@@ -393,12 +400,15 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				`${agent.name} failed (${reason}).`,
 				error,
 				stderr.trim() && `stderr:\n${stderr.trim()}`,
+				// What it found before it stopped is worth more than the reason alone.
+				answer.trim() && `Partial answer:\n${answer}`,
 				record.progress.length > 0 && `Last activity:\n${record.progress.slice(-3).join("\n")}`,
 				// The child's transcript outlives the failure; its id is the handle to continue it.
 				sessionDir && `session ${session}; resume it with { agent: "${agent.name}", resume: "${session}" }`,
 			]
 				.filter(Boolean)
 				.join("\n");
+			remember(session, { agent: agent.name, answer: text, failed: true });
 			return { text, failed: true, usage };
 		} finally {
 			clearTimeout(timer);
@@ -466,7 +476,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	pi.registerTool({
 		name: "subagent",
 		label: "Subagent",
-		description: `Run one read-only child agent in this session's directory and get its final answer. Children never edit files. Put the file paths and facts you already have in the task. The child starts with the project instructions and nothing else. For several children, pass briefs in one call (or make several calls, or Promise.all in a script); at most ${limit} run at once and the rest wait. If the user interrupts, a running child moves to the background. A failed, timed-out, or aborted child names its session and what it last did; pass the session as resume, with the same agent, to continue it where it stopped. A child is stopped after ${timeoutSeconds}s (pass timeout: 0 to disable), so a stuck one wakes you instead of holding a slot. In Rex each child runs in a pane beside the session, where the user can watch it and type to it. A child may ask you a question: the call returns it (or you are woken with it) and send answers it. send also steers a running child. status lists running children, or with session shows a child's progress and transcript tail; kill stops one by session. Scripts get { agent, status, answer, session }.\nAgents:\n${listed.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n")}`,
+		description: `Run one read-only child agent in this session's directory and get its final answer. Children never edit files. Put the file paths and facts you already have in the task. The child starts with the project instructions and nothing else. For several children, pass briefs in one call (or make several calls, or Promise.all in a script); at most ${limit} run at once and the rest wait. If the user interrupts, a running child moves to the background. A failed, timed-out, or aborted child names its session and what it last did; pass the session as resume, with the same agent, to continue it where it stopped. A child is stopped after ${timeoutSeconds}s (pass timeout: 0 to disable), so a stuck one wakes you instead of holding a slot. In Rex each child runs in a pane beside the session, where the user can watch it and type to it. A child may ask you a question: the call returns it (or you are woken with it) and send answers it. send also steers a running child. status lists running children, or with session returns a running child's progress or a finished child's answer; kill stops one by session. Scripts get { agent, status, answer, session }.\nAgents:\n${listed.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n")}`,
 		promptSnippet: `Delegate to a read-only child agent (${listed.map((agent) => agent.name).join(", ")})`,
 		parameters: params,
 		outputSchema,
@@ -507,11 +517,15 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					return text(rows.join("\n") || "No subagents running.", "", "done", "");
 				}
 				const child = running.find((entry) => entry.session === input.session);
-				const tail = sessionDir ? sessionTail(sessionDir, input.session) : [];
+				const done = child ? undefined : answers.get(input.session);
+				const tail = done || !sessionDir ? [] : sessionTail(sessionDir, input.session);
 				const head = child
 					? `${child.agent} ${child.id} running ${elapsed(Date.now() - child.started)}: ${child.question ? `asks: ${child.question}` : (child.progress.at(-1) ?? "starting")}`
-					: `No running child for session ${input.session}; its transcript's last activity:`;
-				return text([head, tail.length > 0 ? tail.join("\n") : "(no transcript for this session)"].join("\n"), child?.agent ?? "", child ? "running" : "done", input.session);
+					: done
+						? `${done.agent} finished${done.failed ? " (failed)" : ""}:`
+						: `No running child for session ${input.session}; its transcript's last activity:`;
+				const body = done ? done.answer : tail.length > 0 ? tail.join("\n") : "(no transcript for this session)";
+				return text([head, body].join("\n"), child?.agent ?? done?.agent ?? "", child ? "running" : "done", input.session);
 			}
 			if (input.briefs?.length) {
 				const results = await Promise.all(

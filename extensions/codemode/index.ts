@@ -46,6 +46,7 @@ function helpers(callable: string[]): string {
 - Each script starts with a fresh scope: variables from an earlier call are gone. await put(key, value) / await get(key): JSON state across scripts; both return promises. Above 64 KiB put spills to a file and returns that path; load()/store() stay for small values, at most 256 KiB each and 1 MiB together.
 - tools.<tool>.<op>(args) calls a tool that takes an op or action: tools.github.pr_view({ pr: "12" }) is tools.github({ op: "pr_view", pr: "12" }).
 - settle(promises) → each value, or "Error: …". mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
+- The sandbox declares tools, run, settle, fs, lines, page, count, unique, sum, median, p95, put, get, sleep, poll, mapLimit, SPILL, parse, and handle: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
 A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes; raise it on the first line with \`// @options: {"timeout_ms": N}\`.
 A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. It holds one of two script workers until it ends.
 
@@ -104,13 +105,29 @@ export function opMethods(list: { name: string; parameters?: unknown }[]): strin
 		.join(" ");
 }
 
-/** The script with an options line and the prelude around it. A default deadline is added when the script sets none. */
+/** The script with one options line carrying the default deadline, and the prelude around it. */
 function withPrelude(code: string, spill = "", methods = ""): string {
-	const options = /^\/\/ @options:[^\n]*\n?/.exec(code)?.[0] ?? "";
-	const body = code.slice(options.length);
-	const deadline = /timeout_ms/.test(code.slice(0, 300)) ? "" : `// @options: ${JSON.stringify({ timeout_ms: DEFAULT_TIMEOUT_MS })}\n`;
-	return `${options}${deadline}${prelude(spill)} ${methods} {${body}\n}`;
+	const line = /^[ \t]*\/\/ @options:[^\n]*/.exec(code)?.[0] ?? "";
+	const body = code.slice(line.length).replace(/^\n/, "");
+	const fields = optionsFields(line);
+	const options = fields && !("timeout_ms" in fields) ? `// @options: ${JSON.stringify({ ...fields, timeout_ms: DEFAULT_TIMEOUT_MS })}` : line;
+	return `${options ? `${options}\n` : ""}${prelude(spill)} ${methods} {${body}\n}`;
 }
+
+/** The fields of an options line, or undefined when it is absent or not the object pi parses; pi reports that error itself. */
+function optionsFields(line: string): Record<string, unknown> | undefined {
+	if (!line) return {};
+	try {
+		const value: unknown = JSON.parse(line.slice(line.indexOf(":") + 1).trim());
+		return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** A base64 image part in a script's result: the model cannot use it as text, and it costs the whole context window. */
+const IMAGE_DATA = /("type"\s*:\s*"image"[^{}]*?"data"\s*:\s*")[A-Za-z0-9+/=]{512,}(")/g;
+export const elideImages = (text: string) => text.replace(IMAGE_DATA, "$1[image data omitted: call image(block) with the block to show it]$2");
 
 /** The session's spill directory for values too big for the transcript, or "" when the session is unsaved. */
 function spillDir(ctx: { sessionManager: { getSessionFile(): string | undefined } }): string {
@@ -190,7 +207,8 @@ export default function (pi: ExtensionAPI) {
 				setTimeout(() => {
 					if (!claimed(id)) pi.sendMessage({ customType: "codemode-background", content, display: true, details: { error } }, { triggerTurn: true, deliverAs: "steer" });
 				}, 200);
-			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+			// A script that returns a read image part would inline its base64 into the result; the note keeps the tokens for the work.
+			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? elideImages(part.text) : "")).join("");
 			const report = (script: ReturnType<typeof original.execute>, kill?: () => void) => {
 				trackJob(id, "script", "codemode script", script.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
 				void script.then(
@@ -208,7 +226,7 @@ export default function (pi: ExtensionAPI) {
 						if (attached()) onUpdate?.(update);
 					}, ctx),
 				);
-				if ("value" in outcome) return outcome.value;
+				if ("value" in outcome) return { ...outcome.value, content: outcome.value.content.map((part) => (part.type === "text" ? { ...part, text: elideImages(part.text) } : part)) };
 				report(outcome.background);
 				return { content: [{ type: "text", text: `The user interrupted; script ${id} moved to the background and you are woken with its result.` }], details: undefined };
 			}

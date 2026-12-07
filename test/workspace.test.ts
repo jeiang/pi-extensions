@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { cacheUsable, fromNulEnv } from "../extensions/workspace/devshell.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { launchScript } from "../extensions/workspace/pane.ts";
-import { jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound } from "../extensions/workspace/shell.ts";
+import { brokenMux, closestId, jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound, withDevshellNotice } from "../extensions/workspace/shell.ts";
 import { childArgs, loadAgents, sessionDigest, sessionExists, sessionTail } from "../extensions/workspace/subagent.ts";
 import { carryChanges, createWorktree, fastForwardBranch, pruneWorktrees, remapPath, removeWorktree } from "../extensions/workspace/worktree.ts";
 import { type Call, createTestSession, type Reply, scriptedProviders } from "./harness.ts";
@@ -243,7 +243,7 @@ test("prune removes merged, squash-merged, fast-forwarded, unused, and detached 
 	const tip = (branch: string) => git(dir, "rev-parse", "--short=12", branch).trim();
 	const detachedTip = git(detached, "rev-parse", "--short=12", "HEAD").trim();
 	const tips = { merged: tip("merged"), squashed: tip("squashed"), unused: tip("unused"), fastForwarded: tip("fast-forwarded") };
-	const removed = await pruneWorktrees(dir, "main");
+	const { removed } = await pruneWorktrees(dir, ["main"]);
 	assert.deepEqual(
 		removed.sort(),
 		[
@@ -275,8 +275,45 @@ test("prune spots a squash merge after main changed the branch's file, and keeps
 	git(dir, "merge", "-q", "--squash", "squashed");
 	git(dir, "commit", "-qm", "squash squashed");
 	const tip = git(dir, "rev-parse", "--short=12", "squashed").trim();
-	assert.deepEqual(await pruneWorktrees(dir, "main"), [`${squashed.path} (squashed at ${tip})`]);
+	assert.deepEqual((await pruneWorktrees(dir, ["main"])).removed, [`${squashed.path} (squashed at ${tip})`]);
 	assert.equal(existsSync(differs.path), true);
+});
+
+test("prune accepts work merged into either base, and keeps a worktree a running job uses", async () => {
+	const dir = repo();
+	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+	const merged = await createWorktree(dir, "merged-two-bases");
+	writeFileSync(join(merged.path, "m"), "m\n");
+	git(merged.path, "add", "m");
+	git(merged.path, "commit", "-qm", "m");
+	git(dir, "merge", "-q", "--no-ff", "-m", "merge", "merged-two-bases");
+	// origin/main does not exist here, so only the local default branch has the work.
+	const kept = await pruneWorktrees(dir, ["origin/main", "main"], { busy: (path) => (path === merged.path ? "a running job uses it" : undefined) });
+	assert.deepEqual(kept.removed, []);
+	assert.deepEqual(kept.kept, [`${merged.path} (a running job uses it)`]);
+	assert.equal(existsSync(merged.path), true);
+	const gone = await pruneWorktrees(dir, ["origin/main", "main"]);
+	assert.equal(gone.removed.length, 1);
+	assert.equal(existsSync(merged.path), false);
+});
+
+test("prune leaves the worktree the session is in before removing it", async () => {
+	const dir = repo();
+	const wt = await createWorktree(dir, "prune-current");
+	writeFileSync(join(wt.path, "x"), "x\n");
+	execFileSync("git", ["add", "x"], { cwd: wt.path });
+	execFileSync("git", ["commit", "-qm", "x"], { cwd: wt.path });
+	execFileSync("git", ["merge", "-q", "--ff-only", "prune-current"], { cwd: dir });
+	const { session: s } = await session(dir, [
+		{ tool: "worktree", args: { action: "enter", name: "prune-current" } },
+		{ tool: "worktree", args: { action: "prune" } },
+		{ tool: "run", args: { command: "pwd" } },
+	]);
+	await s.prompt("clean up");
+	s.dispose();
+	assert.equal(existsSync(wt.path), false);
+	assert.match(toolResults(s)[1] ?? "", /Removed:/);
+	assert.ok((toolResults(s)[2] ?? "").split("\n").includes(dir));
 });
 
 test("exit removes a worktree the session started in, deletes its merged branch, and returns to the main checkout", async () => {
@@ -543,4 +580,22 @@ test("a pane's launch script passes hostile arguments and environment through th
 	assert.equal(existsSync(join(dir, "pwned")), false);
 	assert.equal(existsSync(`${file}.env`), false);
 	assert.equal(readFileSync(events, "utf8"), '{"type":"exit","code":0}\n');
+});
+
+test("a mistyped job id suggests the one it is closest to, and a tie suggests nothing", () => {
+	assert.equal(closestId("job129", ["job123", "job168"]), "job123");
+	// An id an agent dropped two characters from still names its job.
+	assert.equal(closestId("call_6d95ff40dae04df198a9b8b3a41e9e|ctc_x", ["call_6d95ff40dae04df198a9b8b8b3a41e9e|ctc_x"]), "call_6d95ff40dae04df198a9b8b8b3a41e9e|ctc_x");
+	assert.equal(closestId("job12", ["job13", "job11"]), undefined);
+	assert.equal(closestId("nothing-like-it", ["job1", "job2"]), undefined);
+});
+
+test("a broken shared master is recognized from ssh's stderr, which leaves exit 0", () => {
+	assert.equal(brokenMux("mux_client_request_session: read from master failed: Broken pipe"), true);
+	assert.equal(brokenMux("grep: file: No such file or directory"), false);
+});
+
+test("a devshell failure is stderr of the job, ahead of the command's own", () => {
+	assert.equal(withDevshellNotice("boom\n", "no nix"), "[shell] devshell failed, ran without it:\nno nix\nboom\n");
+	assert.equal(withDevshellNotice("boom\n", undefined), "boom\n");
 });

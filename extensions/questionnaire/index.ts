@@ -79,7 +79,8 @@ export default function questionnaire(pi: ExtensionAPI) {
 		description:
 			"Ask the user one or more questions. Use for clarifying requirements, getting preferences, or confirming decisions. For single questions, shows a simple option list. For multiple questions, shows a tab-based interface. Prompts, labels, and descriptions render Markdown; set multiSelect to let the user pick several options.",
 		parameters: QuestionnaireParams,
-
+		// A script's deadline would cut the wait short; ask the user only from the session itself.
+		exposure: "model-only",
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			if (ctx.mode !== "tui") {
 				return errorResult("Error: UI not available (running in non-interactive mode)");

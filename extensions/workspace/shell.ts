@@ -68,6 +68,8 @@ const STRUCTURED_MAX_BYTES = 1024 * 1024;
 
 interface Job {
 	id: string;
+	/** The directory it runs in, so prune keeps a worktree a running job still uses. */
+	cwd: string;
 	command: string;
 	log: string;
 	started: number;
@@ -163,6 +165,44 @@ export function lastLines(output: string, lines: number, maxBytes?: number) {
 	return { content, truncated };
 }
 
+/** Levenshtein distance over one row. */
+function editDistance(a: string, b: string): number {
+	const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+	for (let i = 1; i <= a.length; i++) {
+		let previous = row[0] as number;
+		row[0] = i;
+		for (let j = 1; j <= b.length; j++) {
+			const before = row[j] as number;
+			row[j] = Math.min((row[j] as number) + 1, (row[j - 1] as number) + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1));
+			previous = before;
+		}
+	}
+	return row[b.length] as number;
+}
+
+/** The known id a mistyped one is closest to, when one candidate alone is within a slip's distance. */
+export function closestId(id: string, known: string[]): string | undefined {
+	let best: string | undefined;
+	let bestDistance = 4;
+	let tied = false;
+	for (const candidate of known) {
+		if (candidate === id) continue;
+		const distance = editDistance(id, candidate);
+		if (distance < bestDistance) {
+			best = candidate;
+			bestDistance = distance;
+			tied = false;
+		} else if (distance === bestDistance) tied = true;
+	}
+	return tied ? undefined : best;
+}
+
+/** A shared ssh master that broke mid-session: ssh prints this and still exits 0, so the exit code alone looks like success. */
+export const brokenMux = (stderr: string) => /mux_client_request_session|read from master failed/.test(stderr);
+
+/** A devshell that failed to load is stderr of the job, not stdout, and is added once the shell has run. */
+export const withDevshellNotice = (stderr: string, error: string | undefined) => (error ? `[shell] devshell failed, ran without it:\n${error}\n${stderr}` : stderr);
+
 const shellOutputSchema = Type.Object({
 	job: Type.Optional(Type.String({ description: "The job id; job waits on, reads, writes to, or kills it." })),
 	status: Type.Optional(Type.String({ description: "running, exited, killed, failed, or for other jobs done" })),
@@ -223,11 +263,16 @@ interface StartOptions {
 	interactive?: boolean;
 	devshell?: string;
 	remoteStop?: string;
+	/** A command on a host: its own shell and PATH, so the local devshell is not loaded. */
+	remote?: boolean;
 }
 
 export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	registerWakeRenderer(pi, "shell-job");
 	const jobs = new Map<string, Job>();
+	/** Finished jobs kept so an id from an earlier result still answers; the oldest drop out. */
+	const RECENT = 20;
+	const recent = new Map<string, { summary: string; text: string; structuredContent: ShellResult }>();
 	const ops = createLocalBashOperations();
 	let logDir = join(tmpdir(), "pi-shell");
 	// Logs live beside the session file so their paths survive a restart or resume.
@@ -243,25 +288,29 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	};
 	/** The last `lines` lines of `output`, or pi's default tail truncation. */
 	const view = (output: string, lines?: number) => (lines === undefined ? truncateTail(output).content : lastLines(output, lines).content);
+	// A finished job is not reachable by id, so its result does not name one.
 	const shape = (job: Job, output: string): ShellResult => ({
-		job: job.id,
+		...(job.status === "running" ? { job: job.id } : {}),
 		status: job.status,
 		...(job.exitCode !== undefined ? { exit_code: job.exitCode } : {}),
 		log: job.log,
 		output,
 		...(job.stderr ? { stderr: job.stderr.slice(-STDERR_MAX_BYTES) } : {}),
 	});
-	/** The exit result of a foreground command; the job is done and forgotten. */
+	/** The exit result of a foreground command; the job leaves the live map but stays readable for a while. */
 	const finished = (job: Job, lines?: number) => {
 		jobs.delete(job.id);
 		const output = view(readLog(job), lines);
 		const status = job.status === "exited" ? (job.exitCode === 0 ? "" : `\nCommand exited with code ${job.exitCode}`) : `\n[${job.status}]`;
 		const body = `${output}${status}`.trim() || "(no output)";
+		const structuredContent = shape(job, output);
+		recent.set(job.id, { summary: summary(job), text: body, structuredContent });
+		if (recent.size > RECENT) recent.delete(recent.keys().next().value as string);
 		return {
 			content: [{ type: "text" as const, text: `${body}\nlog: ${job.log}` }],
 			details: undefined,
 			isError: job.status !== "exited" || job.exitCode !== 0,
-			structuredContent: shape(job, output),
+			structuredContent,
 		};
 	};
 
@@ -279,8 +328,8 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		mkdirSync(logDir, { recursive: true });
 		const id = `job${next++}`;
 		const log = join(logDir, `${process.pid}-${id}.log`);
-		const env = await options.env(cwd, start.devshell);
-		const devshellError = options.devshellError(cwd, start.devshell);
+		const env = start.remote ? process.env : await options.env(cwd, start.devshell);
+		const devshellError = start.remote ? undefined : options.devshellError(cwd, start.devshell);
 		// Text for stdin goes through a file; an interactive job reads a pipe that job write feeds.
 		let stdinFile: string | undefined;
 		let stdinFd: number | undefined;
@@ -293,10 +342,11 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			stdinFile = join(logDir, `${process.pid}-${id}.in`);
 			writeFileSync(stdinFile, start.stdin);
 		}
-		writeFileSync(log, devshellError ? `[shell] devshell failed, ran without it:\n${devshellError}\n` : "");
 		// stderr goes to its own file, inside the pty too, so a command's JSON on stdout stays parseable.
 		const errFile = join(logDir, `${process.pid}-${id}.err`);
+		// The shell opens this file with 2> and truncates it at start, so a notice is added after the run.
 		writeFileSync(errFile, "");
+		writeFileSync(log, "");
 		// A tty's shell is its own session, so its pid is the only handle on the group that holds the command.
 		const pidFile = tty ? join(logDir, `${process.pid}-${id}.pid`) : undefined;
 		if (pidFile) writeFileSync(pidFile, "");
@@ -309,7 +359,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			if (overwrite && line === "") return;
 			for (const listener of listeners) listener(line, overwrite);
 		};
-		const job: Job = { id, command: label, log, started: Date.now(), status: "running", controller, cursor: 0, listeners, pidFile, remoteStop: start.remoteStop, done: Promise.resolve(), stdin: stdinFd };
+		const job: Job = { id, command: label, log, cwd, started: Date.now(), status: "running", controller, cursor: 0, listeners, pidFile, remoteStop: start.remoteStop, done: Promise.resolve(), stdin: stdinFd };
 		job.done = ops
 			.exec(jobCommand(command, errFile, tty, pidFile, stdinFile), cwd, {
 				signal: controller.signal,
@@ -340,7 +390,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			job.ended = Date.now();
 			// The log holds both streams for reading later; the two fields keep them apart for parsing.
 			job.stdout = existsSync(log) ? readFileSync(log, "utf8") : "";
-			job.stderr = existsSync(errFile) ? readFileSync(errFile, "utf8") : "";
+			job.stderr = withDevshellNotice(existsSync(errFile) ? readFileSync(errFile, "utf8") : "", devshellError);
 			if (job.stderr.trim()) appendFileSync(log, `\n[stderr]\n${job.stderr}`);
 			if (partial) emit(partial.replace(/\r$/, ""));
 			if (job.stdin !== undefined) closeSync(job.stdin);
@@ -426,7 +476,12 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 
 	const findJob = (id: string | undefined): Job => {
 		const job = id ? jobs.get(id) : undefined;
-		if (!job) throw new Error(`No job ${id ?? "(none given)"}; known: ${[...jobs.keys()].join(", ") || "none"}`);
+		if (!job) {
+			const known = [...jobs.keys(), ...recent.keys(), ...trackedJobs().map((entry) => entry.id)];
+			const near = id ? closestId(id, known) : undefined;
+			const listed = known.length > 20 ? `last 20 of ${known.length}: ${known.slice(-20).join(", ")}` : known.join(", ") || "none";
+			throw new Error(`No job ${id ?? "(none given)"}; known: ${listed}${near ? `. Did you mean ${near}?` : ""}`);
+		}
 		return job;
 	};
 
@@ -515,29 +570,44 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			// A run on a host records its remote pid in a file named for this job, so stop can end it there.
 			const remotePid = input.host ? `/tmp/pi-run-${randomBytes(8).toString("hex")}` : undefined;
 			const ssh = (command: string, cwd?: string, tty?: boolean, stdin?: boolean) => options.sshCommand({ host: input.host as string, command, cwd, tty, stdin, ssh: input.ssh });
-			const command = remotePid ? await ssh(remoteJob(input.command, remotePid), input.cwd, input.tty, input.stdin !== undefined || input.interactive) : input.command;
+			const hostCommand = (): Promise<string> => (remotePid ? ssh(remoteJob(input.command, remotePid), input.cwd, input.tty, input.stdin !== undefined || input.interactive) : Promise.resolve(input.command));
+			const command = await hostCommand();
 			const label = input.host ? `${input.host}${input.cwd ? ` (in ${input.cwd})` : ""}: ${input.command}` : input.command;
-			const job = await start(command, input.host ? dirOf() : dirOf(input.cwd), {
-				label,
-				tty: input.tty,
-				stdin: input.stdin,
-				interactive: input.interactive,
-				devshell: input.devshell,
-				...(remotePid ? { remoteStop: await ssh(remoteKill(remotePid)) } : {}),
-			});
-			if (input.timeout !== undefined) {
-				const timer = setTimeout(() => void stop(job), input.timeout * 1000);
-				void job.done.then(() => clearTimeout(timer));
-			}
+			const remoteStop = remotePid ? await ssh(remoteKill(remotePid)) : undefined;
+			const launch = async (cmd: string) => {
+				const started = await start(cmd, input.host ? dirOf() : dirOf(input.cwd), {
+					label,
+					tty: input.tty,
+					stdin: input.stdin,
+					interactive: input.interactive,
+					devshell: input.devshell,
+					remote: Boolean(input.host),
+					...(remoteStop ? { remoteStop } : {}),
+				});
+				if (input.timeout !== undefined) {
+					const timer = setTimeout(() => void stop(started), input.timeout * 1000);
+					void started.done.then(() => clearTimeout(timer));
+				}
+				return started;
+			};
+			let job = await launch(command);
 			const pattern = regex(input.wait_on);
 			if (input.background && !pattern && input.wait_seconds === undefined) {
 				reportExit(job);
 				return handle(job, "Started in the background; you are woken when it exits.", input.tail);
 			}
-			const unfollow = follow(job, onUpdate);
 			const seconds = input.wait_seconds ?? (input.background ? undefined : DEFAULT_WAIT_S);
-			const why = await waitFor(job, pattern, seconds, signal);
+			let unfollow = follow(job, onUpdate);
+			let why = await waitFor(job, pattern, seconds, signal);
 			unfollow();
+			// A shared master that broke mid-command reports the session failure and still exits 0; one fresh attempt.
+			if (why === "exit" && input.host && job.exitCode === 0 && brokenMux(job.stderr ?? "")) {
+				await new Promise((done) => setTimeout(done, 1000));
+				job = await launch(await hostCommand());
+				unfollow = follow(job, onUpdate);
+				why = await waitFor(job, pattern, seconds, signal);
+				unfollow();
+			}
 			if (why === "abort") {
 				await stop(job);
 				return progress(job, "Cancelled.", input.tail);
@@ -571,6 +641,12 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 				return text(rows.join("\n") || "No jobs.");
 			}
 			const other = external(input.job);
+			// An id from an earlier result: the job is gone, but its output is still worth returning.
+			const past = input.job ? recent.get(input.job) : undefined;
+			if (past) {
+				if (input.action === "kill" || input.action === "write") throw new Error(`${input.job} has finished; ${input.action} needs a running job.`);
+				return { ...text(`${past.text}\n${past.summary}`), structuredContent: past.structuredContent };
+			}
 			if (other) {
 				if (input.action === "kill") {
 					if (!other.kill) throw new Error(`${other.id} cannot be killed from here.`);
@@ -619,5 +695,5 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		},
 	});
 
-	return { env: options.env, dirOf };
+	return { env: options.env, dirOf, running: () => [...jobs.values()].filter((job) => job.status === "running").map((job) => job.cwd) };
 }

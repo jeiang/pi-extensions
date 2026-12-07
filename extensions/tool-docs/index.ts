@@ -99,7 +99,11 @@ export function renderParams(parameters: unknown): string {
 }
 
 const how = (tool: Tool) =>
-	tool.exposure === "codemode" ? `Scripts only: tools.${tool.name.replace(/[^\w$]/g, "_")}(args).` : `Direct, and in scripts as tools.${tool.name.replace(/[^\w$]/g, "_")}(args).`;
+	tool.exposure === "codemode"
+		? `Scripts only: tools.${tool.name.replace(/[^\w$]/g, "_")}(args).`
+		: tool.exposure === "model-only"
+			? "Direct only: it cannot be called from a script."
+			: `Direct, and in scripts as tools.${tool.name.replace(/[^\w$]/g, "_")}(args).`;
 
 /** The system prompt section: each habit and the tool that replaces it. */
 export function habitsSection(docs: Map<string, ToolDoc>, available: Set<string>): string {

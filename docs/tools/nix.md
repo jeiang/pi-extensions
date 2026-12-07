@@ -18,6 +18,7 @@ await tools.nix.flake_update({ input: "nixpkgs" });
 
 ## Errors
 - Untracked .nix files are invisible to the flake until git add.
+- log reads a local store; a remote ssh store has no log lookup, so run `nix log` on the builder with run({ host }).
 
 ## Related
 run (nix develop, nix run)

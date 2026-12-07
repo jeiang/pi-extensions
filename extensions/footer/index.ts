@@ -73,7 +73,8 @@ export default function (pi: ExtensionAPI) {
 		}
 		gitRunning = true;
 		const id = sessionId(ctx);
-		execFile("git", ["status", "--porcelain=v2", "--branch"], { cwd: sessionDir(ctx), timeout: 5000 }, (error, stdout) => {
+		// --no-optional-locks keeps the refresh from taking the index lock a commit right after a write would need.
+		execFile("git", ["--no-optional-locks", "status", "--porcelain=v2", "--branch"], { cwd: sessionDir(ctx), timeout: 5000 }, (error, stdout) => {
 			gitRunning = false;
 			const pending = gitPending;
 			gitPending = undefined;

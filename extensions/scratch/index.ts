@@ -37,9 +37,7 @@ export default function (pi: ExtensionAPI) {
 		async execute(_id, _input, _signal, _onUpdate, ctx) {
 			const dir = scratchDir(ctx.sessionManager.getSessionFile(), ctx.sessionManager.getSessionId());
 			mkdirSync(dir, { recursive: true });
-			const files = scratchFiles(dir);
-			const holds = files.length === 0 ? "It is empty." : `It holds ${files.length} file${files.length === 1 ? "" : "s"}:\n${listed(files)}`;
-			return { content: [{ type: "text", text: `${dir}\n\n${holds}` }], details: undefined };
+			return { content: [{ type: "text", text: dir }], details: undefined };
 		},
 	});
 
