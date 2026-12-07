@@ -127,7 +127,7 @@ function optionsFields(line: string): Record<string, unknown> | undefined {
 
 /** A base64 image part in a script's result: the model cannot use it as text, and it costs the whole context window. */
 const IMAGE_DATA = /("type"\s*:\s*"image"[^{}]*?"data"\s*:\s*")[A-Za-z0-9+/=]{512,}(")/g;
-export const elideImages = (text: string) => text.replace(IMAGE_DATA, "$1[image data omitted: read the file with the read tool]$2");
+export const elideImages = (text: string) => text.replace(IMAGE_DATA, "$1[image data omitted: call image(block) with the block to show it]$2");
 
 /** The session's spill directory for values too big for the transcript, or "" when the session is unsaved. */
 function spillDir(ctx: { sessionManager: { getSessionFile(): string | undefined } }): string {
