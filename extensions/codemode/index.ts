@@ -125,6 +125,10 @@ function optionsFields(line: string): Record<string, unknown> | undefined {
 	}
 }
 
+/** A base64 image part in a script's result: the model cannot use it as text, and it costs the whole context window. */
+const IMAGE_DATA = /("type"\s*:\s*"image"[^{}]*?"data"\s*:\s*")[A-Za-z0-9+/=]{512,}(")/g;
+export const elideImages = (text: string) => text.replace(IMAGE_DATA, "$1[image data omitted: read the file with the read tool]$2");
+
 /** The session's spill directory for values too big for the transcript, or "" when the session is unsaved. */
 function spillDir(ctx: { sessionManager: { getSessionFile(): string | undefined } }): string {
 	const file = ctx.sessionManager.getSessionFile();
@@ -203,7 +207,8 @@ export default function (pi: ExtensionAPI) {
 				setTimeout(() => {
 					if (!claimed(id)) pi.sendMessage({ customType: "codemode-background", content, display: true, details: { error } }, { triggerTurn: true, deliverAs: "steer" });
 				}, 200);
-			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+			// A script that returns a read image part would inline its base64 into the result; the note keeps the tokens for the work.
+			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? elideImages(part.text) : "")).join("");
 			const report = (script: ReturnType<typeof original.execute>, kill?: () => void) => {
 				trackJob(id, "script", "codemode script", script.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
 				void script.then(
@@ -221,7 +226,7 @@ export default function (pi: ExtensionAPI) {
 						if (attached()) onUpdate?.(update);
 					}, ctx),
 				);
-				if ("value" in outcome) return outcome.value;
+				if ("value" in outcome) return { ...outcome.value, content: outcome.value.content.map((part) => (part.type === "text" ? { ...part, text: elideImages(part.text) } : part)) };
 				report(outcome.background);
 				return { content: [{ type: "text", text: `The user interrupted; script ${id} moved to the background and you are woken with its result.` }], details: undefined };
 			}
