@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -90,12 +90,27 @@ ${plan}
 </plan>`;
 }
 
-/** The plan file for `slug`: a slug never leaves `dir`, and a name that does not exist is not another plan. */
-export function findPlan(dir: string, slug: string): string | undefined {
+/** The file a plan for `slug` lives in; a slug never leaves `dir`. */
+function planPath(dir: string, slug: string): string | undefined {
 	const name = slug.replace(/\.md$/, "");
 	if (!/^[\w-]+$/.test(name)) return undefined;
-	const named = join(dir, `${name}.md`);
-	return existsSync(named) ? named : undefined;
+	return join(dir, `${name}.md`);
+}
+
+/** The plan file for `slug`: the one written from `plan`, or the one already there. */
+export function planFor(dir: string, slug: string, plan?: string): string | undefined {
+	if (plan === undefined) return findPlan(dir, slug);
+	const file = planPath(dir, slug);
+	if (!file) return undefined;
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(file, plan.endsWith("\n") ? plan : `${plan}\n`);
+	return file;
+}
+
+/** The plan file for `slug`: a slug never leaves `dir`, and a name that does not exist is not another plan. */
+export function findPlan(dir: string, slug: string): string | undefined {
+	const file = planPath(dir, slug);
+	return file && existsSync(file) ? file : undefined;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -114,19 +129,12 @@ export default function (pi: ExtensionAPI) {
 		ctx.ui.setStatus(ENTRY, state.enabled ? "plan" : undefined);
 	};
 
-	const setPropose = (on: boolean) => {
-		const active = pi.getActiveTools().filter((name) => name !== PROPOSE);
-		pi.setActiveTools(on ? [...active, PROPOSE] : active);
-	};
-
 	const enter = (ctx: ExtensionContext) => {
-		setPropose(true);
 		save({ ...state, enabled: true }, ctx);
 		ctx.ui.notify(`Plan mode: the plan goes in ${planDir(ctx)}`, "info");
 	};
 
 	const exit = (ctx: ExtensionContext) => {
-		setPropose(false);
 		reviewPending = false;
 		save({ ...state, enabled: false }, ctx);
 	};
@@ -150,8 +158,8 @@ export default function (pi: ExtensionAPI) {
 	const review = async (ctx: ExtensionCommandContext) => {
 		reviewPending = false;
 		const file = state.file;
-		if (!state.enabled || !file || !existsSync(file)) {
-			ctx.ui.notify("No plan to review. Start one with /plan.", "warning");
+		if (!file || !existsSync(file)) {
+			ctx.ui.notify("No plan to review yet: the agent proposes one with the propose tool.", "warning");
 			return;
 		}
 		const card = notes ? `${readFileSync(file, "utf8")}\n\n---\n\n**Check**\n\n${notes}` : readFileSync(file, "utf8");
@@ -200,7 +208,7 @@ export default function (pi: ExtensionAPI) {
 				pi.sendUserMessage(feedback.trim());
 				return;
 			}
-			ctx.ui.notify("Plan mode stays on. /plan-review reopens the plan; /plan leaves plan mode.", "info");
+			ctx.ui.notify(state.enabled ? "Plan mode stays on. /plan-review reopens the plan; /plan leaves plan mode." : "Nothing changed. /plan-review reopens the plan.", "info");
 			return;
 		}
 	};
@@ -208,16 +216,15 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: PROPOSE,
 		label: "Propose plan",
-		description: "Submit the finished plan for the user's review. Call it once the plan file is written; the user approves, revises, or edits it.",
+		description: "Submit the finished plan for the user's review, in or out of plan mode. Call it with the plan's markdown to write <slug>.md and show it, or with just the slug of a file you already wrote; the user approves, revises, or edits it.",
 		parameters: Type.Object({
-			title: Type.String({ description: "The plan's slug: the <slug> of <slug>.md in the plan directory." }),
+			title: Type.String({ description: "The plan's slug: the <slug> of <slug>.md in the session's plan directory." }),
+			plan: Type.Optional(Type.String({ description: "The plan's markdown; written to <slug>.md before the review." })),
 		}),
-		defaultActive: false,
 		async execute(_id, params, signal, onUpdate, ctx) {
-			if (!state.enabled) throw new Error("Plan mode is off.");
 			const dir = planDir(ctx);
-			const file = findPlan(dir, params.title);
-			if (!file) throw new Error(`No plan in ${dir}. Write it to ${join(dir, `${params.title}.md`)} first.`);
+			const file = planFor(dir, params.title, params.plan);
+			if (!file) throw new Error(`No plan ${params.title} in ${dir}: write it as ${join(dir, `${params.title}.md`)}, or pass the plan text.`);
 			const pending = checked ? undefined : askChecker(ctx, checkRequest(readFileSync(file, "utf8")), signal);
 			if (pending) onUpdate?.({ content: [{ type: "text", text: "Checking the plan…" }], details: { file } });
 			const advice = await pending?.catch((): Review => ({ answered: false, serious: "", nits: "" }));
@@ -230,7 +237,7 @@ export default function (pi: ExtensionAPI) {
 			save({ ...state, file }, ctx);
 			reviewPending = true;
 			const verdict = !advice ? "" : !advice.answered ? " The checker did not answer." : notes ? " The checker left nits for the user." : " The checker found no problems.";
-			return { content: [{ type: "text", text: `Plan ready for review: ${file}.${verdict}` }], details: { file }, usage: advice?.usage, terminate: true };
+			return { content: [{ type: "text", text: `Plan ready for review: ${file}.${verdict} Plan directory: ${dir}.` }], details: { file, dir }, usage: advice?.usage, terminate: true };
 		},
 	});
 
@@ -310,7 +317,6 @@ export default function (pi: ExtensionAPI) {
 			.filter((e) => e.type === "custom" && e.customType === ENTRY)
 			.pop() as { data?: PlanState } | undefined;
 		state = entry?.data ?? { enabled: false };
-		setPropose(state.enabled);
 		ctx.ui.setStatus(ENTRY, state.enabled ? "plan" : undefined);
 	};
 
