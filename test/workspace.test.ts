@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { cacheUsable, fromNulEnv } from "../extensions/workspace/devshell.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { launchScript } from "../extensions/workspace/pane.ts";
-import { jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound } from "../extensions/workspace/shell.ts";
+import { brokenMux, closestId, jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound } from "../extensions/workspace/shell.ts";
 import { childArgs, loadAgents, sessionDigest, sessionExists, sessionTail } from "../extensions/workspace/subagent.ts";
 import { carryChanges, createWorktree, fastForwardBranch, pruneWorktrees, remapPath, removeWorktree } from "../extensions/workspace/worktree.ts";
 import { type Call, createTestSession, type Reply, scriptedProviders } from "./harness.ts";
@@ -580,4 +580,17 @@ test("a pane's launch script passes hostile arguments and environment through th
 	assert.equal(existsSync(join(dir, "pwned")), false);
 	assert.equal(existsSync(`${file}.env`), false);
 	assert.equal(readFileSync(events, "utf8"), '{"type":"exit","code":0}\n');
+});
+
+test("a mistyped job id suggests the one it is closest to, and a tie suggests nothing", () => {
+	assert.equal(closestId("job129", ["job123", "job168"]), "job123");
+	// An id an agent dropped two characters from still names its job.
+	assert.equal(closestId("call_6d95ff40dae04df198a9b8b3a41e9e|ctc_x", ["call_6d95ff40dae04df198a9b8b8b3a41e9e|ctc_x"]), "call_6d95ff40dae04df198a9b8b8b3a41e9e|ctc_x");
+	assert.equal(closestId("job12", ["job13", "job11"]), undefined);
+	assert.equal(closestId("nothing-like-it", ["job1", "job2"]), undefined);
+});
+
+test("a broken shared master is recognized from ssh's stderr, which leaves exit 0", () => {
+	assert.equal(brokenMux("mux_client_request_session: read from master failed: Broken pipe"), true);
+	assert.equal(brokenMux("grep: file: No such file or directory"), false);
 });

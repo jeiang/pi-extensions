@@ -165,6 +165,41 @@ export function lastLines(output: string, lines: number, maxBytes?: number) {
 	return { content, truncated };
 }
 
+/** Levenshtein distance over one row. */
+function editDistance(a: string, b: string): number {
+	const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+	for (let i = 1; i <= a.length; i++) {
+		let previous = row[0] as number;
+		row[0] = i;
+		for (let j = 1; j <= b.length; j++) {
+			const before = row[j] as number;
+			row[j] = Math.min((row[j] as number) + 1, (row[j - 1] as number) + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1));
+			previous = before;
+		}
+	}
+	return row[b.length] as number;
+}
+
+/** The known id a mistyped one is closest to, when one candidate alone is within a slip's distance. */
+export function closestId(id: string, known: string[]): string | undefined {
+	let best: string | undefined;
+	let bestDistance = 4;
+	let tied = false;
+	for (const candidate of known) {
+		if (candidate === id) continue;
+		const distance = editDistance(id, candidate);
+		if (distance < bestDistance) {
+			best = candidate;
+			bestDistance = distance;
+			tied = false;
+		} else if (distance === bestDistance) tied = true;
+	}
+	return tied ? undefined : best;
+}
+
+/** A shared ssh master that broke mid-session: ssh prints this and still exits 0, so the exit code alone looks like success. */
+export const brokenMux = (stderr: string) => /mux_client_request_session|read from master failed/.test(stderr);
+
 const shellOutputSchema = Type.Object({
 	job: Type.Optional(Type.String({ description: "The job id; job waits on, reads, writes to, or kills it." })),
 	status: Type.Optional(Type.String({ description: "running, exited, killed, failed, or for other jobs done" })),
@@ -438,7 +473,12 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 
 	const findJob = (id: string | undefined): Job => {
 		const job = id ? jobs.get(id) : undefined;
-		if (!job) throw new Error(`No job ${id ?? "(none given)"}; known: ${[...jobs.keys(), ...recent.keys()].join(", ") || "none"}`);
+		if (!job) {
+			const known = [...jobs.keys(), ...recent.keys(), ...trackedJobs().map((entry) => entry.id)];
+			const near = id ? closestId(id, known) : undefined;
+			const listed = known.length > 20 ? `last 20 of ${known.length}: ${known.slice(-20).join(", ")}` : known.join(", ") || "none";
+			throw new Error(`No job ${id ?? "(none given)"}; known: ${listed}${near ? `. Did you mean ${near}?` : ""}`);
+		}
 		return job;
 	};
 
@@ -527,30 +567,44 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			// A run on a host records its remote pid in a file named for this job, so stop can end it there.
 			const remotePid = input.host ? `/tmp/pi-run-${randomBytes(8).toString("hex")}` : undefined;
 			const ssh = (command: string, cwd?: string, tty?: boolean, stdin?: boolean) => options.sshCommand({ host: input.host as string, command, cwd, tty, stdin, ssh: input.ssh });
-			const command = remotePid ? await ssh(remoteJob(input.command, remotePid), input.cwd, input.tty, input.stdin !== undefined || input.interactive) : input.command;
+			const hostCommand = (): Promise<string> => (remotePid ? ssh(remoteJob(input.command, remotePid), input.cwd, input.tty, input.stdin !== undefined || input.interactive) : Promise.resolve(input.command));
+			const command = await hostCommand();
 			const label = input.host ? `${input.host}${input.cwd ? ` (in ${input.cwd})` : ""}: ${input.command}` : input.command;
-			const job = await start(command, input.host ? dirOf() : dirOf(input.cwd), {
-				label,
-				tty: input.tty,
-				stdin: input.stdin,
-				interactive: input.interactive,
-				devshell: input.devshell,
-				remote: Boolean(input.host),
-				...(remotePid ? { remoteStop: await ssh(remoteKill(remotePid)) } : {}),
-			});
-			if (input.timeout !== undefined) {
-				const timer = setTimeout(() => void stop(job), input.timeout * 1000);
-				void job.done.then(() => clearTimeout(timer));
-			}
+			const remoteStop = remotePid ? await ssh(remoteKill(remotePid)) : undefined;
+			const launch = async (cmd: string) => {
+				const started = await start(cmd, input.host ? dirOf() : dirOf(input.cwd), {
+					label,
+					tty: input.tty,
+					stdin: input.stdin,
+					interactive: input.interactive,
+					devshell: input.devshell,
+					remote: Boolean(input.host),
+					...(remoteStop ? { remoteStop } : {}),
+				});
+				if (input.timeout !== undefined) {
+					const timer = setTimeout(() => void stop(started), input.timeout * 1000);
+					void started.done.then(() => clearTimeout(timer));
+				}
+				return started;
+			};
+			let job = await launch(command);
 			const pattern = regex(input.wait_on);
 			if (input.background && !pattern && input.wait_seconds === undefined) {
 				reportExit(job);
 				return handle(job, "Started in the background; you are woken when it exits.", input.tail);
 			}
-			const unfollow = follow(job, onUpdate);
 			const seconds = input.wait_seconds ?? (input.background ? undefined : DEFAULT_WAIT_S);
-			const why = await waitFor(job, pattern, seconds, signal);
+			let unfollow = follow(job, onUpdate);
+			let why = await waitFor(job, pattern, seconds, signal);
 			unfollow();
+			// A shared master that broke mid-command reports the session failure and still exits 0; one fresh attempt.
+			if (why === "exit" && input.host && job.exitCode === 0 && brokenMux(job.stderr ?? "")) {
+				await new Promise((done) => setTimeout(done, 1000));
+				job = await launch(await hostCommand());
+				unfollow = follow(job, onUpdate);
+				why = await waitFor(job, pattern, seconds, signal);
+				unfollow();
+			}
 			if (why === "abort") {
 				await stop(job);
 				return progress(job, "Cancelled.", input.tail);
