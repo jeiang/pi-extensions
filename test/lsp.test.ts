@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { routesFor, type ServerDef } from "../extensions/lsp/config.ts";
 import lsp from "../extensions/lsp/index.ts";
 import { type FileReport, newFindings } from "../extensions/lsp/diagnostics.ts";
 import { applyPreview, planWorkspaceEdit, storePreview } from "../extensions/lsp/edits.ts";
@@ -174,4 +175,23 @@ test("an edit's result lists only the findings it introduced; rename previews, t
 	assert.match(results[3] ?? "", /Applied rename to hello/);
 	assert.equal(readFileSync(join(dir, "f.fake"), "utf8"), "// top\nfunction hello() {\nERROR one\nERROR two\n}\n");
 	assert.equal(readFileSync(join(dir, "g.fake"), "utf8"), "hello\n");
+});
+
+test("a server gets no route for a file outside its root", () => {
+	const project = temp();
+	mkdirSync(join(project, "pkg"), { recursive: true });
+	const server: ServerDef = {
+		id: "s",
+		command: "x",
+		args: [],
+		env: {},
+		languages: [{ languageId: "python", extensions: [".py"], fileNames: [] }],
+		rootMarkers: [],
+		workspaceRootMarkers: [],
+		requireRootMarker: false,
+		maxConcurrentDiagnostics: 1,
+	};
+	assert.equal(routesFor([server], join(project, "pkg", "a.py"), project).length, 1);
+	// A session-scratch file is nobody's project; starting a server for it answered with a timeout.
+	assert.deepEqual(routesFor([server], join(temp(), "smoke.py"), project), []);
 });

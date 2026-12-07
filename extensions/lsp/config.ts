@@ -43,7 +43,8 @@ export interface LspSettings {
 	warnings: string[];
 }
 
-const DEFAULT_TIMEOUTS: Timeouts = { diagnosticsMs: 3000, initializeMs: 45000, requestMs: 3000, shutdownMs: 5000, workspaceRequestMs: 15000 };
+// A language server answers for its workspace; a cold rust-analyzer or pyright often needs more than three seconds.
+const DEFAULT_TIMEOUTS: Timeouts = { diagnosticsMs: 8000, initializeMs: 45000, requestMs: 8000, shutdownMs: 5000, workspaceRequestMs: 15000 };
 const SERVER_FIELDS = new Set([
 	"args",
 	"command",
@@ -215,7 +216,10 @@ export function routesFor(servers: Iterable<ServerDef>, file: string, cwd: strin
 		const workspaceRoot = server.workspaceRootMarkers.length
 			? ancestors.find((dir) => !(within(dir, home) && !within(cwd, dir)) && holds(dir, server.workspaceRootMarkers))
 			: undefined;
-		routes.push({ server, languageId: language.languageId, root: workspaceRoot ?? markerRoot ?? resolve(cwd) });
+		const root = workspaceRoot ?? markerRoot ?? resolve(cwd);
+		// A file outside the root would start a server that reads it as no project, which answers slowly or not at all.
+		if (!within(root, resolve(file))) continue;
+		routes.push({ server, languageId: language.languageId, root });
 	}
 	return routes;
 }
