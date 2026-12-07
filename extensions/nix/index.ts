@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { type AgentToolResult, type ExtensionAPI, keyHint } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
@@ -57,7 +58,7 @@ const params = Type.Object({
 	base: Type.Optional(Type.String({ description: "drv_diff: git revision to compare against; default HEAD." })),
 	version: Type.Optional(Type.String({ description: "versions: only this version." })),
 	stores: Type.Optional(Type.Array(Type.String(), { description: "cache: substituter URLs; default the configured ones." })),
-	store: Type.Optional(Type.String({ description: "dry_run, build: build against this store (`ssh-ng://host`) with local evaluation. log: read the log from it." })),
+	store: Type.Optional(Type.String({ description: "dry_run, build: build against this store (`ssh-ng://host`) with local evaluation. log: read the log from a local store; a remote ssh store keeps its log on the builder." })),
 	input: Type.Optional(Type.String({ description: "inputs: input to list or read; omit for all. flake_update: the input to update; omit for all." })),
 	filter: Type.Optional(Type.String({ description: "closure: keep only store paths whose name matches this regex." })),
 	against: Type.Optional(Type.String({ description: "closure: a second output; returns what changed from it to outputs[0] (nix store diff-closures)." })),
@@ -128,13 +129,23 @@ interface Run {
 	stderr: string;
 	code: number;
 }
+/** Where a nix installed outside pi's PATH lives; the CLI is not part of every devshell. */
+const NIX_PATHS = ["/run/current-system/sw/bin/nix", "/nix/var/nix/profiles/default/bin/nix", join(homedir(), ".nix-profile/bin/nix")];
 
 function nix(args: string[], cwd: string, signal: AbortSignal | undefined): Promise<Run> {
 	return new Promise((done) => {
-		execFile("nix", args, { cwd, maxBuffer: 256 * 1024 * 1024, signal }, (error, stdout, stderr) => {
-			const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
-			done({ stdout, stderr: stderr || (error && !stdout ? error.message : ""), code });
-		});
+		// pi may be started outside a nix shell, so a missing nix on PATH falls back to the usual install paths.
+		const attempt = (bin: string, retry: boolean) => {
+			execFile(bin, args, { cwd, maxBuffer: 256 * 1024 * 1024, signal }, (error, stdout, stderr) => {
+				if (retry && (error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+					const found = NIX_PATHS.find((path) => existsSync(path));
+					if (found) return attempt(found, false);
+				}
+				const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
+				done({ stdout, stderr: stderr || (error && !stdout ? error.message : ""), code });
+			});
+		};
+		attempt("nix", true);
 	});
 }
 
@@ -519,6 +530,9 @@ async function build(input: Params, flake: string, cwd: string, signal: AbortSig
 
 async function logs(input: Params, flake: string, cwd: string, signal: AbortSignal | undefined): Promise<Output> {
 	if (!input.outputs?.length) throw new Error("log needs outputs.");
+	// nix log asks the store for getBuildLogExact, which a remote ssh store does not implement.
+	if (input.store && /^ssh(-ng)?:\/\//.test(input.store))
+		throw new Error(`nix log cannot read a log from ${input.store}: the store protocol has no log lookup. Run nix log on the builder with run({ host }).`);
 	const { ok, errors } = await resolveEach(input.outputs, (output) => installableOf(output, flake, cwd, signal));
 	const rows: NonNullable<Output["logs"]> = [...errors];
 	for (const { output, value } of ok) {
