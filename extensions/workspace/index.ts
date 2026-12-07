@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { EditStore } from "@oh-my-pi/pi-natives";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { type Static, type TObject, Type } from "typebox";
 import { readableFolder, restrictedFolder } from "../guards/index.ts";
 import { setSessionDir } from "./cwd.ts";
@@ -17,6 +17,7 @@ import { applyEnv, type Devshell, devshellStamp, resolveDevshell } from "./devsh
 import { structuredGrep } from "./grep.ts";
 import { hashlineTools } from "./hashline.ts";
 import { registerInterrupt } from "./interrupt.ts";
+import { trackedJobs } from "./jobs.ts";
 import { shareEditStore } from "./mutation.ts";
 import { readTextTool, structuredFind, structuredLs } from "./listing.ts";
 import { registerShell } from "./shell.ts";
@@ -63,9 +64,13 @@ export default function (pi: ExtensionAPI) {
 	let worktree: Worktree | undefined;
 	let request = "";
 
+	// The file tools read a relative .worktrees/<name> from the main checkout, so run's cwd does too.
 	const cwd = (dir?: string) => {
 		const base = worktree?.path ?? sessionCwd;
-		return dir ? resolve(base, String(dir)) : base;
+		if (!dir) return base;
+		const raw = String(dir);
+		const mapped = repo && worktree && /^\.worktrees(\/|$)/.test(raw) ? join(repo.root, raw) : raw;
+		return resolve(base, mapped);
 	};
 	// Built-in tools resolve relative paths against ctx.cwd, which pi cannot change mid-session.
 	const inCwd = <T extends ExtensionContext>(ctx: T, dir: string): T =>
@@ -160,8 +165,14 @@ export default function (pi: ExtensionAPI) {
 	// pi's own bash would run commands past the guards and outside the devshell; run replaces it.
 	pi.registerTool({ ...createBashToolDefinition(sessionCwd), exposure: "hidden" });
 	const ssh = registerSsh(pi, () => env(cwd()), (path) => cwd(path));
-	registerShell(pi, { cwd, env, devshellError: (dir, name) => devshellErrors.get(name ? `${dir}#${name}` : dir), sshCommand: ssh.command });
+	const shell = registerShell(pi, { cwd, env, devshellError: (dir, name) => devshellErrors.get(name ? `${dir}#${name}` : dir), sshCommand: ssh.command });
 	registerSubagent(pi, { cwd: () => cwd(), env });
+	/** Why prune must keep a worktree: a running job has its directory. */
+	const busyWith = (path: string) => {
+		const dirs = [...shell.running(), ...trackedJobs().filter((job) => job.status === "running").map((job) => job.cwd)];
+		const dir = dirs.find((entry): entry is string => typeof entry === "string" && (entry === path || entry.startsWith(`${path}/`)));
+		return dir ? `a running job uses ${dir}` : undefined;
+	};
 	const link = process.env[LINK_ENV];
 	if (link) registerChildLink(pi, link);
 	registerInterrupt(pi);
@@ -261,6 +272,10 @@ const worktreeParams = Type.Object({
 		),
 	});
 	const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
+	/** The branches prune treats as merged: origin's default branch and its local copy. */
+	const mergeBases = (base: string) => (base.startsWith("origin/") ? [base, base.slice("origin/".length)] : [base]);
+	const pruneText = (removed: string[], kept: string[]) =>
+		[...(removed.length ? [`Removed:\n${removed.join("\n")}`] : []), ...(kept.length ? [`Kept:\n${kept.join("\n")}`] : [])].join("\n") || "Nothing merged to prune.";
 	/** Fast-forwards the default branch to `target`, or to origin's copy of it. */
 	const fastForwardDefault = async (root: string, target: string | undefined) => {
 		const base = await baseRef(root);
@@ -297,9 +312,9 @@ const worktreeParams = Type.Object({
 			}
 			case "prune": {
 				const base = await baseRef(root);
-				const removed = await pruneWorktrees(root, base);
+				const { removed, kept } = await pruneWorktrees(root, mergeBases(base), { busy: busyWith });
 				await fastForwardMain(root, base);
-				return text(removed.length ? `Removed:\n${removed.join("\n")}` : "Nothing merged to prune.");
+				return text(pruneText(removed, kept));
 			}
 			case "ff_main":
 				return text(await fastForwardDefault(root, input.name));
@@ -382,10 +397,16 @@ const worktreeParams = Type.Object({
 				}
 				case "prune": {
 					const base = await baseRef(root);
-					const removed = await pruneWorktrees(root, base);
+					const { removed, kept } = await pruneWorktrees(root, mergeBases(base), {
+						// Leave the worktree before git deletes the directory this session stands in.
+						before: (path) => {
+							if (worktree?.path === path) switchTo(ctx, undefined);
+						},
+						busy: busyWith,
+					});
 					if (worktree && !existsSync(worktree.path)) switchTo(ctx, undefined);
 					await fastForwardMain(root, base);
-					return text(removed.length ? `Removed:\n${removed.join("\n")}` : "Nothing merged to prune.");
+					return text(pruneText(removed, kept));
 				}
 				case "carry": {
 					if (!worktree) throw new Error("Create or enter a worktree first.");
@@ -394,9 +415,11 @@ const worktreeParams = Type.Object({
 					return text(`Moved into ${worktree.path}:\n${status}`);
 				}
 				case "ff_main": {
+					const base = await baseRef(root);
 					// A branch origin already merged cannot fast-forward main; origin's default branch holds it.
-					const merged = worktree && (await mergedBranch(root, await baseRef(root), worktree.branch));
-					return text(await fastForwardDefault(root, input.name ?? (merged ? undefined : worktree?.branch)));
+					// With repo, only the named target counts: the session's own worktree branch is another checkout.
+					const merged = worktree && (await mergedBranch(root, base, worktree.branch));
+					return text(await fastForwardDefault(root, input.name ?? (input.repo || merged ? undefined : worktree?.branch)));
 				}
 			}
 			throw new Error(`Unknown action ${String(input.action)}.`);

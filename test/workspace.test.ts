@@ -243,7 +243,7 @@ test("prune removes merged, squash-merged, fast-forwarded, unused, and detached 
 	const tip = (branch: string) => git(dir, "rev-parse", "--short=12", branch).trim();
 	const detachedTip = git(detached, "rev-parse", "--short=12", "HEAD").trim();
 	const tips = { merged: tip("merged"), squashed: tip("squashed"), unused: tip("unused"), fastForwarded: tip("fast-forwarded") };
-	const removed = await pruneWorktrees(dir, "main");
+	const { removed } = await pruneWorktrees(dir, ["main"]);
 	assert.deepEqual(
 		removed.sort(),
 		[
@@ -275,8 +275,45 @@ test("prune spots a squash merge after main changed the branch's file, and keeps
 	git(dir, "merge", "-q", "--squash", "squashed");
 	git(dir, "commit", "-qm", "squash squashed");
 	const tip = git(dir, "rev-parse", "--short=12", "squashed").trim();
-	assert.deepEqual(await pruneWorktrees(dir, "main"), [`${squashed.path} (squashed at ${tip})`]);
+	assert.deepEqual((await pruneWorktrees(dir, ["main"])).removed, [`${squashed.path} (squashed at ${tip})`]);
 	assert.equal(existsSync(differs.path), true);
+});
+
+test("prune accepts work merged into either base, and keeps a worktree a running job uses", async () => {
+	const dir = repo();
+	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+	const merged = await createWorktree(dir, "merged-two-bases");
+	writeFileSync(join(merged.path, "m"), "m\n");
+	git(merged.path, "add", "m");
+	git(merged.path, "commit", "-qm", "m");
+	git(dir, "merge", "-q", "--no-ff", "-m", "merge", "merged-two-bases");
+	// origin/main does not exist here, so only the local default branch has the work.
+	const kept = await pruneWorktrees(dir, ["origin/main", "main"], { busy: (path) => (path === merged.path ? "a running job uses it" : undefined) });
+	assert.deepEqual(kept.removed, []);
+	assert.deepEqual(kept.kept, [`${merged.path} (a running job uses it)`]);
+	assert.equal(existsSync(merged.path), true);
+	const gone = await pruneWorktrees(dir, ["origin/main", "main"]);
+	assert.equal(gone.removed.length, 1);
+	assert.equal(existsSync(merged.path), false);
+});
+
+test("prune leaves the worktree the session is in before removing it", async () => {
+	const dir = repo();
+	const wt = await createWorktree(dir, "prune-current");
+	writeFileSync(join(wt.path, "x"), "x\n");
+	execFileSync("git", ["add", "x"], { cwd: wt.path });
+	execFileSync("git", ["commit", "-qm", "x"], { cwd: wt.path });
+	execFileSync("git", ["merge", "-q", "--ff-only", "prune-current"], { cwd: dir });
+	const { session: s } = await session(dir, [
+		{ tool: "worktree", args: { action: "enter", name: "prune-current" } },
+		{ tool: "worktree", args: { action: "prune" } },
+		{ tool: "run", args: { command: "pwd" } },
+	]);
+	await s.prompt("clean up");
+	s.dispose();
+	assert.equal(existsSync(wt.path), false);
+	assert.match(toolResults(s)[1] ?? "", /Removed:/);
+	assert.ok((toolResults(s)[2] ?? "").split("\n").includes(dir));
 });
 
 test("exit removes a worktree the session started in, deletes its merged branch, and returns to the main checkout", async () => {

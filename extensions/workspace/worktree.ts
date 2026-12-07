@@ -197,19 +197,36 @@ export async function deleteBranch(root: string, branch: string): Promise<boolea
 	return (await tryGit(root, "branch", "-D", branch)) !== undefined;
 }
 
-/** Removes clean worktrees, and their branches, whose work is merged into `base`; a detached worktree loses only its checkout. */
-export async function pruneWorktrees(root: string, base: string): Promise<string[]> {
+/**
+ * Removes clean worktrees, and their branches, whose work is merged into one of `bases`; a detached
+ * worktree loses only its checkout. `before` runs just before a worktree is removed, so the caller can
+ * leave it first, and `busy` names why a worktree must stay.
+ */
+export async function pruneWorktrees(
+	root: string,
+	bases: string[],
+	options: { before?: (path: string) => void; busy?: (path: string) => string | undefined } = {},
+): Promise<{ removed: string[]; kept: string[] }> {
 	const removed: string[] = [];
+	const kept: string[] = [];
 	for (const w of await ownWorktrees(root)) {
 		const tip = await tryGit(w.path, "rev-parse", w.branch ?? "HEAD");
-		if (!tip || !(await mergedInto(root, base, tip))) continue;
+		if (tip === undefined) continue;
+		const merged = (await Promise.all(bases.map((base) => mergedInto(root, base, tip)))).some(Boolean);
+		if (!merged) continue;
 		if ((await tryGit(w.path, "status", "--porcelain")) !== "") continue;
+		const reason = options.busy?.(w.path);
+		if (reason) {
+			kept.push(`${w.path} (${reason})`);
+			continue;
+		}
+		options.before?.(w.path);
 		await git(root, "worktree", "remove", w.path);
 		if (w.branch) await tryGit(root, "branch", "-D", w.branch);
 		removed.push(`${w.path} (${w.branch ?? "detached"} at ${tip.slice(0, 12)})`);
 	}
 	await tryGit(root, "worktree", "prune");
-	return removed;
+	return { removed, kept };
 }
 
 /** Moves uncommitted changes to `paths` from the main checkout into `worktree` through one stash entry. */
