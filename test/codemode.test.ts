@@ -52,6 +52,11 @@ test("an @options line without timeout_ms keeps its fields on one line", async (
 	assert.match(ok.result, /Script completed[\s\S]*hi/);
 });
 
+test("a finished command's result names no job, and its id still reads the output", async () => {
+	const ok = await script('const r = await run("echo done", { check: true });\nconst past = await tools.job({ action: "read", job: "job1" });\nreturn [r.job ?? null, r.status, past.output.includes("done")];');
+	assert.match(ok.result, /\[null,\s*"exited",\s*true\]/);
+});
+
 test("the wrapped codemode lists the helpers and runs them after an options line", async () => {
 	const ok = await script('// @options: {"timeout_ms": 30000}\nconst out = await run("echo hi", { check: true }).text();\nconst r = await run("exit 3");\nreturn [out.trim(), r.exit_code, (await settle([Promise.reject(new Error("no"))]))[0]];');
 	assert.match(ok.description, /Helpers defined in every script/);

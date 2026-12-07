@@ -68,6 +68,8 @@ const STRUCTURED_MAX_BYTES = 1024 * 1024;
 
 interface Job {
 	id: string;
+	/** The directory it runs in, so prune keeps a worktree a running job still uses. */
+	cwd: string;
 	command: string;
 	log: string;
 	started: number;
@@ -223,11 +225,16 @@ interface StartOptions {
 	interactive?: boolean;
 	devshell?: string;
 	remoteStop?: string;
+	/** A command on a host: its own shell and PATH, so the local devshell is not loaded. */
+	remote?: boolean;
 }
 
 export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	registerWakeRenderer(pi, "shell-job");
 	const jobs = new Map<string, Job>();
+	/** Finished jobs kept so an id from an earlier result still answers; the oldest drop out. */
+	const RECENT = 20;
+	const recent = new Map<string, { summary: string; text: string; structuredContent: ShellResult }>();
 	const ops = createLocalBashOperations();
 	let logDir = join(tmpdir(), "pi-shell");
 	// Logs live beside the session file so their paths survive a restart or resume.
@@ -243,25 +250,29 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	};
 	/** The last `lines` lines of `output`, or pi's default tail truncation. */
 	const view = (output: string, lines?: number) => (lines === undefined ? truncateTail(output).content : lastLines(output, lines).content);
+	// A finished job is not reachable by id, so its result does not name one.
 	const shape = (job: Job, output: string): ShellResult => ({
-		job: job.id,
+		...(job.status === "running" ? { job: job.id } : {}),
 		status: job.status,
 		...(job.exitCode !== undefined ? { exit_code: job.exitCode } : {}),
 		log: job.log,
 		output,
 		...(job.stderr ? { stderr: job.stderr.slice(-STDERR_MAX_BYTES) } : {}),
 	});
-	/** The exit result of a foreground command; the job is done and forgotten. */
+	/** The exit result of a foreground command; the job leaves the live map but stays readable for a while. */
 	const finished = (job: Job, lines?: number) => {
 		jobs.delete(job.id);
 		const output = view(readLog(job), lines);
 		const status = job.status === "exited" ? (job.exitCode === 0 ? "" : `\nCommand exited with code ${job.exitCode}`) : `\n[${job.status}]`;
 		const body = `${output}${status}`.trim() || "(no output)";
+		const structuredContent = shape(job, output);
+		recent.set(job.id, { summary: summary(job), text: body, structuredContent });
+		if (recent.size > RECENT) recent.delete(recent.keys().next().value as string);
 		return {
 			content: [{ type: "text" as const, text: `${body}\nlog: ${job.log}` }],
 			details: undefined,
 			isError: job.status !== "exited" || job.exitCode !== 0,
-			structuredContent: shape(job, output),
+			structuredContent,
 		};
 	};
 
@@ -279,8 +290,8 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		mkdirSync(logDir, { recursive: true });
 		const id = `job${next++}`;
 		const log = join(logDir, `${process.pid}-${id}.log`);
-		const env = await options.env(cwd, start.devshell);
-		const devshellError = options.devshellError(cwd, start.devshell);
+		const env = start.remote ? process.env : await options.env(cwd, start.devshell);
+		const devshellError = start.remote ? undefined : options.devshellError(cwd, start.devshell);
 		// Text for stdin goes through a file; an interactive job reads a pipe that job write feeds.
 		let stdinFile: string | undefined;
 		let stdinFd: number | undefined;
@@ -293,10 +304,11 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			stdinFile = join(logDir, `${process.pid}-${id}.in`);
 			writeFileSync(stdinFile, start.stdin);
 		}
-		writeFileSync(log, devshellError ? `[shell] devshell failed, ran without it:\n${devshellError}\n` : "");
 		// stderr goes to its own file, inside the pty too, so a command's JSON on stdout stays parseable.
 		const errFile = join(logDir, `${process.pid}-${id}.err`);
-		writeFileSync(errFile, "");
+		// A devshell failure is not output of the command; it belongs with stderr, not in stdout.
+		writeFileSync(errFile, devshellError ? `[shell] devshell failed, ran without it:\n${devshellError}\n` : "");
+		writeFileSync(log, "");
 		// A tty's shell is its own session, so its pid is the only handle on the group that holds the command.
 		const pidFile = tty ? join(logDir, `${process.pid}-${id}.pid`) : undefined;
 		if (pidFile) writeFileSync(pidFile, "");
@@ -309,7 +321,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			if (overwrite && line === "") return;
 			for (const listener of listeners) listener(line, overwrite);
 		};
-		const job: Job = { id, command: label, log, started: Date.now(), status: "running", controller, cursor: 0, listeners, pidFile, remoteStop: start.remoteStop, done: Promise.resolve(), stdin: stdinFd };
+		const job: Job = { id, command: label, log, cwd, started: Date.now(), status: "running", controller, cursor: 0, listeners, pidFile, remoteStop: start.remoteStop, done: Promise.resolve(), stdin: stdinFd };
 		job.done = ops
 			.exec(jobCommand(command, errFile, tty, pidFile, stdinFile), cwd, {
 				signal: controller.signal,
@@ -426,7 +438,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 
 	const findJob = (id: string | undefined): Job => {
 		const job = id ? jobs.get(id) : undefined;
-		if (!job) throw new Error(`No job ${id ?? "(none given)"}; known: ${[...jobs.keys()].join(", ") || "none"}`);
+		if (!job) throw new Error(`No job ${id ?? "(none given)"}; known: ${[...jobs.keys(), ...recent.keys()].join(", ") || "none"}`);
 		return job;
 	};
 
@@ -523,6 +535,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 				stdin: input.stdin,
 				interactive: input.interactive,
 				devshell: input.devshell,
+				remote: Boolean(input.host),
 				...(remotePid ? { remoteStop: await ssh(remoteKill(remotePid)) } : {}),
 			});
 			if (input.timeout !== undefined) {
@@ -571,6 +584,12 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 				return text(rows.join("\n") || "No jobs.");
 			}
 			const other = external(input.job);
+			// An id from an earlier result: the job is gone, but its output is still worth returning.
+			const past = input.job ? recent.get(input.job) : undefined;
+			if (past) {
+				if (input.action === "kill" || input.action === "write") throw new Error(`${input.job} has finished; ${input.action} needs a running job.`);
+				return { ...text(`${past.text}\n${past.summary}`), structuredContent: past.structuredContent };
+			}
 			if (other) {
 				if (input.action === "kill") {
 					if (!other.kill) throw new Error(`${other.id} cannot be killed from here.`);
@@ -619,5 +638,5 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		},
 	});
 
-	return { env: options.env, dirOf };
+	return { env: options.env, dirOf, running: () => [...jobs.values()].filter((job) => job.status === "running").map((job) => job.cwd) };
 }
