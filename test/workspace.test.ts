@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { cacheUsable, fromNulEnv } from "../extensions/workspace/devshell.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { launchScript } from "../extensions/workspace/pane.ts";
-import { brokenMux, closestId, jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound } from "../extensions/workspace/shell.ts";
+import { brokenMux, closestId, jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound, withDevshellNotice } from "../extensions/workspace/shell.ts";
 import { childArgs, loadAgents, sessionDigest, sessionExists, sessionTail } from "../extensions/workspace/subagent.ts";
 import { carryChanges, createWorktree, fastForwardBranch, pruneWorktrees, remapPath, removeWorktree } from "../extensions/workspace/worktree.ts";
 import { type Call, createTestSession, type Reply, scriptedProviders } from "./harness.ts";
@@ -593,4 +593,9 @@ test("a mistyped job id suggests the one it is closest to, and a tie suggests no
 test("a broken shared master is recognized from ssh's stderr, which leaves exit 0", () => {
 	assert.equal(brokenMux("mux_client_request_session: read from master failed: Broken pipe"), true);
 	assert.equal(brokenMux("grep: file: No such file or directory"), false);
+});
+
+test("a devshell failure is stderr of the job, ahead of the command's own", () => {
+	assert.equal(withDevshellNotice("boom\n", "no nix"), "[shell] devshell failed, ran without it:\nno nix\nboom\n");
+	assert.equal(withDevshellNotice("boom\n", undefined), "boom\n");
 });

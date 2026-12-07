@@ -200,6 +200,9 @@ export function closestId(id: string, known: string[]): string | undefined {
 /** A shared ssh master that broke mid-session: ssh prints this and still exits 0, so the exit code alone looks like success. */
 export const brokenMux = (stderr: string) => /mux_client_request_session|read from master failed/.test(stderr);
 
+/** A devshell that failed to load is stderr of the job, not stdout, and is added once the shell has run. */
+export const withDevshellNotice = (stderr: string, error: string | undefined) => (error ? `[shell] devshell failed, ran without it:\n${error}\n${stderr}` : stderr);
+
 const shellOutputSchema = Type.Object({
 	job: Type.Optional(Type.String({ description: "The job id; job waits on, reads, writes to, or kills it." })),
 	status: Type.Optional(Type.String({ description: "running, exited, killed, failed, or for other jobs done" })),
@@ -341,8 +344,8 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		}
 		// stderr goes to its own file, inside the pty too, so a command's JSON on stdout stays parseable.
 		const errFile = join(logDir, `${process.pid}-${id}.err`);
-		// A devshell failure is not output of the command; it belongs with stderr, not in stdout.
-		writeFileSync(errFile, devshellError ? `[shell] devshell failed, ran without it:\n${devshellError}\n` : "");
+		// The shell opens this file with 2> and truncates it at start, so a notice is added after the run.
+		writeFileSync(errFile, "");
 		writeFileSync(log, "");
 		// A tty's shell is its own session, so its pid is the only handle on the group that holds the command.
 		const pidFile = tty ? join(logDir, `${process.pid}-${id}.pid`) : undefined;
@@ -387,7 +390,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			job.ended = Date.now();
 			// The log holds both streams for reading later; the two fields keep them apart for parsing.
 			job.stdout = existsSync(log) ? readFileSync(log, "utf8") : "";
-			job.stderr = existsSync(errFile) ? readFileSync(errFile, "utf8") : "";
+			job.stderr = withDevshellNotice(existsSync(errFile) ? readFileSync(errFile, "utf8") : "", devshellError);
 			if (job.stderr.trim()) appendFileSync(log, `\n[stderr]\n${job.stderr}`);
 			if (partial) emit(partial.replace(/\r$/, ""));
 			if (job.stdin !== undefined) closeSync(job.stdin);
