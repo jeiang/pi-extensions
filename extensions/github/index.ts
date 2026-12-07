@@ -314,6 +314,24 @@ const reply = (op: string, text: string, structured: Omit<Output, "op"> = {}, ru
 	structuredContent: { op, ...structured },
 });
 
+/** A job's log from the jobs API: gh's own --log truncates a large job with "unexpected EOF". The API refuses a log with ANSI codes unless asked, and filterLog strips them. */
+const jobLog = (target: Target, id: string) => ghText(target, ["api", "--allow-escape-sequences", `repos/{owner}/{repo}/actions/jobs/${id}/logs`]);
+
+/** A run's or job's log; when gh truncates one job of a run, each job's log comes from the API instead. */
+async function runLog(target: Target, input: Params): Promise<string> {
+	if (input.job) return jobLog(target, input.job);
+	try {
+		return await ghText(target, ["run", "view", input.run as string, input.failed ? "--log-failed" : "--log"]);
+	} catch (error) {
+		const view = await gh<{ jobs: { databaseId: number; conclusion: string | null }[] }>(target, ["run", "view", input.run as string, "--json", "jobs"]).catch(() => undefined);
+		if (!view) throw error;
+		const jobs = view.jobs.filter((job) => !input.failed || failed(job));
+		if (jobs.length === 0) throw error;
+		const logs = await Promise.all(jobs.map((job) => jobLog(target, String(job.databaseId)).catch((failure: Error) => `[job ${job.databaseId}] ${failure.message}`)));
+		return logs.map((log, i) => `# job ${jobs[i]?.databaseId}\n${log}`).join("\n");
+	}
+}
+
 export default function (pi: ExtensionAPI) {
 	const shutdown = new AbortController();
 	pi.on("session_shutdown", () => shutdown.abort());
@@ -472,8 +490,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				case "run_log": {
 					if (!input.run && !input.job) throw new Error("run_log needs run or job.");
-					const args = ["run", "view", ...(input.run ? [input.run] : []), ...(input.job ? ["--job", input.job] : []), input.failed ? "--log-failed" : "--log"];
-					const output = filterLog(await ghText(target, args), input.grep, input.tail ?? 200);
+					const output = filterLog(await runLog(target, input), input.grep, input.tail ?? 200);
 					return reply(op, output || "(no matching lines)", { output });
 				}
 				case "run_rerun": {

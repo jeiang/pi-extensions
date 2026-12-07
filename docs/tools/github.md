@@ -27,6 +27,7 @@ await tools.github.repo_create({ repo: "me/new-project", push: true });
 ## Errors
 - "must first push": pass push: true.
 - Transient GitHub errors retry on their own; a write retries only after checking it did not happen.
+- run_log falls back to each job's log from the jobs API when gh truncates a run's log.
 - repo_create is private unless visibility says public.
 
 ## Related
