@@ -10,11 +10,12 @@ Have a decision or a finished change checked by another model.
 ```js
 check({ question: "…" })
 check({ goal: "…", evidence: "npm run check: 126 pass" })
-check({ goal: "…", findings: "blocker: …" })
+check({ findings: "blocker: …", evidence: "npm run check: 127 pass" })
 ```
 
 ## Errors
-- question works only while checks are on (/check on); goal always works.
+- question, goal, and findings work whether or not /check is on; /check on only adds the review of each run and plan.
+- "checker is off for this session": the user turned the checker off with /subagents, so no goal or findings review runs; a question still answers.
 - A failed review names its session; continue it with subagent resume.
 
 ## Related
