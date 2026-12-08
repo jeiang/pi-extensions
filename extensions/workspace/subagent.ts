@@ -10,7 +10,7 @@ import { readSteps, renderSteps, todoFile } from "../plan/todo.ts";
 import { addUsage } from "../footer/cost.ts";
 import { untilInterrupt } from "./interrupt.ts";
 import { claimed, trackJob } from "./jobs.ts";
-import { appendLine, ASK_ENV, eventsFile, follow, inboxFile, LINK_ENV } from "./link.ts";
+import { appendLine, ASK_ENV, CHILD_ENV, eventsFile, follow, inboxFile, LINK_ENV } from "./link.ts";
 import { agentModel, agentOff, parseModelSpec, resetOverrides, restoreOverrides, setAgent, THINKING_LEVELS } from "./overrides.ts";
 import { hostBlock, openPane, type Pane } from "./pane.ts";
 import { registerWakeRenderer } from "./wake.ts";
@@ -291,7 +291,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			const ask = Boolean(link && hooks.onAsk);
 			const host = link && hooks.pane && panes ? hostBlock() : undefined;
 			const args = childArgs(agent, task, sessionDir, session, { pane: host ? hooks.pane : undefined, ask });
-			const env = { ...(await options.env(cwd)), ...(link ? { [LINK_ENV]: link } : {}), ...(ask ? { [ASK_ENV]: "1" } : {}) };
+			const env = { ...(await options.env(cwd)), [CHILD_ENV]: "1", ...(link ? { [LINK_ENV]: link } : {}), ...(ask ? { [ASK_ENV]: "1" } : {}) };
 
 			let answer = "";
 			let stop = "";

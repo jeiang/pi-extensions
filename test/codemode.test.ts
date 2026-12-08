@@ -147,3 +147,15 @@ test("a // @background script returns at once and wakes the session with its out
 	assert.match(run.result, /in the background/);
 	assert.match(run.woken.join("\n"), /finished:[\s\S]*late/);
 });
+
+test("a command does not inherit the marks of the subagent that runs it", async () => {
+	process.env.PI_SUBAGENT = "1";
+	process.env.PI_SUBAGENT_ASK = "1";
+	try {
+		const ok = await script(`return /PI_SUBAGENT/.test((await run("env")).output);`);
+		assert.match(ok.result, /Script completed[\s\S]*\nfalse/);
+	} finally {
+		delete process.env.PI_SUBAGENT;
+		delete process.env.PI_SUBAGENT_ASK;
+	}
+});
