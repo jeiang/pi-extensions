@@ -8,8 +8,10 @@ this flake's `packages.default` and lists the extensions in pi's settings.
 subagent definitions, `skills/` the skills written for pi, and `templates/`
 the prompt templates; cornn-flaek links all four into `~/.pi/agent`.
 
-- Check: `nix develop -c npm run check` (typecheck and tests). `nix build`
-  runs the same check.
+- Check: `npm run check` (typecheck and tests), inside the devshell.
+  `nix build` runs the same check.
+- A worktree resolves packages from the main checkout's `node_modules`
+  until it has its own: run `npm ci` in it before the first check.
 - Tests run under Bun (`bun test`), like the compiled pi binary: the
   `@oh-my-pi/pi-natives` loader needs Bun. They use pi's SDK in process with
   scripted providers (`test/harness.ts`) and never call a real model.
