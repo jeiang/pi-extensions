@@ -13,7 +13,7 @@ return { log, status };
 ```
 
 ## Errors
-- A script with no timeout_ms is killed at 15 minutes.
+- A script with no timeout_ms is killed at 15 minutes, or at 65 when it calls pr_watch, run_watch, a job wait, or a subagent.
 
 ## Related
 run, tool_docs

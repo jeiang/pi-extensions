@@ -8,6 +8,10 @@ import { registerWakeRenderer } from "../workspace/wake.ts";
 
 /** A script with no `timeout_ms` gets this deadline; the runner kills it, so a stuck script cannot hold a worker. */
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
+/** The deadline of a script that waits: past pr_watch's hour, so the wait's own timeout returns its result before the script dies. */
+const WAIT_TIMEOUT_MS = 65 * 60_000;
+/** A call that waits on CI, a job, or a child. */
+const WAITS = /\b(pr_watch|run_watch)\b|\.wait\(|["']wait["']|\btools\.subagent\b/;
 
 /**
  * Helpers every script gets. One line each, so the script's own line numbers do not move.
@@ -48,7 +52,7 @@ function helpers(callable: string[]): string {
 - tools.<tool>.<op>(args) calls a tool that takes an op or action: tools.github.pr_view({ pr: "12" }) is tools.github({ op: "pr_view", pr: "12" }).
 - settle(promises) → each value, or "Error: …". mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 - The sandbox declares ${HELPER_NAMES.slice(0, -1).join(", ")}, and ${HELPER_NAMES.at(-1)}: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
-A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes; raise it on the first line with \`// @options: {"timeout_ms": N}\`.
+A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it calls pr_watch, run_watch, a job wait, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
 A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. It holds one of two script workers until it ends.
 
 The script is the program; a command runs one external program:
@@ -107,11 +111,11 @@ export function opMethods(list: { name: string; parameters?: unknown }[]): strin
 }
 
 /** The script with one options line carrying the default deadline, and the prelude around it. */
-function withPrelude(code: string, spill = "", methods = ""): string {
+export function withPrelude(code: string, spill = "", methods = ""): string {
 	const line = /^[ \t]*\/\/ @options:[^\n]*/.exec(code)?.[0] ?? "";
 	const body = code.slice(line.length).replace(/^\n/, "");
 	const fields = optionsFields(line);
-	const options = fields && !("timeout_ms" in fields) ? `// @options: ${JSON.stringify({ ...fields, timeout_ms: DEFAULT_TIMEOUT_MS })}` : line;
+	const options = fields && !("timeout_ms" in fields) ? `// @options: ${JSON.stringify({ ...fields, timeout_ms: WAITS.test(body) ? WAIT_TIMEOUT_MS : DEFAULT_TIMEOUT_MS })}` : line;
 	return `${options ? `${options}\n` : ""}${prelude(spill)} ${methods} {${body}\n}`;
 }
 
