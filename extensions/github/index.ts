@@ -105,6 +105,7 @@ const params = Type.Object({
 	tail: Type.Optional(Type.Number({ description: "run_log: last N lines (default 200)." })),
 	path: Type.Optional(Type.String({ description: "repo_file: file path. repo_tree: only paths under this directory. api: the endpoint: a path such as repos/{owner}/{repo}/releases, or a full URL such as https://api.github.com/repos/cli/cli, which needs no checkout and no repo." })),
 	jq: Type.Optional(Type.String({ description: "api: a jq filter gh applies to the response." })),
+	paginate: Type.Optional(Type.Boolean({ description: "api: read every page instead of only the first; gh runs jq on each page and prints the pages one after another." })),
 });
 type Params = Static<typeof params>;
 
@@ -528,7 +529,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				case "api": {
 					const path = need("path") as string;
-					const output = await ghText(target, ["api", "--method", "GET", path, ...(input.jq ? ["--jq", input.jq] : [])]);
+					const output = await ghText(target, ["api", "--method", "GET", ...(input.paginate ? ["--paginate"] : []), path, ...(input.jq ? ["--jq", input.jq] : [])]);
 					return reply(op, output, { output });
 				}
 				case "run_watch":
