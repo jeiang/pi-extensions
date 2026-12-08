@@ -17,7 +17,7 @@ Pull requests, CI runs, workflow dispatch, and repository content on GitHub, in 
 await tools.github.pr_create({ title: "fix: x", body: "…", push: true });
 await tools.github.pr_watch({ pr: "42", until: "checks" });
 await tools.github.pr_ready({ pr: "42" });
-await tools.github.pr_merge({ pr: "42", method: "squash", expect_head: "a1b2c3d" });
+await tools.github.pr_merge({ pr: "42", expect_head: "a1b2c3d", delete_branch: true });
 await tools.github.repo_file({ repo: "cli/cli", path: "README.md", ref: "v2.0.0" });
 await tools.github.run_log({ run: "123", failed: true, grep: "error", tail: 80 });
 await tools.github.run_rerun({ run: "123", failed: true });
@@ -29,6 +29,7 @@ await tools.github.api({ path: "https://api.github.com/repos/cli/cli/releases", 
 - "must first push": pass push: true.
 - Transient GitHub errors retry on their own; a write retries only after checking it did not happen.
 - run_log falls back to each job's log from the jobs API when gh truncates a run's log.
+- pr_merge makes a merge commit unless method says squash. It has no rebase: GitHub re-creates rebased commits and cannot sign them.
 - repo_create is private unless visibility says public.
 - api reads only the first page unless paginate is true; jq then runs on each page.
 
