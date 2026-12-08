@@ -3,6 +3,7 @@ import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition, type T
 import { readableArgs, readableJson } from "../workspace/readable.ts";
 import { inBackground, registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
+import { HELPER_NAMES } from "./names.ts";
 import { registerWakeRenderer } from "../workspace/wake.ts";
 
 /** A script with no `timeout_ms` gets this deadline; the runner kills it, so a stuck script cannot hold a worker. */
@@ -46,7 +47,7 @@ function helpers(callable: string[]): string {
 - Each script starts with a fresh scope: variables from an earlier call are gone. await put(key, value) / await get(key): JSON state across scripts; both return promises. Above 64 KiB put spills to a file and returns that path; load()/store() stay for small values, at most 256 KiB each and 1 MiB together.
 - tools.<tool>.<op>(args) calls a tool that takes an op or action: tools.github.pr_view({ pr: "12" }) is tools.github({ op: "pr_view", pr: "12" }).
 - settle(promises) → each value, or "Error: …". mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
-- The sandbox declares tools, run, settle, fs, lines, page, count, unique, sum, median, p95, put, get, sleep, poll, mapLimit, SPILL, parse, and handle: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
+- The sandbox declares ${HELPER_NAMES.slice(0, -1).join(", ")}, and ${HELPER_NAMES.at(-1)}: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
 A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes; raise it on the first line with \`// @options: {"timeout_ms": N}\`.
 A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. It holds one of two script workers until it ends.
 
