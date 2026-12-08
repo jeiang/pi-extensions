@@ -11,7 +11,9 @@ import { sessionDir } from "../workspace/cwd.ts";
 import { readableJson } from "../workspace/readable.ts";
 import { registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
+import { CHILD_ENV } from "../workspace/link.ts";
 import { registerWakeRenderer } from "../workspace/wake.ts";
+import { GITHUB_OPS, GITHUB_READS, type GithubOp } from "./ops.ts";
 
 const run = promisify(execFile);
 const POLL_MS = 15_000;
@@ -46,34 +48,13 @@ interface Details {
 	runs: RunView[];
 }
 
-const OPS = [
-	"pr_view",
-	"pr_create",
-	"pr_merge",
-	"pr_watch",
-	"pr_list",
-	"pr_comment",
-	"pr_close",
-	"pr_edit",
-	"pr_ready",
-	"run_watch",
-	"run_log",
-	"run_list",
-	"run_rerun",
-	"workflow_run",
-	"repo_create",
-	"repo_file",
-	"repo_tree",
-	"api",
-] as const;
+const ALL_OPS = Object.keys(GITHUB_OPS) as GithubOp[];
 
-const params = Type.Object({
+/** The tool's parameters when it offers `ops`. */
+const paramsFor = (ops: readonly GithubOp[]) => Type.Object({
 	op: Type.Union(
-		OPS.map((op) => Type.Literal(op)),
-		{
-			description:
-				"pr_view: state, checks, merge state. pr_create: open one (push: true pushes the branch first). pr_merge: merge now, or with auto once checks pass. pr_watch: wait until the PR merges or closes (until: checks, until its checks finish), failing fast on a failed check. pr_list: find PRs, e.g. by head branch. pr_comment, pr_close, pr_edit, pr_ready (mark a draft ready for review). run_watch: watch a commit's or PR's CI runs, failing fast with the failed log tail. run_log: a run's or job's log, filtered. run_list: recent runs. run_rerun: rerun a run, its failed jobs, or one job. workflow_run: dispatch a workflow. repo_file, repo_tree: read a file or list paths at a ref, in any repository. repo_create: create a repository from this checkout (repo names it, push: true pushes). api: a read-only GitHub API GET.",
-		},
+		ops.map((op) => Type.Literal(op)),
+		{ description: ops.map((op) => `${op}: ${GITHUB_OPS[op]}.`).join(" ") },
 	),
 	repo: Type.Optional(Type.String({ description: "owner/name to act on instead of the checkout's repository; repo_create: the new repository's name." })),
 	cwd: Type.Optional(Type.String({ description: "Repository checkout to act on; an absolute path, or relative to the session directory. Default the session directory." })),
@@ -107,6 +88,7 @@ const params = Type.Object({
 	jq: Type.Optional(Type.String({ description: "api: a jq filter gh applies to the response." })),
 	paginate: Type.Optional(Type.Boolean({ description: "api: read every page instead of only the first; gh runs jq on each page and prints the pages one after another." })),
 });
+const params = paramsFor(ALL_OPS);
 type Params = Static<typeof params>;
 
 const check = Type.Object({ name: Type.String(), status: Type.String(), conclusion: Type.Union([Type.String(), Type.Null()]), url: Type.Optional(Type.String()) });
@@ -354,15 +336,23 @@ export default function (pi: ExtensionAPI) {
 		return reply(op, `The user interrupted; ${label} keeps going in the background. You are woken with the outcome, or job waits on it as ${id}.`, { conclusion: "background" });
 	};
 
+	// A subagent reads GitHub and never changes it.
+	const reads = Boolean(process.env[CHILD_ENV]);
+	const ops = reads ? GITHUB_READS : ALL_OPS;
+	const waits =
+		"Waits: pr_watch waits for a PR to merge or close, or with until: checks for its checks to finish, failing fast on a failed check, without merging anything; run_watch watches a commit's or PR's runs with the failed log tail. If the user interrupts a watch, it keeps going in the background and wakes you; job waits on it. GitHub's transient errors are retried.";
 	pi.registerTool<typeof params, Details>({
 		name: "github",
 		label: "GitHub",
-		description:
-			"Pull requests, CI runs, and repository content on GitHub, in this checkout's repository or any owner/name in repo. Waits: pr_watch waits for a PR to merge or close, or with until: checks for its checks to finish, failing fast on a failed check, without merging anything; run_watch watches a commit's or PR's runs with the failed log tail. If the user interrupts a watch, it keeps going in the background and wakes you; job waits on it. GitHub's transient errors are retried. Use instead of gh pr view/create/merge/checks/list/comment/close/edit/ready, gh run watch/view/list/rerun, gh workflow run, gh repo create, gh api GETs, and curl on raw.githubusercontent.com. Scripts get { op, pr?, prs?, conclusion?, runs?, failed_log?, output?, paths? }.",
-		promptSnippet: "Pull requests, CI watches and logs, workflow dispatch, and repository files on GitHub",
-		parameters: params,
+		description: reads
+			? `Read pull requests, CI runs, and repository content on GitHub, in this checkout's repository or any owner/name in repo; nothing here changes GitHub. ${waits} Use instead of gh pr view/checks/list, gh run watch/view/list, gh api GETs, and curl on raw.githubusercontent.com or api.github.com. Scripts get { op, pr?, prs?, conclusion?, runs?, failed_log?, output?, paths? }.`
+			: `Pull requests, CI runs, and repository content on GitHub, in this checkout's repository or any owner/name in repo. ${waits} Use instead of gh pr view/create/merge/checks/list/comment/close/edit/ready, gh run watch/view/list/rerun, gh workflow run, gh repo create, gh api GETs, and curl on raw.githubusercontent.com. Scripts get { op, pr?, prs?, conclusion?, runs?, failed_log?, output?, paths? }.`,
+		promptSnippet: reads ? "Pull requests, CI watches and logs, and repository files on GitHub, read-only" : "Pull requests, CI watches and logs, workflow dispatch, and repository files on GitHub",
+		parameters: reads ? paramsFor(GITHUB_READS) : params,
 		outputSchema,
 		async execute(id, input: Params, signal, onUpdate, ctx): Promise<Result> {
+			// The schema already leaves these ops out; a call that reaches here some other way stops too.
+			if (!ops.includes(input.op)) throw new Error(`${input.op} changes GitHub, and a subagent only reads it.`);
 			const cwd = resolve(sessionDir(ctx), input.cwd ?? ".");
 			// A missing cwd otherwise fails as a misleading "spawn gh ENOENT".
 			if (!existsSync(cwd)) throw new Error(`No directory ${cwd}`);

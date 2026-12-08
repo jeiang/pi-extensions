@@ -32,6 +32,7 @@ await tools.github.api({ path: "https://api.github.com/repos/cli/cli/releases", 
 - pr_merge makes a merge commit unless method says squash. It has no rebase: GitHub re-creates rebased commits and cannot sign them.
 - repo_create is private unless visibility says public.
 - api reads only the first page unless paginate is true; jq then runs on each page.
+- "changes GitHub, and a subagent only reads it": a subagent has pr_view, pr_watch, pr_list, run_watch, run_log, run_list, repo_file, repo_tree, and api, and no other op.
 
 ## Related
 job (watches the user interrupted), worktree (ff_main after a merge)
