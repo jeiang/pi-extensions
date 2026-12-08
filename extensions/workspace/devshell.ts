@@ -188,10 +188,16 @@ export async function resolveDevshell(cwd: string, name?: string): Promise<Devsh
 	return undefined;
 }
 
-/** Applies a devshell to a process environment; the devshell's PATH goes in front of the inherited one. */
-export function applyEnv(base: NodeJS.ProcessEnv, devshell: Devshell | undefined): NodeJS.ProcessEnv {
+/**
+ * Applies a devshell to a process environment; the devshell's PATH goes in front of the inherited one.
+ * `launched` is the devshell pi itself was started in: what the environment still holds from it is dropped for another devshell, whose shellHook may unset it.
+ */
+export function applyEnv(base: NodeJS.ProcessEnv, devshell: Devshell | undefined, launched?: Devshell): NodeJS.ProcessEnv {
 	if (!devshell) return base;
 	const env: NodeJS.ProcessEnv = { ...base };
+	if (launched && launched.root !== devshell.root) {
+		for (const [name, value] of Object.entries(launched.env)) if (name !== "PATH" && env[name] === value) delete env[name];
+	}
 	for (const [name, value] of Object.entries(devshell.env)) {
 		if (value === undefined || value === null) delete env[name];
 		else env[name] = value;
