@@ -130,7 +130,7 @@ const runParams = Type.Object({
 		Type.String({ description: "Run on this host (Host alias, user@host) over one shared ssh connection per host for the session; cwd is then the remote directory." }),
 	),
 	ssh: Type.Optional(sshParams),
-	devshell: Type.Optional(Type.String({ description: "A named devshell of the directory's flake (nix develop .#<name>) instead of the default one; "none" runs without a devshell, for a command that needs none in a directory whose devshell is slow to load." })),
+	devshell: Type.Optional(Type.String({ description: "A named devshell of the directory's flake (nix develop .#<name>) instead of the default one; `none` runs without a devshell, for a command that needs none in a directory whose devshell is slow to load." })),
 	tty: ttyParam,
 	stdin: Type.Optional(Type.String({ description: "Text for the command's standard input." })),
 	interactive: Type.Optional(Type.Boolean({ description: "Keep standard input open, so job write can send input while the command runs." })),
