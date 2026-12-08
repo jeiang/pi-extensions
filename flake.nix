@@ -28,7 +28,7 @@
           runHook preInstall
           npm prune --omit=dev
           mkdir -p $out
-          cp -r extensions prompts agents skills docs package.json $out/
+          cp -r extensions prompts agents skills templates docs package.json $out/
           if [ -d node_modules ]; then cp -r node_modules $out/; fi
           substituteInPlace $out/extensions/browser/index.ts \
             --replace-fail 'const BIN = "terminal-browser";' 'const BIN = "${self.packages.${pkgs.stdenv.hostPlatform.system}.terminal-browser}/bin/terminal-browser";'
