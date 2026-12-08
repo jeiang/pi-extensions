@@ -23,6 +23,7 @@ import { readTextTool, structuredFind, structuredLs } from "./listing.ts";
 import { registerShell } from "./shell.ts";
 import { registerSsh } from "./ssh.ts";
 import { ASK_ENV, CHILD_ENV, LINK_ENV, registerChildLink } from "./link.ts";
+import { trackedLike } from "./similar.ts";
 import { registerSubagent } from "./subagent.ts";
 import { substituteTool } from "./substitute.ts";
 import {
@@ -137,7 +138,14 @@ export default function (pi: ExtensionAPI) {
 					Object.assign(input, { input: input.input.replace(/\[([^\]#\n]+)#/g, (_m, path: string) => `[${remapPath(path, root, target)}#`) });
 				}
 				const dir = cwd();
-				return factory(dir).execute(id, input, signal, onUpdate, inCwd(ctx, dir));
+				try {
+					return await factory(dir).execute(id, input, signal, onUpdate, inCwd(ctx, dir));
+				} catch (error) {
+					// A read of a path the tree lacks is most often a guess one directory off.
+					const near = READ_ONLY.has(template.name) && "path" in input && typeof input.path === "string" && error instanceof Error ? await trackedLike(dir, input.path) : [];
+					if (near.length === 0) throw error;
+					throw new Error(`${(error as Error).message}\nNearest tracked paths: ${near.join(", ")}`, { cause: error });
+				}
 			},
 		});
 	};

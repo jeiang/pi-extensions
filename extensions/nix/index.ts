@@ -7,6 +7,7 @@ import { type AgentToolResult, type ExtensionAPI, keyHint } from "@earendil-work
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { sessionDir } from "../workspace/cwd.ts";
+import { nearest } from "../workspace/distance.ts";
 import { readableJson } from "../workspace/readable.ts";
 
 const SEARCH_API = "https://search.nixos.org/backend";
@@ -336,11 +337,34 @@ async function versions(input: Params, signal: AbortSignal | undefined): Promise
 	return { action: "versions", versions: rows };
 }
 
+/** Walks the option tree along `steps` and reports the set it reached, the step that set lacks, and the names it has. */
+const walkOptions = (steps: string[]) => `options: let
+  walk = set: rest: reached:
+    if rest == [] then { inherit reached; missing = null; names = []; }
+    else if !(builtins.isAttrs set) || (set._type or "") == "option" then { inherit reached; missing = builtins.head rest; names = []; }
+    else if builtins.hasAttr (builtins.head rest) set then walk (builtins.getAttr (builtins.head rest) set) (builtins.tail rest) (reached ++ [ (builtins.head rest) ])
+    else { inherit reached; missing = builtins.head rest; names = builtins.attrNames set; };
+in walk options [ ${steps.map(nixString).join(" ")} ] []`;
+
 async function option(input: Params, flake: string, cwd: string, signal: AbortSignal | undefined): Promise<Output> {
-	if (!input.host || !input.path) throw new Error("option needs host and path.");
+	if (!input.path) throw new Error("option needs path, the option's dotted name, and host.");
+	if (!input.host) throw new Error(`option reads one host's configuration, so it needs host. To find ${input.path} without one, call { action: "search", type: "options", query: "${input.path}" }.`);
 	const kind = await kindOf(input.host, flake, cwd, signal);
-	const out = await nixOk(["eval", "--json", `${flake}#${kind}Configurations.${input.host}.options.${input.path}`, "--apply", OPTION_APPLY], cwd, signal);
-	return { action: "option", option: JSON.parse(out) as Output["option"] };
+	const root = `${flake}#${kind}Configurations.${input.host}.options`;
+	const run = await nix(["eval", "--json", `${root}.${input.path}`, "--apply", OPTION_APPLY], cwd, signal);
+	if (run.code === 0) return { action: "option", option: JSON.parse(run.stdout) as Output["option"] };
+	// nix reports a missing option as an attribute the flake does not provide, under packages.<system>.
+	if (!/does not provide attribute/.test(run.stderr) || input.path.includes('"')) throw failure(run, "nix eval --json");
+	const walk = await nix(["eval", "--json", root, "--apply", walkOptions(input.path.split("."))], cwd, signal);
+	if (walk.code !== 0) throw failure(run, "nix eval --json");
+	const { reached, missing, names } = JSON.parse(walk.stdout) as { reached: string[]; missing: string | null; names: string[] };
+	if (missing === null) throw failure(run, "nix eval --json");
+	const at = reached.join(".") || "the configuration";
+	const shown = names.filter((name) => !name.startsWith("_"));
+	if (shown.length === 0) throw new Error(`No option ${input.path} on ${input.host}: ${at} is an option, not a set of options.`);
+	const near = nearest(missing, shown);
+	const have = near.length > 0 ? `Nearest: ${near.join(", ")}.` : shown.length <= 40 ? `It has: ${shown.join(", ")}.` : `It has ${shown.length} names; { action: "search", type: "options", query } finds one by words.`;
+	throw new Error(`No option ${input.path} on ${input.host}: ${at} has no "${missing}". ${have}`);
 }
 
 async function evaluate(input: Params, cwd: string, signal: AbortSignal | undefined): Promise<Output> {

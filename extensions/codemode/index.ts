@@ -8,6 +8,10 @@ import { registerWakeRenderer } from "../workspace/wake.ts";
 
 /** A script with no `timeout_ms` gets this deadline; the runner kills it, so a stuck script cannot hold a worker. */
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
+/** The deadline of a script that waits: past pr_watch's hour, so the wait's own timeout returns its result before the script dies. */
+const WAIT_TIMEOUT_MS = 65 * 60_000;
+/** A call that waits on CI, a job, or a child. */
+const WAITS = /\b(pr_watch|run_watch)\b|\.wait\(|["']wait["']|\btools\.subagent\b/;
 
 /**
  * Helpers every script gets. One line each, so the script's own line numbers do not move.
@@ -48,7 +52,7 @@ function helpers(callable: string[]): string {
 - tools.<tool>.<op>(args) calls a tool that takes an op or action: tools.github.pr_view({ pr: "12" }) is tools.github({ op: "pr_view", pr: "12" }).
 - settle(promises) → each value, or "Error: …". mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 - The sandbox declares ${HELPER_NAMES.slice(0, -1).join(", ")}, and ${HELPER_NAMES.at(-1)}: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
-A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes; raise it on the first line with \`// @options: {"timeout_ms": N}\`.
+A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it calls pr_watch, run_watch, a job wait, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
 A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. It holds one of two script workers until it ends.
 
 The script is the program; a command runs one external program:
@@ -107,11 +111,11 @@ export function opMethods(list: { name: string; parameters?: unknown }[]): strin
 }
 
 /** The script with one options line carrying the default deadline, and the prelude around it. */
-function withPrelude(code: string, spill = "", methods = ""): string {
+export function withPrelude(code: string, spill = "", methods = ""): string {
 	const line = /^[ \t]*\/\/ @options:[^\n]*/.exec(code)?.[0] ?? "";
 	const body = code.slice(line.length).replace(/^\n/, "");
 	const fields = optionsFields(line);
-	const options = fields && !("timeout_ms" in fields) ? `// @options: ${JSON.stringify({ ...fields, timeout_ms: DEFAULT_TIMEOUT_MS })}` : line;
+	const options = fields && !("timeout_ms" in fields) ? `// @options: ${JSON.stringify({ ...fields, timeout_ms: WAITS.test(body) ? WAIT_TIMEOUT_MS : DEFAULT_TIMEOUT_MS })}` : line;
 	return `${options ? `${options}\n` : ""}${prelude(spill)} ${methods} {${body}\n}`;
 }
 
@@ -150,7 +154,9 @@ export function readableOutput(text: string): string {
 }
 
 /** Script-only tools listed first in the codemode description; the rest follow in registration order. */
-const FIRST = ["run", "job", "transfer", "read_text", "find", "ls", "substitute", "tool_docs", "sleep"];
+const FIRST = ["run", "job", "read_text", "find", "ls", "tool_docs", "sleep"];
+/** Tools scripts seldom call: the description gives each one line, and describeTool() returns its declaration. */
+const UNLISTED = ["lsp", "substitute", "browser", "transfer", "source_check"];
 
 /** Captures the built-in codemode tool and re-registers it with the helpers and a guideline about writing programs. */
 export default function (pi: ExtensionAPI) {
@@ -174,9 +180,12 @@ export default function (pi: ExtensionAPI) {
 					const scriptOnly = loadout.declared.filter((tool) => loadout.getExposure(tool.name) === "codemode").map((tool) => tool.name);
 					// The description lists tools in this order until its budget runs out, so the ones scripts need most go first.
 					const rankOf = (name: string) => (FIRST.indexOf(name) + FIRST.length + 1) % (FIRST.length + 1);
+					// The built-in lists every callable tool in mode "only", and otherwise only those that are not declared.
+					const only = pi.getSettings().codemode?.mode === "only";
+					const unlisted = loadout.callable.filter((tool) => UNLISTED.includes(tool.name) && (only || loadout.getExposure(tool.name) !== "direct"));
 					const view: ToolLoadout = {
 						declared: loadout.declared.filter((tool) => !scriptOnly.includes(tool.name)),
-						callable: [...loadout.callable].sort((a, b) => rankOf(a.name) - rankOf(b.name)),
+						callable: loadout.callable.filter((tool) => !unlisted.includes(tool)).sort((a, b) => rankOf(a.name) - rankOf(b.name)),
 						registered: loadout.registered,
 						getExposure: (name) => loadout.getExposure(name),
 						getNamespace: (name) => loadout.getNamespace(name),
@@ -185,10 +194,15 @@ export default function (pi: ExtensionAPI) {
 					const result = original.prepareLoadout?.(view);
 					if (!result) return result;
 					const description = result.descriptions?.[original.name];
+					const index = unlisted.length
+						? `Not listed above and called the same way; \`await describeTool(name)\` returns a tool's parameters:\n${unlisted.map((tool) => `- tools.${tool.name}: ${tool.description.split(/(?<=[.!?])\s/)[0]}`).join("\n")}\n\n`
+						: "";
+					// The built-in hides the declaration of each direct tool it lists; one it no longer lists is hidden here.
+					const declared = unlisted.map((tool) => tool.name).filter((name) => only && loadout.declared.some((tool) => tool.name === name));
 					return {
 						...result,
-						...(description ? { descriptions: { ...result.descriptions, [original.name]: `${description}\n\n${helpers(loadout.callable.map((tool) => tool.name))}` } } : {}),
-						hiddenDeclarations: [...(result.hiddenDeclarations ?? []), ...scriptOnly],
+						...(description ? { descriptions: { ...result.descriptions, [original.name]: `${description}\n\n${index}${helpers(loadout.callable.map((tool) => tool.name))}` } } : {}),
+						hiddenDeclarations: [...new Set([...(result.hiddenDeclarations ?? []), ...scriptOnly, ...declared])],
 					};
 				}
 			: undefined,
