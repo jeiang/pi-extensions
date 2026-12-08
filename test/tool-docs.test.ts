@@ -8,7 +8,7 @@ import papercuts from "../extensions/papercuts/index.ts";
 import plan from "../extensions/plan/index.ts";
 import questionnaire from "../extensions/questionnaire/index.ts";
 import scratch from "../extensions/scratch/index.ts";
-import toolDocs, { habitsSection, loadDocs, rank, renderParams } from "../extensions/tool-docs/index.ts";
+import toolDocs, { loadDocs, rank, renderParams } from "../extensions/tool-docs/index.ts";
 import workspace from "../extensions/workspace/index.ts";
 
 /** The tools an extension registers, from a stand-in pi that ignores everything else. */
@@ -49,6 +49,4 @@ test("a query finds the tool by the habit it replaces, and parameters come from 
 	const run = ours.find((tool) => tool.name === "run");
 	assert.match(renderParams(run?.parameters), /^- command: string — /m);
 	assert.match(renderParams(run?.parameters), /^- host\?: string/m);
-	assert.match(habitsSection(docs, new Set(["run"])), /run\(cmd, \{ host, devshell \}\)/);
-	assert.doesNotMatch(habitsSection(docs, new Set(["run"])), /pr_watch/);
 });
