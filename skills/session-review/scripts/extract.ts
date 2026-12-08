@@ -1,0 +1,157 @@
+// Reduces pi session transcripts to one line per session: bun extract.ts <out.jsonl> [--since <ISO date | Nd>] [--exclude <text in a path>]...
+import { appendFileSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { Call, ModelUse, Session } from "./corpus.ts";
+
+interface Usage {
+	input?: number;
+	output?: number;
+	cacheRead?: number;
+	cacheWrite?: number;
+	cost?: { total?: number; cacheWrite?: number };
+}
+interface Part {
+	type?: string;
+	text?: string;
+	id?: string;
+	name?: string;
+	arguments?: Record<string, unknown>;
+}
+interface Message {
+	role?: string;
+	content?: string | Part[];
+	provider?: string;
+	model?: string;
+	usage?: Usage;
+	durationMs?: number;
+	stopReason?: string;
+	errorMessage?: string;
+	toolCallId?: string;
+	toolName?: string;
+	isError?: boolean;
+	nestedCalls?: { calls?: { name: string; arguments?: unknown; status?: string; durationMs?: number; error?: string }[] };
+}
+interface Entry {
+	type?: string;
+	timestamp?: string;
+	message?: Message;
+}
+
+const args = process.argv.slice(2);
+const out = args[0];
+if (!out || out.startsWith("--")) {
+	console.error("usage: bun extract.ts <out.jsonl> [--since <ISO date | Nd>] [--exclude <text in a path>]...");
+	process.exit(2);
+}
+const valuesOf = (flag: string) => args.flatMap((arg, i) => (arg === flag && args[i + 1] ? [args[i + 1]!] : []));
+const since = valuesOf("--since")[0] ?? "14d";
+const days = /^(\d+)d$/.exec(since)?.[1];
+const cutoff = days ? Date.now() - Number(days) * 86_400_000 : Date.parse(since);
+if (Number.isNaN(cutoff)) {
+	console.error(`--since takes an ISO date or a number of days such as 14d, not "${since}"`);
+	process.exit(2);
+}
+const excluded = valuesOf("--exclude");
+const root = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "sessions");
+
+function transcripts(dir: string, found: string[] = []): string[] {
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		const path = join(dir, entry.name);
+		if (entry.isDirectory()) transcripts(path, found);
+		else if (entry.name.endsWith(".jsonl")) found.push(path);
+	}
+	return found;
+}
+
+const clip = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit)}…[${text.length}]` : text);
+const textOf = (content: Message["content"]) => (typeof content === "string" ? content : (content ?? []).map((part) => (part.type === "text" ? (part.text ?? "") : "")).join("\n"));
+const contextOf = (usage: Usage) => (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+/** A tool result slower than this may outlast the five-minute prompt cache. */
+const LONG_MS = 240_000;
+
+writeFileSync(out, "");
+let files = 0;
+for (const path of transcripts(root)) {
+	if (statSync(path).mtimeMs < cutoff || excluded.some((text) => path.includes(text))) continue;
+	const file = path.slice(root.length + 1);
+	const session: Session = { file, kind: file.includes("/subagents/") ? "sub" : "main", project: file.split("/")[0] ?? "", start: "", end: "", models: {}, users: [], calls: [], errors: [], rewrites: [] };
+	const byId = new Map<string, Call>();
+	// What the cache re-write test needs of the request before this one.
+	let previous = { end: 0, context: 0, model: "" };
+	let after = "first";
+	let longTool = "";
+	let changed = "";
+	for (const line of readFileSync(path, "utf8").split("\n")) {
+		if (!line) continue;
+		let entry: Entry;
+		try {
+			entry = JSON.parse(line) as Entry;
+		} catch {
+			continue;
+		}
+		const ts = entry.timestamp ?? "";
+		if (ts) {
+			session.start ||= ts;
+			session.end = ts;
+		}
+		if (entry.type === "compaction" || entry.type === "context_edit") changed = entry.type;
+		const message = entry.message;
+		if (entry.type !== "message" || !message) continue;
+		if (message.role === "user") {
+			session.users.push({ ts, text: clip(textOf(message.content), 6000) });
+			after = "user";
+		} else if (message.role === "assistant") {
+			const model = `${message.provider ?? "?"}/${message.model ?? "?"}`;
+			const usage = message.usage ?? {};
+			const use: ModelUse = (session.models[model] ??= { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, cacheWriteCost: 0 });
+			use.requests++;
+			use.input += usage.input ?? 0;
+			use.output += usage.output ?? 0;
+			use.cacheRead += usage.cacheRead ?? 0;
+			use.cacheWrite += usage.cacheWrite ?? 0;
+			use.cost += usage.cost?.total ?? 0;
+			use.cacheWriteCost += usage.cost?.cacheWrite ?? 0;
+			if (message.errorMessage) session.errors.push({ ts, model, text: clip(message.errorMessage, 400) });
+			const end = Date.parse(ts);
+			const gap = previous.end ? (end - (message.durationMs ?? 0) - previous.end) / 1000 : -1;
+			// A re-write: almost none of the previous context was read from the cache, and most of it was written again.
+			if (previous.context > 20_000 && (usage.cacheRead ?? 0) < 0.2 * previous.context && (usage.cacheWrite ?? 0) > 0.6 * previous.context) {
+				const why =
+					previous.model !== model ? "model switch" : changed ? changed : gap <= 300 ? `short gap after ${after}` : after === "tool" ? `tool wait over 5 min: ${longTool || "short tools, slow turn"}` : `${after} idle over 5 min`;
+				session.rewrites.push({ ts, model, why, tokens: usage.cacheWrite ?? 0, cost: usage.cost?.cacheWrite ?? 0 });
+			}
+			previous = { end, context: contextOf(usage), model };
+			changed = "";
+			for (const part of typeof message.content === "string" ? [] : (message.content ?? [])) {
+				if (part.type !== "toolCall") continue;
+				const input = part.arguments ?? {};
+				const call: Call = { ts, name: part.name ?? "?", model, failed: false, ms: 0, out: "", nested: [] };
+				if (call.name === "codemode" && typeof input.code === "string") call.code = input.code;
+				else call.args = clip(JSON.stringify(input), 2500);
+				session.calls.push(call);
+				if (part.id) byId.set(part.id, call);
+			}
+		} else if (message.role === "toolResult") {
+			after = "tool";
+			const call = byId.get(message.toolCallId ?? "");
+			const ms = message.durationMs ?? 0;
+			// The record keeps whole arguments; the copy in details.calls is cut at 200 characters.
+			const nested = message.nestedCalls?.calls ?? [];
+			const slow = nested.filter((made) => (made.durationMs ?? 0) > LONG_MS).map((made) => made.name);
+			longTool = ms > LONG_MS ? (message.toolName === "codemode" ? `codemode[${slow.join(",") || "no single long call"}]` : (message.toolName ?? "?")) : "";
+			if (!call) continue;
+			const text = textOf(message.content);
+			call.failed = message.isError === true;
+			call.ms = ms;
+			call.out = clip(text, call.failed ? 2500 : 700);
+			call.nested = nested.map((made) => {
+				const full = JSON.stringify(made.arguments ?? {});
+				return { name: made.name, args: made.name === "run" ? clip(full, 30_000) : clip(full, 2500), status: made.status ?? "?", ms: Math.round(made.durationMs ?? 0), ...(made.error ? { error: clip(made.error, 800) } : {}) };
+			});
+		}
+	}
+	appendFileSync(out, `${JSON.stringify(session)}\n`);
+	files++;
+}
+console.log(`${files} sessions since ${new Date(cutoff).toISOString().slice(0, 10)} from ${root} → ${out} (${(statSync(out).size / 1e6).toFixed(1)} MB)`);
