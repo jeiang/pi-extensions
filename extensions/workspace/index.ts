@@ -116,6 +116,7 @@ export default function (pi: ExtensionAPI) {
 	const env = async (dir: string, name?: string): Promise<NodeJS.ProcessEnv> => {
 		// A command a subagent runs is not the subagent: a pi it starts must not join the link or take the limits.
 		const { [LINK_ENV]: _link, [ASK_ENV]: _ask, [CHILD_ENV]: _child, ...own } = process.env;
+		if (name === "none") return own;
 		const devshell = await devshellOf(dir, name);
 		return applyEnv(own, devshell, devshell && findRoot(sessionCwd) !== devshell.root ? await devshellOf(sessionCwd) : undefined);
 	};
