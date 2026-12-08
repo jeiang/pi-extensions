@@ -125,8 +125,11 @@ rasterize a diagram to show it.
 
 # Environment
 
-zakkart is macOS with nix-darwin; artemis and the servers are NixOS. Run
-remote commands with `run(cmd, { host })`: it runs them under bash, though
-the login shell is fish, and shares one connection per host.
+zakkart is macOS with nix-darwin; artemis (`artemis.jeiang.vpn`) and the
+Legion servers (`<name>.svr.jeiang.dev`) are NixOS. Run remote commands
+with `run(cmd, { host })`: it runs them under bash, though the login shell
+is fish, and shares one connection per host.
+Every host is configured by the flake in `~/Projects/cornn-flaek`. Before
+changing it or deploying from it, read its `AGENTS.md`.
 Ad hoc tools come from `nix shell` or `nix run`; add a tool a repository
 reuses to its devshell.
