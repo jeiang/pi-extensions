@@ -13,7 +13,7 @@ import { type Static, type TObject, Type } from "typebox";
 import { readableFolder, restrictedFolder } from "../guards/index.ts";
 import { setSessionDir } from "./cwd.ts";
 import { effectsOf } from "./effects.ts";
-import { applyEnv, type Devshell, devshellStamp, resolveDevshell } from "./devshell.ts";
+import { applyEnv, type Devshell, devshellStamp, findRoot, resolveDevshell } from "./devshell.ts";
 import { structuredGrep } from "./grep.ts";
 import { hashlineTools } from "./hashline.ts";
 import { registerInterrupt } from "./interrupt.ts";
@@ -96,7 +96,7 @@ export default function (pi: ExtensionAPI) {
 
 	const devshells = new Map<string, { stamp: string; pending: Promise<Devshell | undefined> }>();
 	const devshellErrors = new Map<string, string>();
-	const env = async (dir: string, name?: string): Promise<NodeJS.ProcessEnv> => {
+	const devshellOf = (dir: string, name?: string): Promise<Devshell | undefined> => {
 		// A flake created or edited mid-session changes the stamp, so the next command gets its devshell.
 		const stamp = devshellStamp(dir);
 		const key = name ? `${dir}#${name}` : dir;
@@ -104,16 +104,21 @@ export default function (pi: ExtensionAPI) {
 		if (entry?.stamp !== stamp) {
 			devshellErrors.delete(key);
 			const pending = resolveDevshell(dir, name).catch((error: Error) => {
-				devshellErrors.set(key, error.message.split("\n").slice(0, 5).join("\n"));
+				devshellErrors.set(key, error.message.split("\n").filter((line) => line.trim()).slice(0, 5).join("\n"));
 				devshells.delete(key);
 				return undefined;
 			});
 			entry = { stamp, pending };
 			devshells.set(key, entry);
 		}
+		return entry.pending;
+	};
+	const env = async (dir: string, name?: string): Promise<NodeJS.ProcessEnv> => {
 		// A command a subagent runs is not the subagent: a pi it starts must not join the link or take the limits.
 		const { [LINK_ENV]: _link, [ASK_ENV]: _ask, [CHILD_ENV]: _child, ...own } = process.env;
-		return applyEnv(own, await entry.pending);
+		if (name === "none") return own;
+		const devshell = await devshellOf(dir, name);
+		return applyEnv(own, devshell, devshell && findRoot(sessionCwd) !== devshell.root ? await devshellOf(sessionCwd) : undefined);
 	};
 
 	const switchTo = (ctx: ExtensionContext, next: Worktree | undefined) => {

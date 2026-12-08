@@ -174,6 +174,7 @@ const GH: Record<string, string> = {
 	"run view": "run_log({ run, failed: true }) for the log and run_watch({ run }) for the outcome",
 	"run list": "run_list({ branch, workflow })",
 	"run rerun": "run_rerun({ run, failed: true })",
+	"run cancel": "run_cancel({ run })",
 	"workflow run": "workflow_run({ workflow, ref, inputs })",
 	"repo create": "repo_create({ repo, push: true })",
 	"repo view": 'api({ path: "repos/{owner}/{repo}" })',

@@ -139,6 +139,7 @@ export function registerSsh(pi: ExtensionAPI, env: () => Promise<NodeJS.ProcessE
 		description: "Copy a file or directory to (upload) or from (download) a host over the session's shared ssh connection, with scp. Scripts get { output }.",
 		promptSnippet: "Copy files to or from a host over the shared ssh connection",
 		parameters: transferParams,
+		outputSchema: Type.Object({ output: Type.String({ description: "What was copied where, then anything scp printed." }) }),
 		exposure: "codemode",
 		async execute(_id, input: TransferParams, signal) {
 			// The port goes as scp's -P, so only the connection's -o options and key pass through here.

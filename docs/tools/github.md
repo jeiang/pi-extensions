@@ -7,7 +7,7 @@ Pull requests, CI runs, workflow dispatch, and repository content on GitHub, in 
 - `gh pr ready` → github pr_ready
 - `gh pr checks --watch`, `sleep` then `gh pr view` → github pr_watch (until: checks waits for CI without merging)
 - `gh run watch`, `gh run view --log`, `gh run list` → github run_watch, run_log, run_list
-- `gh run rerun` → github run_rerun
+- `gh run rerun`, `gh run cancel` → github run_rerun, run_cancel
 - `gh repo create` → github repo_create
 - `curl raw.githubusercontent.com`, `gh api …/contents` → github repo_file, repo_tree
 - `gh workflow run` → github workflow_run

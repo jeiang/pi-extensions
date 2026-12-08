@@ -133,3 +133,5 @@ Every host is configured by the flake in `~/Projects/cornn-flaek`. Before
 changing it or deploying from it, read its `AGENTS.md`.
 Ad hoc tools come from `nix shell` or `nix run`; add a tool a repository
 reuses to its devshell.
+`git diff` and `git show` render through difftastic here, without `+` and
+`-` markers; pass `--no-ext-diff` for a unified diff.

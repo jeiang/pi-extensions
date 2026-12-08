@@ -131,6 +131,7 @@ export default function (pi: ExtensionAPI) {
 		const notes: string[] = [];
 		let unchanged = 0;
 		let covered = 0;
+		let fresh = 0;
 		for (const report of after.values()) {
 			if (report.outcomes.length === 0) continue;
 			covered++;
@@ -140,7 +141,8 @@ export default function (pi: ExtensionAPI) {
 			unchanged += diff.unchanged;
 			for (const finding of diff.added) rows.push(renderFinding(finding, report, service.cwd));
 			for (const outcome of report.outcomes)
-				if (outcome.status !== "fresh") notes.push(`${outcome.server} ${outcome.status === "timeout" ? "timed out on" : `unavailable for`} ${displayPath(report.path, service.cwd)}${outcome.detail ? `: ${outcome.detail}` : ""}`);
+				if (outcome.status === "fresh") fresh++;
+				else notes.push(`${outcome.server} ${outcome.status === "timeout" ? "timed out on" : `unavailable for`} ${displayPath(report.path, service.cwd)}${outcome.detail ? `: ${outcome.detail}` : ""}`);
 		}
 		if (covered === 0) return;
 		const dependents: string[] = [];
@@ -154,7 +156,9 @@ export default function (pi: ExtensionAPI) {
 		const noBaseline = baseline.reports ? "" : " (no baseline in time; all shown)";
 		const head = rows.length
 			? `LSP: ${rows.length} new finding(s)${noBaseline}${unchanged ? `; ${unchanged} unchanged` : ""}:`
-			: `LSP: no new errors or warnings${unchanged ? `; ${unchanged} unchanged` : ""}.`;
+			: fresh
+				? `LSP: no new errors or warnings${unchanged ? `; ${unchanged} unchanged` : ""}.`
+				: "LSP: no server answered in time; this change is unchecked.";
 		const section = [head, ...rows, ...(dependents.length ? ["New errors in dependent files:", ...dependents] : []), ...notes].join("\n");
 		const structured = event.structuredContent;
 		return {

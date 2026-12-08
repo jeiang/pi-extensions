@@ -13,6 +13,7 @@ export const GITHUB_OPS = {
 	run_log: "a run's or job's log, filtered",
 	run_list: "recent runs",
 	run_rerun: "rerun a run, its failed jobs, or one job",
+	run_cancel: "cancel a run in progress",
 	workflow_run: "dispatch a workflow",
 	repo_create: "create a repository from this checkout (repo names it, push: true pushes)",
 	repo_file: "read a file at a ref, in any repository",
