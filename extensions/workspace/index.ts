@@ -104,7 +104,7 @@ export default function (pi: ExtensionAPI) {
 		if (entry?.stamp !== stamp) {
 			devshellErrors.delete(key);
 			const pending = resolveDevshell(dir, name).catch((error: Error) => {
-				devshellErrors.set(key, error.message.split("\n").slice(0, 5).join("\n"));
+				devshellErrors.set(key, error.message.split("\n").filter((line) => line.trim()).slice(0, 5).join("\n"));
 				devshells.delete(key);
 				return undefined;
 			});
