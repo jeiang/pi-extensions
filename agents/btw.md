@@ -2,7 +2,7 @@
 name: btw
 description: Answers one side question about a session's state, in a throwaway session. Nothing it reads or says enters the caller's conversation.
 model: anthropic/claude-haiku-5-5:xhigh
-tools: read, grep, codemode, find, ls, read_text, run, job, sleep, nix
+tools: read, grep, codemode, find, ls, read_text, run, job, sleep, nix, papercut
 extensions: ~/.pi/agent/extensions/workspace, ~/.pi/agent/extensions/guards, ~/.pi/agent/extensions/codemode, ~/.pi/agent/extensions/nix, ~/.pi/agent/extensions/lsp, ~/.pi/agent/extensions/papercuts, ~/.pi/agent/extensions/hints
 inheritProjectContext: true
 ---
