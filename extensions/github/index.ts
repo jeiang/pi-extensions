@@ -88,7 +88,7 @@ const params = Type.Object({
 	push: Type.Optional(Type.Boolean({ description: "pr_create: push the current branch to origin first. repo_create: push the new repository's HEAD." })),
 	draft: Type.Optional(Type.Boolean({ description: "pr_create: open as a draft." })),
 	visibility: Type.Optional(Type.Union([Type.Literal("public"), Type.Literal("private")], { description: "repo_create: default private." })),
-	method: Type.Optional(Type.Union([Type.Literal("merge"), Type.Literal("squash"), Type.Literal("rebase")], { description: "pr_merge: required." })),
+	method: Type.Optional(Type.Union([Type.Literal("merge"), Type.Literal("squash")], { description: "pr_merge: merge (default) or squash; GitHub signs both, and cannot sign a rebase merge." })),
 	auto: Type.Optional(Type.Boolean({ description: "pr_merge: merge once required checks pass; a PR already mergeable merges now." })),
 	delete_branch: Type.Optional(Type.Boolean({ description: "pr_merge, pr_close: delete the head branch." })),
 	expect_head: Type.Optional(Type.String({ description: "pr_merge: refuse unless the PR's head commit starts with this sha." })),
@@ -407,7 +407,7 @@ export default function (pi: ExtensionAPI) {
 					}
 				}
 				case "pr_merge": {
-					const method = need("method") as string;
+					const method = input.method ?? "merge";
 					// GitHub refuses the merge itself when the head moved since this check, so a push in between cannot slip in.
 					let head: string[] = [];
 					if (input.expect_head) {
