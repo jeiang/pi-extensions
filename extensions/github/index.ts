@@ -103,7 +103,7 @@ const params = Type.Object({
 	failed: Type.Optional(Type.Boolean({ description: "run_log: only the failed steps' log. run_rerun: rerun only the failed jobs." })),
 	grep: Type.Optional(Type.String({ description: "run_log: keep only lines matching this regex, with 2 lines of context." })),
 	tail: Type.Optional(Type.Number({ description: "run_log: last N lines (default 200)." })),
-	path: Type.Optional(Type.String({ description: "repo_file: file path. repo_tree: only paths under this directory. api: the endpoint, e.g. repos/{owner}/{repo}/releases." })),
+	path: Type.Optional(Type.String({ description: "repo_file: file path. repo_tree: only paths under this directory. api: the endpoint: a path such as repos/{owner}/{repo}/releases, or a full URL such as https://api.github.com/repos/cli/cli, which needs no checkout and no repo." })),
 	jq: Type.Optional(Type.String({ description: "api: a jq filter gh applies to the response." })),
 });
 type Params = Static<typeof params>;

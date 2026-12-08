@@ -22,6 +22,7 @@ await tools.github.repo_file({ repo: "cli/cli", path: "README.md", ref: "v2.0.0"
 await tools.github.run_log({ run: "123", failed: true, grep: "error", tail: 80 });
 await tools.github.run_rerun({ run: "123", failed: true });
 await tools.github.repo_create({ repo: "me/new-project", push: true });
+await tools.github.api({ path: "https://api.github.com/repos/cli/cli/releases", jq: ".[0].tag_name" });
 ```
 
 ## Errors
