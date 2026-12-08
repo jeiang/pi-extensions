@@ -76,3 +76,57 @@ test("parseAdvice separates nits, caps them at two, and treats unlabeled advice 
 	});
 	assert.deepEqual(parseAdvice("Run the tests first."), { serious: "Run the tests first.", nits: "" });
 });
+
+const textOf = (content: readonly { type: string; text?: string }[]) => content.map((part) => (part.type === "text" ? (part.text ?? "") : "")).join("\n");
+
+/** A session whose model calls check with `args` on each prompt, and what check answered. */
+async function asks(args: JsonObject) {
+	const calls: Call[] = [];
+	const answers: string[] = [];
+	const { session } = await createTestSession({
+		extensions: [
+			scriptedProviders((model, context) => {
+				if (model !== "p1/m") return { text: `${model} says A` };
+				const last = context.messages.at(-1);
+				if (last?.role !== "toolResult") return { tool: "check", args };
+				answers.push(textOf(last.content));
+				return { text: "done" };
+			}, calls),
+			(pi) =>
+				pi.registerTool({
+					name: "subagent",
+					label: "subagent",
+					description: "Echoes its brief.",
+					parameters: Type.Object({ agent: Type.String(), task: Type.String() }),
+					async execute(_id, input: { agent: string; task: string }) {
+						return { content: [{ type: "text", text: `${input.agent}\n${input.task}` }], details: {} };
+					},
+				}),
+			createCheck({ models: ["p2/m:low"] }, "instructions"),
+		],
+		model: ["p1", "m"],
+	});
+	return { session, answers, models: () => calls.map((call) => call.model) };
+}
+
+test("a question is answered with reviews off, by the model /check chose for the session", async () => {
+	const { session, answers, models } = await asks({ question: "A or B?" });
+	await session.prompt("decide");
+	assert.deepEqual(models(), ["p1/m", "p2/m", "p1/m"]);
+	assert.equal(answers[0], "p2/m says A");
+
+	await session.prompt("/check p3/m:high");
+	await session.prompt("decide again");
+	assert.deepEqual(models().slice(3), ["p1/m", "p3/m", "p1/m"]);
+	// The checker child reads the same choice, so the review of a change runs on that model too.
+	const saved = session.sessionManager.getBranch().findLast((entry) => entry.type === "custom" && entry.customType === "subagent-overrides");
+	assert.deepEqual(saved?.type === "custom" ? saved.data : undefined, { checker: { model: "p3/m:high" } });
+	session.dispose();
+});
+
+test("findings alone have the checker verify their repair", async () => {
+	const { session, answers } = await asks({ findings: "blocker: the test never ran." });
+	await session.prompt("verify");
+	session.dispose();
+	assert.match(answers[0] ?? "", /^checker\nMode: VERIFY\.\n\nBaseline: [^\n]+\n\nOriginal findings:\nblocker: the test never ran\.$/);
+});

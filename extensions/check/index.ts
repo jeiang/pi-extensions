@@ -6,6 +6,7 @@ import { Box, Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { addUsage } from "../footer/cost.ts";
 import { effectsOf } from "../workspace/effects.ts";
+import { agentModel, parseModelSpec, setAgent, THINKING_LEVELS } from "../workspace/overrides.ts";
 import { loadAgents } from "../workspace/subagent.ts";
 import { setReviewer } from "./review.ts";
 
@@ -13,7 +14,7 @@ export interface CheckConfig {
 	/** `provider/model:level` targets for the checks without tools, tried in order until one answers. */
 	models: string[];
 	timeoutMs?: number;
-	/** Whether runs, plans, and questions are checked before `/check on` or a saved session state says otherwise. Defaults to off. */
+	/** Whether runs and plans are reviewed before `/check on` or a saved session state says otherwise. Defaults to off. */
 	enabled?: boolean;
 	/** Extra rules appended to the checker's instructions. */
 	rubric?: string;
@@ -22,20 +23,11 @@ export interface CheckConfig {
 /** The agent definition whose prompt is the checker's instructions and whose child does the checks with tools. */
 export const CHECKER = "checker";
 
-const LEVELS: Record<string, true> = { off: true, minimal: true, low: true, medium: true, high: true, xhigh: true, max: true };
-
 /** Splits `provider/model` with an optional `:level` suffix; the level defaults to medium. */
 function parseTarget(spec: string) {
-	const slash = spec.indexOf("/");
-	if (slash <= 0) throw new Error(`check model "${spec}" is not provider/model`);
-	const colon = spec.lastIndexOf(":");
-	const level = colon > slash ? spec.slice(colon + 1) : "";
-	const hasLevel = Object.hasOwn(LEVELS, level);
-	return {
-		provider: spec.slice(0, slash),
-		id: spec.slice(slash + 1, hasLevel ? colon : undefined),
-		thinkingLevel: (hasLevel ? level : "medium") as ModelThinkingLevel,
-	};
+	const parsed = parseModelSpec(spec);
+	if (!parsed) throw new Error(`check model "${spec}" is not provider/model`);
+	return { provider: parsed.provider, id: parsed.id, thinkingLevel: (parsed.level ?? "medium") as ModelThinkingLevel };
 }
 
 const LGTM = /^\s*LGTM\b/i;
@@ -112,7 +104,6 @@ const STATE = "check-state";
 
 interface CheckState {
 	enabled: boolean;
-	models: string[];
 }
 
 const format = (target: Target) => `${target.provider}/${target.id}:${target.thinkingLevel}`;
@@ -123,7 +114,7 @@ export function createCheck(config: CheckConfig, instructions: string) {
 	const systemPrompt = `${instructions}\n\nMode: RUN.${config.rubric ? `\n\nRubric (a breach is a concern):\n${config.rubric}` : ""}`;
 
 	return (pi: ExtensionAPI) => {
-		let targets = config.models.map(parseTarget);
+		const targets = config.models.map(parseTarget);
 		const enabledByDefault = config.enabled ?? false;
 		let enabled = enabledByDefault;
 		let available: Model<Api>[] = [];
@@ -135,7 +126,14 @@ export function createCheck(config: CheckConfig, instructions: string) {
 		// propose has the plan reviewed; reviewing the run again would only delay the user's review.
 		let proposed = false;
 
-		const status = () => `Check ${enabled ? "on" : "off"}: ${targets.map(format).join(" → ")}`;
+		/** The models to ask, in order: the one this session runs the checker on, then the configured ones. */
+		const order = (ctx: ExtensionContext): Target[] => {
+			const chosen = agentModel(ctx, CHECKER);
+			if (!chosen) return targets;
+			const first = parseTarget(chosen);
+			return [first, ...targets.filter((target) => target.provider !== first.provider || target.id !== first.id)];
+		};
+		const status = (ctx: ExtensionContext) => `Reviews of runs and plans ${enabled ? "on" : "off"}; checker: ${order(ctx).map(format).join(" → ")}`;
 
 		// pi restores the tool loadout per branch, so the saved state is re-read on every branch change.
 		const restore = (_event: unknown, ctx: ExtensionContext) => {
@@ -146,7 +144,6 @@ export function createCheck(config: CheckConfig, instructions: string) {
 				.at(-1);
 			const state = saved?.type === "custom" ? (saved.data as CheckState | undefined) : undefined;
 			enabled = state?.enabled ?? enabledByDefault;
-			targets = (state?.models ?? config.models).map(parseTarget);
 			setReviewer(ctx, (ctx, request, signal) => {
 				if (!enabled) return undefined;
 				return ask(ctx, request, signal).then(({ answer, usage }) =>
@@ -158,36 +155,31 @@ export function createCheck(config: CheckConfig, instructions: string) {
 		pi.on("session_tree", restore);
 
 		pi.registerCommand("check", {
-			description: "Show or change the checks of runs, plans, and questions: /check [on|off|<level>|<provider/model[:level]>]",
+			description: "Turn the review of runs and plans on or off, or choose the checker's model for this session: /check [on|off|<level>|<provider/model[:level]>]",
 			getArgumentCompletions: (prefix) => {
 				const colon = prefix.lastIndexOf(":");
 				const values =
 					colon > prefix.indexOf("/") && prefix.includes("/")
-						? Object.keys(LEVELS).map((level) => `${prefix.slice(0, colon + 1)}${level}`)
-						: ["on", "off", ...Object.keys(LEVELS), ...available.map((model) => `${model.provider}/${model.id}`)];
+						? THINKING_LEVELS.map((level) => `${prefix.slice(0, colon + 1)}${level}`)
+						: ["on", "off", ...THINKING_LEVELS, ...available.map((model) => `${model.provider}/${model.id}`)];
 				return values.filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value }));
 			},
 			handler: async (args, ctx) => {
 				const arg = args.trim();
+				const [primary] = order(ctx);
 				if (arg === "on" || arg === "off") {
 					enabled = arg === "on";
-				} else if (Object.hasOwn(LEVELS, arg)) {
-					const [first, ...rest] = targets;
-					if (first) targets = [{ ...first, thinkingLevel: arg as ModelThinkingLevel }, ...rest];
+					pi.appendEntry<CheckState>(STATE, { enabled });
+				} else if (THINKING_LEVELS.includes(arg)) {
+					if (primary) setAgent(pi, ctx, CHECKER, { model: format({ ...primary, thinkingLevel: arg as ModelThinkingLevel }) });
 				} else if (arg) {
-					let target: Target;
-					try {
-						target = parseTarget(arg);
-					} catch {
-						return ctx.ui.notify(`Expected on, off, a reasoning level, or provider/model[:level], got "${arg}"`, "error");
-					}
-					if (!ctx.modelRegistry.find(target.provider, target.id)) return ctx.ui.notify(`Unknown model ${target.provider}/${target.id}`, "error");
-					// Without a level suffix the new model keeps the current primary's level.
-					if (!Object.hasOwn(LEVELS, arg.slice(arg.lastIndexOf(":") + 1)) && targets[0]) target.thinkingLevel = targets[0].thinkingLevel;
-					targets = [target, ...targets.filter((t) => t.provider !== target.provider || t.id !== target.id)];
+					const spec = parseModelSpec(arg);
+					if (!spec) return ctx.ui.notify(`Expected on, off, a reasoning level, or provider/model[:level], got "${arg}"`, "error");
+					if (!ctx.modelRegistry.find(spec.provider, spec.id)) return ctx.ui.notify(`Unknown model ${spec.provider}/${spec.id}`, "error");
+					// Without a level suffix the new model keeps the current primary's level. The checker child runs on the same model.
+					setAgent(pi, ctx, CHECKER, { model: `${spec.provider}/${spec.id}:${spec.level ?? primary?.thinkingLevel ?? "medium"}` });
 				}
-				if (arg) pi.appendEntry<CheckState>(STATE, { enabled, models: targets.map(format) });
-				ctx.ui.notify(status(), "info");
+				ctx.ui.notify(status(ctx), "info");
 			},
 		});
 
@@ -212,7 +204,7 @@ export function createCheck(config: CheckConfig, instructions: string) {
 			const timeout = AbortSignal.timeout(timeoutMs);
 			const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 			let usage: Usage | undefined;
-			for (const target of targets) {
+			for (const target of order(ctx)) {
 				const model = ctx.modelRegistry.find(target.provider, target.id);
 				if (!model) continue;
 				const result = await ctx.modelRegistry
@@ -274,23 +266,23 @@ export function createCheck(config: CheckConfig, instructions: string) {
 			goal: Type.Optional(
 				Type.String({ description: "Instead of question: what the finished change must do, with the constraints and any approved plan. A separate agent then reads the diff and the code, runs the project's checks, and returns a verdict." }),
 			),
-			base: Type.Optional(Type.String({ description: "With goal: the commit or branch the change started from. Default: where this branch left the default branch." })),
-			evidence: Type.Optional(Type.String({ description: "With goal: the checks you ran and what they printed." })),
-			findings: Type.Optional(Type.String({ description: "With goal: the findings of an earlier check. The repair of those is verified, and nothing else is reviewed." })),
+			base: Type.Optional(Type.String({ description: "With goal or findings: the commit or branch the change started from. Default: where this branch left the default branch." })),
+			evidence: Type.Optional(Type.String({ description: "With goal or findings: the checks you ran and what they printed." })),
+			findings: Type.Optional(Type.String({ description: "The findings of an earlier check, with or without its goal. The repair of those is verified, and nothing else is reviewed." })),
 		});
 		pi.registerTool({
 			name: "check",
 			label: "Check",
 			description:
-				"Have your work checked before you rely on it. With question: a second opinion on a decision, in seconds; questions are checked only once the session turns checks on, and the call says so when they are off. With goal: an independent review of a finished change, once before a pull request, which takes minutes and returns PASS, CHANGES_REQUIRED, or BLOCKED with evidence; pass findings to verify the repair of an earlier review.",
+				"Have your work checked before you rely on it. With question: a second opinion on a decision, in seconds. With goal: an independent review of a finished change, once before a pull request, which takes minutes and returns PASS, CHANGES_REQUIRED, or BLOCKED with evidence. With findings: the repair of an earlier review's findings is verified, and nothing else.",
 			promptSnippet: "Get a second opinion on a decision, or an independent review of a finished change",
 			parameters: params,
 			exposure: "model-only",
 			async execute(_id, input: Static<typeof params>, signal, onUpdate, ctx) {
-				if (input.goal) {
+				if (input.goal || input.findings) {
 					const brief = [
 						`Mode: ${input.findings ? "VERIFY" : "CHANGE"}.`,
-						`Goal and constraints:\n${input.goal}`,
+						input.goal && `Goal and constraints:\n${input.goal}`,
 						`Baseline: ${input.base ?? "the merge base of HEAD with the default branch"}. The change is every commit since, plus uncommitted work.`,
 						input.evidence && `Validation evidence from the agent:\n${input.evidence}`,
 						input.findings && `Original findings:\n${input.findings}`,
@@ -301,8 +293,7 @@ export function createCheck(config: CheckConfig, instructions: string) {
 					const review = await ctx.executeTool("subagent", { agent: CHECKER, task: brief }, { signal, onUpdate: (update) => onUpdate?.({ content: update.content, details: undefined }) });
 					return { content: review.result.content, details: undefined, isError: review.isError };
 				}
-				if (!input.question) throw new Error("check needs a question or a goal.");
-				if (!enabled) throw new Error("Checks of questions are off in this session; the user turns them on with /check on. Decide from the evidence you have, or ask the user.");
+				if (!input.question) throw new Error("check needs a question, a goal, or findings.");
 				const { answer, usage } = await ask(ctx, `Question: ${input.question}`, signal);
 				return { content: [{ type: "text", text: answer ?? "The checker did not answer (every model failed or timed out)." }], details: undefined, usage };
 			},

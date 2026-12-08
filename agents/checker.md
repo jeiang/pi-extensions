@@ -1,7 +1,7 @@
 ---
 name: checker
 description: Checks a run, a decision, or a finished change for the user. Reached through the check tool, which writes its brief.
-model: mistral/deepseek-v4-1-flash-1017:high
+model: anthropic/claude-opus-5-5:medium
 hidden: true
 budget: 80
 inheritProjectContext: true

@@ -4,13 +4,14 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Usage } from "@earendil-works/pi-ai";
-import { type AgentToolResult, type ExtensionAPI, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { type AgentToolResult, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { readSteps, renderSteps, todoFile } from "../plan/todo.ts";
 import { addUsage } from "../footer/cost.ts";
 import { untilInterrupt } from "./interrupt.ts";
 import { claimed, trackJob } from "./jobs.ts";
 import { appendLine, ASK_ENV, eventsFile, follow, inboxFile, LINK_ENV } from "./link.ts";
+import { agentModel, agentOff, parseModelSpec, resetOverrides, restoreOverrides, setAgent, THINKING_LEVELS } from "./overrides.ts";
 import { hostBlock, openPane, type Pane } from "./pane.ts";
 import { registerWakeRenderer } from "./wake.ts";
 
@@ -429,6 +430,16 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	});
 
 	const listed = agents.filter((agent) => !agent.hidden);
+	const known = () => listed.map((agent) => agent.name).join(", ");
+	/** The agent as this session runs it; one the user turned off is refused. */
+	const prepared = (ctx: ExtensionContext, name: string): Agent => {
+		const agent = agents.find((candidate) => candidate.name === name);
+		if (!agent) throw new Error(`No agent "${name}"; known: ${known()}.`);
+		if (agentOff(ctx, name)) throw new Error(`${name} is off for this session; the user turned it off with /subagents.`);
+		const model = agentModel(ctx, name);
+		// A level in the session's model replaces the agent's own.
+		return model ? { ...agent, model, thinking: parseModelSpec(model)?.level ? undefined : agent.thinking } : agent;
+	};
 	const params = Type.Object({
 		agent: Type.Optional(Type.String({ description: `One of: ${listed.map((agent) => agent.name).join(", ")}.` })),
 		task: Type.Optional(
@@ -528,12 +539,12 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				return text([head, body].join("\n"), child?.agent ?? done?.agent ?? "", child ? "running" : "done", input.session);
 			}
 			if (input.briefs?.length) {
+				// Every brief is resolved before a child starts, so a bad one cannot leave the others running unheard.
+				const briefs = input.briefs.map((brief) => ({ ...brief, found: prepared(ctx, brief.agent) }));
 				const results = await Promise.all(
-					input.briefs.map(async (brief) => {
-						const found = agents.find((candidate) => candidate.name === brief.agent);
-						if (!found) throw new Error(`No agent "${brief.agent}"; known: ${listed.map((candidate) => candidate.name).join(", ")}.`);
+					briefs.map(async (brief) => {
 						const session = randomUUID();
-						const outcome = await run(found, brief.task, sessionDir, session, signal, { pane }, input.timeout);
+						const outcome = await run(brief.found, brief.task, sessionDir, session, signal, { pane }, input.timeout);
 						return {
 							failed: outcome.failed,
 							usage: outcome.usage,
@@ -552,9 +563,8 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					structuredContent: { agent: "fan-out", status: failed ? "failed" : "done", answer, session: "" },
 				};
 			}
-			if (!input.agent) throw new Error(`subagent needs an agent; known: ${listed.map((candidate) => candidate.name).join(", ")}.`);
-			const agent = agents.find((candidate) => candidate.name === input.agent);
-			if (!agent) throw new Error(`No agent "${input.agent}"; known: ${listed.map((candidate) => candidate.name).join(", ")}.`);
+			if (!input.agent) throw new Error(`subagent needs an agent; known: ${known()}.`);
+			const agent = prepared(ctx, input.agent);
 			const task = input.task?.trim() || (input.resume ? "You were interrupted mid-task. Continue from where you stopped and give your final answer." : "");
 			if (!task) throw new Error("subagent needs a task, unless resume names a session to continue.");
 			if (input.resume && !(sessionDir && sessionExists(sessionDir, input.resume)))
@@ -624,16 +634,74 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		},
 	});
 
+	let available: string[] = [];
+	// pi restores session state per branch, so the saved overrides are re-read on every branch change.
+	const restore = (_event: unknown, ctx: ExtensionContext) => {
+		restoreOverrides(ctx);
+		available = ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`);
+	};
+	pi.on("session_start", restore);
+	pi.on("session_tree", restore);
+
+	const stateOf = (ctx: ExtensionContext, agent: Agent) => {
+		const model = agentModel(ctx, agent.name);
+		return agentOff(ctx, agent.name) ? "off" : model ? `${model} (this session)` : `${agent.model ?? "pi's default model"} (default)`;
+	};
+	/** Applies a model, off, on, or default to `agent`; returns what is wrong with `value`, if anything. */
+	const apply = (ctx: ExtensionContext, agent: Agent, value: string): string | undefined => {
+		if (value === "off" || value === "on") return void setAgent(pi, ctx, agent.name, { off: value === "off" });
+		if (value === "default") return void setAgent(pi, ctx, agent.name, { model: undefined, off: false });
+		const spec = parseModelSpec(value);
+		if (!spec) return `Expected provider/model[:level], off, on, or default, got "${value}".`;
+		if (!ctx.modelRegistry.find(spec.provider, spec.id)) return `Unknown model ${spec.provider}/${spec.id}.`;
+		setAgent(pi, ctx, agent.name, { model: value, off: false });
+	};
+	const pick = async (ctx: ExtensionCommandContext, chosen?: Agent) => {
+		const rows = agents.map((agent) => `${agent.name}: ${stateOf(ctx, agent)}`);
+		const agent = chosen ?? agents[rows.indexOf((await ctx.ui.select("Subagent to change for this session", rows)) ?? "")];
+		if (!agent) return;
+		const usual = `Default: ${agent.model ?? "pi's default model"}`;
+		const models = ctx.scopedModels.length > 0 ? ctx.scopedModels.map((scoped) => `${scoped.model.provider}/${scoped.model.id}`) : available;
+		const model = await ctx.ui.select(`Model for ${agent.name}`, [usual, "Off", ...models]);
+		if (!model) return;
+		if (model === usual || model === "Off") return void apply(ctx, agent, model === "Off" ? "off" : "default");
+		const current = parseModelSpec(agentModel(ctx, agent.name) ?? agent.model ?? "")?.level ?? "medium";
+		const level = await ctx.ui.select(`Thinking level for ${agent.name}`, [`${current} (current)`, ...THINKING_LEVELS.filter((candidate) => candidate !== current)]);
+		if (level) apply(ctx, agent, `${model}:${level.replace(/ \(current\)$/, "")}`);
+	};
+
 	pi.registerCommand("subagents", {
-		description: "Show running subagents, or set how many run at once for this session: /subagents <n>",
+		description:
+			"Choose the model a subagent runs on in this session, or turn subagents off: /subagents [<agent> [<provider/model[:level]> | off | on | default] | off | on | reset | <n> at once]",
+		getArgumentCompletions: (prefix) => {
+			const space = prefix.search(/\s/);
+			if (space < 0) return [...agents.map((agent) => agent.name), "off", "on", "reset"].filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value }));
+			const typed = prefix.slice(space).trimStart();
+			const colon = typed.lastIndexOf(":");
+			const values = typed.includes("/") && colon > typed.indexOf("/") ? THINKING_LEVELS.map((level) => `${typed.slice(0, colon + 1)}${level}`) : ["off", "on", "default", ...available];
+			return values.filter((value) => value.startsWith(typed)).map((value) => ({ value: `${prefix.slice(0, space)} ${value}`, label: value }));
+		},
 		handler: async (args, ctx) => {
-			const wanted = Number.parseInt(args.trim(), 10);
-			if (wanted > 0) {
-				limit = wanted;
+			const [first = "", second = ""] = args.trim().split(/\s+/);
+			const named = agents.find((agent) => agent.name === first);
+			if (/^\d+$/.test(first) && Number(first) > 0) {
+				limit = Number(first);
 				for (const resume of waiting.splice(0)) resume();
-			}
+			} else if (first === "off" || first === "on") {
+				// The checker is reached through check, so only its own name turns it off.
+				setAgent(pi, ctx, listed.map((agent) => agent.name), { off: first === "off" });
+			} else if (first === "reset") resetOverrides(pi, ctx);
+			else if (named && second) {
+				const problem = apply(ctx, named, second);
+				if (problem) return ctx.ui.notify(problem, "error");
+			} else if (named || !first) {
+				if (ctx.hasUI) await pick(ctx, named);
+			} else return ctx.ui.notify(`No agent "${first}"; known: ${agents.map((agent) => agent.name).join(", ")}.`, "error");
 			const running = [...children.values()].map((child) => `${child.id} ${child.agent} ${child.session} ${elapsed(Date.now() - child.started)}: ${child.progress.at(-1) ?? "starting"}`).join("\n") || "none";
-			ctx.ui.notify(`Subagents: at most ${limit} at once, timeout ${timeoutSeconds}s; running:\n${running}\nwaiting: ${waiting.length}`, "info");
+			ctx.ui.notify(
+				`Subagents: at most ${limit} at once, timeout ${timeoutSeconds}s\n${agents.map((agent) => `${agent.name}: ${stateOf(ctx, agent)}`).join("\n")}\nrunning:\n${running}\nwaiting: ${waiting.length}`,
+				"info",
+			);
 		},
 	});
 
@@ -642,8 +710,9 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		handler: async (args, ctx) => {
 			const question = args.trim();
 			if (!question) return ctx.ui.notify("Usage: /btw <question>", "error");
-			const scout = agents.find((candidate) => candidate.name === "btw");
-			if (!scout) return ctx.ui.notify("No btw agent in the agents directory.", "error");
+			if (!agents.some((candidate) => candidate.name === "btw")) return ctx.ui.notify("No btw agent in the agents directory.", "error");
+			if (agentOff(ctx, "btw")) return ctx.ui.notify("btw is off for this session; /subagents btw on turns it back on.", "error");
+			const scout = prepared(ctx, "btw");
 			ctx.ui.setStatus("btw", "thinking");
 			try {
 				const outcome = await run(scout, sessionDigest(ctx.sessionManager.getBranch() as Entry[], question, ctx.sessionManager.getSessionFile()), undefined, randomUUID(), undefined, {}, 120);
