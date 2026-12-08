@@ -22,6 +22,7 @@ await tools.github.repo_file({ repo: "cli/cli", path: "README.md", ref: "v2.0.0"
 await tools.github.run_log({ run: "123", failed: true, grep: "error", tail: 80 });
 await tools.github.run_rerun({ run: "123", failed: true });
 await tools.github.repo_create({ repo: "me/new-project", push: true });
+await tools.github.api({ path: "https://api.github.com/repos/cli/cli/releases", jq: ".[].tag_name", paginate: true });
 ```
 
 ## Errors
@@ -29,6 +30,7 @@ await tools.github.repo_create({ repo: "me/new-project", push: true });
 - Transient GitHub errors retry on their own; a write retries only after checking it did not happen.
 - run_log falls back to each job's log from the jobs API when gh truncates a run's log.
 - repo_create is private unless visibility says public.
+- api reads only the first page unless paginate is true; jq then runs on each page.
 
 ## Related
 job (watches the user interrupted), worktree (ff_main after a merge)
