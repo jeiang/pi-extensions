@@ -22,7 +22,7 @@ import { shareEditStore } from "./mutation.ts";
 import { readTextTool, structuredFind, structuredLs } from "./listing.ts";
 import { registerShell } from "./shell.ts";
 import { registerSsh } from "./ssh.ts";
-import { LINK_ENV, registerChildLink } from "./link.ts";
+import { ASK_ENV, CHILD_ENV, LINK_ENV, registerChildLink } from "./link.ts";
 import { registerSubagent } from "./subagent.ts";
 import { substituteTool } from "./substitute.ts";
 import {
@@ -110,7 +110,9 @@ export default function (pi: ExtensionAPI) {
 			entry = { stamp, pending };
 			devshells.set(key, entry);
 		}
-		return applyEnv(process.env, await entry.pending);
+		// A command a subagent runs is not the subagent: a pi it starts must not join the link or take the limits.
+		const { [LINK_ENV]: _link, [ASK_ENV]: _ask, [CHILD_ENV]: _child, ...own } = process.env;
+		return applyEnv(own, await entry.pending);
 	};
 
 	const switchTo = (ctx: ExtensionContext, next: Worktree | undefined) => {

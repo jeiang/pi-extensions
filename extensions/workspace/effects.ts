@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { GITHUB_READS } from "../github/ops.ts";
 import { previewPaths } from "../lsp/edits.ts";
 import { patchTargets } from "./hashline.ts";
 
@@ -16,9 +17,6 @@ export type Effect =
 	| { kind: "mutate" }
 	/** A call that may act and cannot be classified: run, codemode, a subagent. */
 	| { kind: "opaque" };
-
-/** The github ops that change something on GitHub. */
-const GITHUB_WRITES = new Set(["pr_create", "pr_merge", "pr_comment", "pr_close", "pr_edit", "workflow_run"]);
 
 const READ: Effect = { kind: "read" };
 const MUTATE: Effect = { kind: "mutate" };
@@ -72,7 +70,7 @@ export function effectsOf(tool: string, input: Record<string, unknown>, cwd: str
 			return paths ? { kind: "write", paths } : OPAQUE;
 		}
 		case "github":
-			return typeof input.op === "string" && GITHUB_WRITES.has(input.op) ? MUTATE : READ;
+			return (GITHUB_READS as readonly unknown[]).includes(input.op) ? READ : MUTATE;
 		case "worktree":
 			return input.action === "list" ? READ : MUTATE;
 		case "job":

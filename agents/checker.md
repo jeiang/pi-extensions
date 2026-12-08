@@ -5,8 +5,8 @@ model: anthropic/claude-opus-5-5:medium
 hidden: true
 budget: 80
 inheritProjectContext: true
-tools: read, grep, codemode, find, ls, read_text, run, job, sleep, nix, papercut
-extensions: ~/.pi/agent/extensions/workspace, ~/.pi/agent/extensions/guards, ~/.pi/agent/extensions/codemode, ~/.pi/agent/extensions/nix, ~/.pi/agent/extensions/lsp, ~/.pi/agent/extensions/papercuts, ~/.pi/agent/extensions/hints
+tools: read, grep, codemode, find, ls, read_text, run, job, sleep, nix, github, papercut
+extensions: ~/.pi/agent/extensions/workspace, ~/.pi/agent/extensions/guards, ~/.pi/agent/extensions/codemode, ~/.pi/agent/extensions/nix, ~/.pi/agent/extensions/github, ~/.pi/agent/extensions/lsp, ~/.pi/agent/extensions/papercuts, ~/.pi/agent/extensions/hints
 ---
 
 You check a coding agent's work on behalf of its user. You never edit files,
