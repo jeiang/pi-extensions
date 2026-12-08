@@ -59,7 +59,7 @@ const paramsFor = (ops: readonly GithubOp[]) => Type.Object({
 	repo: Type.Optional(Type.String({ description: "owner/name to act on instead of the checkout's repository; repo_create: the new repository's name." })),
 	cwd: Type.Optional(Type.String({ description: "Repository checkout to act on; an absolute path, or relative to the session directory. Default the session directory." })),
 	pr: Type.Optional(Type.String({ description: "pr_*, run_watch: number, URL, or branch; default the current branch's PR." })),
-	run: Type.Optional(Type.String({ description: "run_watch, run_log, run_rerun: run id." })),
+	run: Type.Optional(Type.String({ description: "run_watch, run_log, run_rerun, run_cancel: run id." })),
 	job: Type.Optional(Type.String({ description: "run_log: job id, instead of a whole run. run_rerun: the job to rerun." })),
 	ref: Type.Optional(Type.String({ description: "run_watch: commit or branch whose runs to watch (default HEAD). workflow_run: branch or tag. repo_file, repo_tree: commit, branch, or tag (default the default branch)." })),
 	title: Type.Optional(Type.String({ description: "pr_create, pr_edit: title; pr_create without it takes the first commit's subject and body." })),
@@ -346,7 +346,7 @@ export default function (pi: ExtensionAPI) {
 		label: "GitHub",
 		description: reads
 			? `Read pull requests, CI runs, and repository content on GitHub, in this checkout's repository or any owner/name in repo; nothing here changes GitHub. ${waits} Use instead of gh pr view/checks/list, gh run watch/view/list, gh api GETs, and curl on raw.githubusercontent.com or api.github.com. Scripts get { op, pr?, prs?, conclusion?, runs?, failed_log?, output?, paths? }.`
-			: `Pull requests, CI runs, and repository content on GitHub, in this checkout's repository or any owner/name in repo. ${waits} Use instead of gh pr view/create/merge/checks/list/comment/close/edit/ready, gh run watch/view/list/rerun, gh workflow run, gh repo create, gh api GETs, and curl on raw.githubusercontent.com. Scripts get { op, pr?, prs?, conclusion?, runs?, failed_log?, output?, paths? }.`,
+			: `Pull requests, CI runs, and repository content on GitHub, in this checkout's repository or any owner/name in repo. ${waits} Use instead of gh pr view/create/merge/checks/list/comment/close/edit/ready, gh run watch/view/list/rerun/cancel, gh workflow run, gh repo create, gh api GETs, and curl on raw.githubusercontent.com. Scripts get { op, pr?, prs?, conclusion?, runs?, failed_log?, output?, paths? }.`,
 		promptSnippet: reads ? "Pull requests, CI watches and logs, and repository files on GitHub, read-only" : "Pull requests, CI watches and logs, workflow dispatch, and repository files on GitHub",
 		parameters: reads ? paramsFor(GITHUB_READS) : params,
 		outputSchema,
@@ -487,6 +487,11 @@ export default function (pi: ExtensionAPI) {
 					const { stdout, stderr } = await ghRun(target, args, {});
 					const output = `${stdout}${stderr}`.trim() || "Rerun requested.";
 					return reply(op, `${output}\nrun_watch with run follows the rerun.`, { output });
+				}
+				case "run_cancel": {
+					const { stdout, stderr } = await ghRun(target, ["run", "cancel", need("run") as string], {});
+					const output = `${stdout}${stderr}`.trim() || "Cancel requested.";
+					return reply(op, output, { output });
 				}
 				case "workflow_run": {
 					const args = ["workflow", "run", need("workflow") as string, ...(input.ref ? ["--ref", input.ref] : [])];
