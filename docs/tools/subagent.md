@@ -14,6 +14,7 @@ await tools.subagent({ agent: "scout", task: "Find where tokens are refreshed in
 ## Errors
 - A failed child names its session and what it found before it stopped; resume it with resume.
 - status with a finished child's session returns its final answer, not its transcript tail.
+- "<agent> is off for this session": the user turned it off with /subagents; carry on without it.
 
 ## Related
 job
