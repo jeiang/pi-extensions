@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { promisify } from "node:util";
 import { type Static, Type } from "typebox";
+import { editDistance } from "./distance.ts";
 import { type TrackedJob, trackedJob, trackedJobs } from "./jobs.ts";
 import { registerWakeRenderer } from "./wake.ts";
 
@@ -163,21 +164,6 @@ type JobParams = Static<typeof jobParams>;
 export function lastLines(output: string, lines: number, maxBytes?: number) {
 	const { content, truncated } = truncateTail(output.replace(/\n$/, ""), { maxLines: Math.max(1, Math.floor(lines)), ...(maxBytes ? { maxBytes } : {}) });
 	return { content, truncated };
-}
-
-/** Levenshtein distance over one row. */
-function editDistance(a: string, b: string): number {
-	const row = Array.from({ length: b.length + 1 }, (_, i) => i);
-	for (let i = 1; i <= a.length; i++) {
-		let previous = row[0] as number;
-		row[0] = i;
-		for (let j = 1; j <= b.length; j++) {
-			const before = row[j] as number;
-			row[j] = Math.min((row[j] as number) + 1, (row[j - 1] as number) + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1));
-			previous = before;
-		}
-	}
-	return row[b.length] as number;
 }
 
 /** The known id a mistyped one is closest to, when one candidate alone is within a slip's distance. */
