@@ -1,4 +1,4 @@
-/** The shell habits a run() command falls into, and the advice for each. */
+/** The shell habits a run() command falls into, and the advice for each; the session-review report counts with the same rules. */
 
 /** One simple command of a command line, with the operators around it. */
 export interface Segment {
