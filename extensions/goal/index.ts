@@ -5,8 +5,8 @@ const ENTRY = "goal";
 const CONTEXT = "goal-mode-context";
 const CONTINUATION = "goal-continuation";
 const TOOL = "goal";
-/** Plan mode's tool: it blocks the edits a goal needs, so the pair would spin. */
-const PLAN_TOOL = "propose";
+/** The plan extension's session entry, whose last one on the branch says whether plan mode is on. */
+const PLAN_ENTRY = "plan";
 
 type Status = "active" | "paused" | "complete";
 
@@ -141,8 +141,13 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify(`Goal complete: ${state.objective}. /goal off clears it.`, "info");
 				return;
 			}
-			if (pi.getActiveTools().includes(PLAN_TOOL)) {
-				ctx.ui.notify("Plan mode is on and blocks the edits a goal needs. Approve the plan first, then /goal.", "warning");
+			// Plan mode blocks the edits a goal needs, so the pair would spin.
+			const plan = ctx.sessionManager
+				.getBranch()
+				.filter((entry) => entry.type === "custom" && entry.customType === PLAN_ENTRY)
+				.at(-1) as { data?: { enabled?: boolean } } | undefined;
+			if (plan?.data?.enabled) {
+				ctx.ui.notify("Plan mode is on and blocks the edits a goal needs. Approve the plan or leave plan mode with /plan, then /goal.", "warning");
 				return;
 			}
 			save({ objective: text, status: "active", turns: 0 }, ctx);
