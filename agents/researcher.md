@@ -3,7 +3,7 @@ name: researcher
 description: For a question that needs web sources or judgment; locating code is scout's job. Researches one bounded repository, compatibility, security, or operational question from primary sources; pass the question, relevant evidence, and environment restrictions.
 model: mistral/deepseek-v4-1-flash-1017:high
 tools: read, grep, codemode, find, ls, read_text, run, job, sleep, nix, github, web_search, fetch_content, get_search_content, papercut
-extensions: ~/.pi/agent/extensions/workspace, ~/.pi/agent/extensions/guards, ~/.pi/agent/extensions/codemode, ~/.pi/agent/extensions/nix, ~/.pi/agent/extensions/github, ~/.pi/agent/extensions/lsp, ~/.pi/agent/extensions/pi-web-access, ~/.pi/agent/extensions/papercuts, ~/.pi/agent/extensions/hints
+extensions: ~/.pi/agent/extensions/workspace, ~/.pi/agent/extensions/guards, ~/.pi/agent/extensions/codemode, ~/.pi/agent/extensions/nix, ~/.pi/agent/extensions/github, ~/.pi/agent/extensions/lsp, ~/.pi/agent/extensions/pi-web-access, ~/.pi/agent/extensions/papercuts, ~/.pi/agent/extensions/hints, ~/.pi/agent/extensions/retry
 inheritProjectContext: true
 ---
 
