@@ -16,7 +16,7 @@ test("parses Anthropic limits, marking model-scoped ones", () => {
 	assert.deepEqual(windows, [
 		{ label: "5h", percent: 14, resetsAt: Date.parse("2026-11-20T03:30:00.003162+00:00") },
 		{ label: "7d", percent: 47, resetsAt: Date.parse("2026-11-21T15:00:00+00:00") },
-		{ label: "7d Fable", percent: 35, scoped: true },
+		{ label: "7d Fable", percent: 35, scoped: true, model: "Fable" },
 	]);
 });
 

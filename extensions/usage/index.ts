@@ -7,6 +7,8 @@ export interface UsageWindow {
 	resetsAt?: number;
 	/** Model-scoped windows stay out of the footer. */
 	scoped?: boolean;
+	/** The model a scoped window limits, by display name. */
+	model?: string;
 }
 
 interface Source {
@@ -43,6 +45,7 @@ export function parseAnthropic(payload: unknown): UsageWindow[] {
 				percent: limit.percent,
 				...(Number.isFinite(resetsAt) ? { resetsAt } : {}),
 				...(limit.scope ? { scoped: true } : {}),
+				...(typeof model === "string" ? { model } : {}),
 			},
 		];
 	});
@@ -104,6 +107,13 @@ interface Shared {
 }
 const store = globalThis as typeof globalThis & { [KEY]?: Shared };
 export const usageShared = (): Shared => (store[KEY] ??= { reports: [] });
+
+/** The windows `provider`'s subscription reported last; none without an OAuth login or a report yet. */
+export function providerWindows(provider: string): UsageWindow[] {
+	const name = SOURCES.find((source) => source.provider === provider)?.name;
+	const report = usageShared().reports.find((candidate) => candidate.name === name);
+	return report && "windows" in report ? report.windows : [];
+}
 
 export type UsageLevel = "success" | "warning" | "error";
 const BAR_CELLS = 24;
