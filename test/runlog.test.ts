@@ -26,8 +26,10 @@ test("unanswered finds the calls whose result never landed, with what re-issuing
 	assert.match(notice, /edit .*check the file or the remote state/);
 });
 
-test("a resume with nothing in flight says nothing", () => {
+test("a resume with nothing in flight says nothing, even after an old call that never returned", () => {
 	const entries = [
+		{ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "old", name: "edit", input: {} }] } },
+		{ type: "message", message: { role: "user", content: "continue" } },
 		{ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "a", name: "read", input: {} }] } },
 		{ type: "message", message: { role: "toolResult", toolCallId: "a", content: [] } },
 	];
