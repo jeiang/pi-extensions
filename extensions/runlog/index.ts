@@ -22,12 +22,14 @@ export interface Unanswered extends Call {
 const isToolCall = (part: unknown): part is { type: string; id?: string; name?: string; input?: unknown; arguments?: unknown } =>
 	Boolean(part && typeof part === "object" && "type" in part && (part.type === "toolCall" || part.type === "tool-call" || part.type === "tool_use"));
 
-/** Calls whose result never landed: the run stopped between the request and the result. */
+/** Calls whose result never landed at the end of the branch: the run stopped between the request and the result. */
 export function unanswered(entries: Entry[], cwd: string): Unanswered[] {
 	const open = new Map<string, Call>();
 	for (const entry of entries) {
 		const message = entry.type === "message" ? entry.message : undefined;
 		if (!message) continue;
+		// A later turn moved past a call that is still open, as pi's own replay of the transcript does.
+		if (message.role === "assistant" || message.role === "user") open.clear();
 		if (message.role === "assistant" && Array.isArray(message.content)) {
 			for (const part of message.content) {
 				if (!isToolCall(part) || typeof part.id !== "string") continue;
@@ -59,8 +61,9 @@ export function resumeNotice(calls: Unanswered[]): string | undefined {
 
 export default function (pi: ExtensionAPI) {
 	// The transcript already records every call and result; this reads it instead of writing a second log.
+	// A reload keeps the live session; a session reopened at launch (`pi -c`, `--session`) arrives as "startup".
 	pi.on("session_start", (event, ctx) => {
-		if (event.reason !== "resume" && event.reason !== "fork") return;
+		if (event.reason === "reload") return;
 		const calls = unanswered(ctx.sessionManager.getBranch() as Entry[], ctx.cwd);
 		const notice = resumeNotice(calls);
 		if (!notice) return;
