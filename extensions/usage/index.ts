@@ -146,9 +146,9 @@ export default function (pi: ExtensionAPI) {
 	let fetchedAt = 0;
 	let pending: Promise<Report[]> | undefined;
 
-	const refresh = (ctx: ExtensionContext, force = false): Promise<Report[]> | undefined => {
+	const refresh = (ctx: ExtensionContext, force = false): Promise<Report[]> => {
 		if (pending) return pending;
-		if (!force && Date.now() - fetchedAt < REFRESH_MS) return undefined;
+		if (!force && Date.now() - fetchedAt < REFRESH_MS) return Promise.resolve(usageShared().reports);
 		fetchedAt = Date.now();
 		pending = fetchReports(ctx)
 			.then((reports) => {
@@ -163,12 +163,23 @@ export default function (pi: ExtensionAPI) {
 		return pending;
 	};
 
+	let poll: NodeJS.Timeout | undefined;
+
 	pi.on("session_start", (_event, ctx) => {
-		if (ctx.hasUI) void refresh(ctx);
+		if (!ctx.hasUI) return;
+		void refresh(ctx);
+		clearInterval(poll);
+		// A replaced session's ctx throws; the next session_start starts the poll on its own.
+		poll = setInterval(() => void refresh(ctx, true).catch(() => {}), REFRESH_MS);
 	});
 
 	pi.on("agent_settled", (_event, ctx) => {
 		if (ctx.hasUI) void refresh(ctx);
+	});
+
+	pi.on("session_shutdown", () => {
+		clearInterval(poll);
+		poll = undefined;
 	});
 
 	pi.registerEntryRenderer<Snapshot>("usage", (entry, _options, theme) =>
@@ -178,7 +189,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("usage", {
 		description: "Chart subscription usage limits for Claude and ChatGPT Codex",
 		handler: async (_args, ctx) => {
-			const snapshot: Snapshot = { reports: (await refresh(ctx, true)) ?? [], at: Date.now() };
+			const snapshot: Snapshot = { reports: await refresh(ctx, true), at: Date.now() };
 			// An entry is drawn in the transcript and never sent to the model.
 			if (ctx.mode === "tui") pi.appendEntry("usage", snapshot);
 			else ctx.ui.notify(chartLines(snapshot.reports, snapshot.at).join("\n"), "info");
