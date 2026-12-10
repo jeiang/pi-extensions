@@ -173,8 +173,9 @@ async function locked<T>(work: () => Promise<T>): Promise<T | undefined> {
 			// A process that died mid-fetch leaves its lock behind; another session may clear it first.
 			try {
 				rmdirSync(lock);
-			} catch {
+			} catch (error) {
 				// Another session cleared it first.
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 			}
 			continue;
 		}
