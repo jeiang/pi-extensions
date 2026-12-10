@@ -170,8 +170,12 @@ async function locked<T>(work: () => Promise<T>): Promise<T | undefined> {
 			continue;
 		}
 		if (held >= LOCK_STALE_MS) {
-			// A process that died mid-fetch leaves its lock behind.
-			rmdirSync(lock);
+			// A process that died mid-fetch leaves its lock behind; another session may clear it first.
+			try {
+				rmdirSync(lock);
+			} catch {
+				// Another session cleared it first.
+			}
 			continue;
 		}
 		// Another session is fetching; its report lands in the state file.
