@@ -1,8 +1,10 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
 const ENTRY = "goal";
 const CONTEXT = "goal-mode-context";
+const COMPLETE = "goal-complete";
 const CONTINUATION = "goal-continuation";
 const TOOL = "goal";
 /** The plan extension's session entry, whose last one on the branch says whether plan mode is on. */
@@ -17,6 +19,12 @@ interface GoalState {
 	turns: number;
 	/** The last three lines of the response that stopped the run, so the continuation can answer it. */
 	lastStop?: string;
+}
+
+/** What the goal tool reports when it completes: the summary is the report the user reads. */
+interface Completion {
+	objective: string;
+	summary: string;
 }
 
 function goalPrompt(state: GoalState, continuation: boolean, budget?: string): string {
@@ -55,6 +63,15 @@ function lastLines(ctx: ExtensionContext): string | undefined {
 	return lines.length > 0 ? lines.join(" ").slice(0, 300) : undefined;
 }
 
+/** The completion reads like an assistant message, not the tinted box pi gives custom messages and compactions. */
+function completionCard(data: Completion, theme: Theme) {
+	const card = new Container();
+	card.addChild(new Text(`${theme.fg("accent", theme.bold("Goal complete"))} ${theme.fg("muted", data.objective)}`, 1, 0));
+	card.addChild(new Spacer(1));
+	card.addChild(new Markdown(data.summary, 1, 0, getMarkdownTheme()));
+	return card;
+}
+
 export default function (pi: ExtensionAPI) {
 	let state: GoalState | undefined;
 
@@ -84,7 +101,7 @@ export default function (pi: ExtensionAPI) {
 		parameters: Type.Object({
 			op: Type.String({ enum: ["get", "complete"], description: "get reads the goal; complete ends goal mode." }),
 			summary: Type.Optional(
-				Type.String({ description: "For complete: what is finished, and where each part of the goal is checked." }),
+				Type.String({ description: "For complete: what is finished, and where each part of the goal is checked; it is shown to the user as the final report." }),
 			),
 		}),
 		defaultActive: false,
@@ -103,11 +120,16 @@ export default function (pi: ExtensionAPI) {
 			}
 			const summary = params.summary?.trim();
 			if (!summary) throw new Error("complete needs a summary of what is finished and where it is checked.");
+			const objective = state.objective;
 			save({ ...state, status: "complete" }, ctx);
+			pi.appendEntry<Completion>(COMPLETE, { objective, summary });
 			ctx.ui.notify("Goal complete", "info");
 			return { content: [{ type: "text", text: `Goal complete: ${summary}` }], details: { summary }, terminate: true };
 		},
 	});
+
+	// The summary the run ends with is the report the user reads, so it draws as a message instead of a collapsed tool result.
+	pi.registerEntryRenderer<Completion>(COMPLETE, (entry, _options, theme) => (entry.data ? completionCard(entry.data, theme) : undefined));
 
 	pi.registerCommand(ENTRY, {
 		description:
