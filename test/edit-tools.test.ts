@@ -67,6 +67,34 @@ test("a patch locks every file it writes, a rename's destination included", () =
 	assert.deepEqual(patchTargets("/w", "replace", { path: "c.txt", old_string: "x", new_string: "y" }), ["/w/c.txt"]);
 });
 
+test("lines seen before an edit stay seen where it shifts them, and lines seen in the main checkout count in its worktree", async () => {
+	const dir = temp();
+	const text = `${Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n")}\n`;
+	writeFileSync(join(dir, "f.txt"), text);
+	mkdirSync(join(dir, ".worktrees", "w"), { recursive: true });
+	writeFileSync(join(dir, ".worktrees", "w", "f.txt"), text);
+	const tools = hashlineTools(new EditStore());
+	const call = async (tool: { execute: (...args: never[]) => Promise<{ content: { type: string; text?: string }[]; isError?: boolean }> }, input: Record<string, unknown>) => {
+		const result = await tool.execute(...(["id", input, undefined, undefined, { cwd: dir }] as never[]));
+		const out = result.content.map((part) => part.text ?? "").join("");
+		return { out, failed: Boolean(result.isError), tag: /#([0-9A-F]{4})\]/.exec(out)?.[1] };
+	};
+	const edit = (patch: string) => call(tools.edit(dir), { input: patch });
+	const { tag } = await call(tools.read(dir), { path: "f.txt", ranges: [{ start: 1, end: 6 }, { start: 50, end: 55 }] });
+
+	const inserted = await edit(`[f.txt#${tag}]\nPUT >3:\n+a\n+b\n+c\n`);
+	assert.equal(inserted.failed, false, inserted.out);
+	// Line 52 moved to 55; the model saw it before the insertion.
+	const below = await edit(`[f.txt#${inserted.tag}]\nPUT 55.=55:\n+fifty-two\n`);
+	assert.equal(below.failed, false, below.out);
+
+	const copy = await edit(`[.worktrees/w/f.txt#${tag}]\nPUT 52.=52:\n+copy\n`);
+	assert.equal(copy.failed, false, copy.out);
+	const unseen = await edit(`[.worktrees/w/f.txt#${copy.tag}]\nPUT 30.=30:\n+never shown\n`);
+	assert.equal(unseen.failed, true);
+	assert.equal(readFileSync(join(dir, ".worktrees", "w", "f.txt"), "utf8").split("\n")[51], "copy");
+});
+
 test("two names for one file take one lock and do not wait on each other", async () => {
 	const dir = temp();
 	const file = join(dir, "f.txt");

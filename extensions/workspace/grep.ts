@@ -111,11 +111,13 @@ export function structuredGrep(dir: string): ReturnType<typeof createGrepToolDef
 		outputSchema,
 		async execute(id, input, signal, onUpdate, ctx) {
 			const target = resolve(dir, typeof input.path === "string" ? input.path.replace(/^@/, "") : ".");
-			const options = input as GrepInput;
+			// pi's grep searches hidden files, so .git's refs and logs crowd out real matches unless the path is inside it.
+			const glob = input.glob ?? (/(^|\/)\.git(\/|$)/.test(target) ? undefined : "!.git");
+			const options = { ...(input as GrepInput), glob };
 			if (options.multiline && !existsSync(target)) throw new Error(`Path not found: ${target}`);
 			const result = await (options.multiline
 				? multilineGrep(target, options, signal).then((text) => ({ content: [{ type: "text" as const, text }], details: undefined }))
-				: builtin.execute(id, input, signal, onUpdate, ctx)
+				: builtin.execute(id, { ...input, glob }, signal, onUpdate, ctx)
 			).catch((error: Error) => {
 				throw new Error(errorText(error.message));
 			});

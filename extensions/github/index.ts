@@ -1,13 +1,12 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify, stripVTControlCharacters } from "node:util";
 import type { AgentToolResult, ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { formatDuration } from "../turn-time/index.ts";
-import { sessionDir } from "../workspace/cwd.ts";
+import { sessionPath } from "../workspace/cwd.ts";
 import { readableJson } from "../workspace/readable.ts";
 import { registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
@@ -62,8 +61,8 @@ const paramsFor = (ops: readonly GithubOp[]) => Type.Object({
 	run: Type.Optional(Type.String({ description: "run_watch, run_log, run_rerun, run_cancel: run id." })),
 	job: Type.Optional(Type.String({ description: "run_log: job id, instead of a whole run. run_rerun: the job to rerun." })),
 	ref: Type.Optional(Type.String({ description: "run_watch: commit or branch whose runs to watch (default HEAD). workflow_run: branch or tag. repo_file, repo_tree: commit, branch, or tag (default the default branch)." })),
-	title: Type.Optional(Type.String({ description: "pr_create, pr_edit: title; pr_create without it takes the first commit's subject and body." })),
-	body: Type.Optional(Type.String({ description: "pr_create, pr_edit, pr_comment, pr_close (as its comment): text." })),
+	title: Type.Optional(Type.String({ description: "pr_create, pr_edit, issue_create: title; pr_create without it takes the first commit's subject and body." })),
+	body: Type.Optional(Type.String({ description: "pr_create, pr_edit, pr_comment, pr_close (as its comment), issue_create: text." })),
 	base: Type.Optional(Type.String({ description: "pr_create, pr_edit: base branch; default the repository's default branch." })),
 	head: Type.Optional(Type.String({ description: "pr_create: head branch, default the current one. pr_list: only PRs from this branch." })),
 	push: Type.Optional(Type.Boolean({ description: "pr_create: push the current branch to origin first. repo_create: push the new repository's HEAD." })),
@@ -132,7 +131,7 @@ const outputSchema = Type.Object({
 		),
 	),
 	failed_log: Type.Optional(Type.String({ description: "The failed job's log tail." })),
-	output: Type.Optional(Type.String({ description: "run_log, repo_file, api: the text; pr_comment: the comment URL; workflow_run: gh's message." })),
+	output: Type.Optional(Type.String({ description: "run_log, repo_file, api: the text; pr_comment: the comment URL; issue_create: the issue URL; workflow_run: gh's message." })),
 	paths: Type.Optional(Type.Array(Type.String(), { description: "repo_tree: file paths." })),
 });
 type Output = Static<typeof outputSchema>;
@@ -346,14 +345,14 @@ export default function (pi: ExtensionAPI) {
 		label: "GitHub",
 		description: reads
 			? `Read pull requests, CI runs, and repository content on GitHub, in this checkout's repository or any owner/name in repo; nothing here changes GitHub. ${waits} Use instead of gh pr view/checks/list, gh run watch/view/list, gh api GETs, and curl on raw.githubusercontent.com or api.github.com. Scripts get { op, pr?, prs?, conclusion?, runs?, failed_log?, output?, paths? }.`
-			: `Pull requests, CI runs, and repository content on GitHub, in this checkout's repository or any owner/name in repo. ${waits} Use instead of gh pr view/create/merge/checks/list/comment/close/edit/ready, gh run watch/view/list/rerun/cancel, gh workflow run, gh repo create, gh api GETs, and curl on raw.githubusercontent.com. Scripts get { op, pr?, prs?, conclusion?, runs?, failed_log?, output?, paths? }.`,
+			: `Pull requests, CI runs, and repository content on GitHub, in this checkout's repository or any owner/name in repo. ${waits} Use instead of gh pr view/create/merge/checks/list/comment/close/edit/ready, gh issue create, gh run watch/view/list/rerun/cancel, gh workflow run, gh repo create, gh api GETs, and curl on raw.githubusercontent.com. Scripts get { op, pr?, prs?, conclusion?, runs?, failed_log?, output?, paths? }.`,
 		promptSnippet: reads ? "Pull requests, CI watches and logs, and repository files on GitHub, read-only" : "Pull requests, CI watches and logs, workflow dispatch, and repository files on GitHub",
 		parameters: reads ? paramsFor(GITHUB_READS) : params,
 		outputSchema,
 		async execute(id, input: Params, signal, onUpdate, ctx): Promise<Result> {
 			// The schema already leaves these ops out; a call that reaches here some other way stops too.
 			if (!ops.includes(input.op)) throw new Error(`${input.op} changes GitHub, and a subagent only reads it.`);
-			const cwd = resolve(sessionDir(ctx), input.cwd ?? ".");
+			const cwd = sessionPath(ctx, input.cwd ?? ".");
 			// A missing cwd otherwise fails as a misleading "spawn gh ENOENT".
 			if (!existsSync(cwd)) throw new Error(`No directory ${cwd}`);
 			const target: Target = { cwd, repo: input.repo };
@@ -447,6 +446,11 @@ export default function (pi: ExtensionAPI) {
 					const found = await gh<{ number: number; title: string; state: string; url: string; headRefName: string; isDraft: boolean }[]>(target, args);
 					const prs = found.map((p) => ({ number: p.number, title: p.title, state: p.state, url: p.url, branch: p.headRefName, draft: p.isDraft }));
 					return reply(op, prs.map((p) => `#${p.number} ${p.state} ${p.branch}: ${p.title} ${p.url}`).join("\n") || "No pull requests.", { prs });
+				}
+				case "issue_create": {
+					// Not retried: a create whose reply was lost would file the issue twice.
+					const url = (await ghRun(target, ["issue", "create", "--title", need("title") as string, "--body", input.body ?? ""], {})).stdout.trim();
+					return reply(op, url, { output: url });
 				}
 				case "pr_comment": {
 					const url = (await ghRun(target, ["pr", "comment", ...(input.pr ? [input.pr] : []), "--body", need("body") as string], {})).stdout.trim();

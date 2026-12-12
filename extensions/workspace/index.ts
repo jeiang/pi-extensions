@@ -92,6 +92,12 @@ export default function (pi: ExtensionAPI) {
 		return typeof found === "string" ? withNarrowSpaces(resolve(cwd(), found)) ?? found : found;
 	};
 	const needsWorktree = () => guarded && !worktree;
+	/** The main checkout's copy of a path its worktree lacks, as for gitignored data that stays behind there. */
+	const mainCopy = (absolute: string) => {
+		const inside = repo && worktree && !existsSync(absolute) ? checkoutRelative(absolute, worktree.path) : undefined;
+		const twin = repo && inside !== undefined ? join(repo.root, inside) : undefined;
+		return twin && existsSync(twin) ? twin : undefined;
+	};
 	const inMainCheckout = (path: string) => Boolean(repo && checkoutRelative(resolve(sessionCwd, path.replace(/^@/, "")), repo.root) !== undefined);
 
 	const devshells = new Map<string, { stamp: string; pending: Promise<Devshell | undefined> }>();
@@ -146,10 +152,13 @@ export default function (pi: ExtensionAPI) {
 				try {
 					return await factory(dir).execute(id, input, signal, onUpdate, inCwd(ctx, dir));
 				} catch (error) {
-					// A read of a path the tree lacks is most often a guess one directory off.
-					const near = READ_ONLY.has(template.name) && "path" in input && typeof input.path === "string" && error instanceof Error ? await trackedLike(dir, input.path) : [];
-					if (near.length === 0) throw error;
-					throw new Error(`${(error as Error).message}\nNearest tracked paths: ${near.join(", ")}`, { cause: error });
+					if (!READ_ONLY.has(template.name) || !("path" in input) || typeof input.path !== "string" || !(error instanceof Error)) throw error;
+					// A read of a path the tree lacks is most often a guess one directory off, or data only the main checkout has.
+					const near = await trackedLike(dir, input.path);
+					const twin = mainCopy(resolve(dir, input.path));
+					if (near.length === 0 && !twin) throw error;
+					const hints = [twin && `The main checkout has it at ${twin}; relative paths resolve in the worktree.`, near.length > 0 && `Nearest tracked paths: ${near.join(", ")}`];
+					throw new Error([error.message, ...hints].filter(Boolean).join("\n"), { cause: error });
 				}
 			},
 		});
@@ -369,6 +378,8 @@ const worktreeParams = Type.Object({
 					if (!input.name) throw new Error(`${input.action} needs a name.`);
 					const next = input.action === "create" ? await createWorktree(root, input.name) : await enterWorktree(root, input.name);
 					switchTo(ctx, next);
+					// A repository that had no commits when the session started is guarded too, once the session works in worktrees.
+					guarded = true;
 					if (input.action === "create") await fastForwardMain(root, next.base);
 					return text(`Now in worktree ${next.path} on branch ${next.branch} (from ${next.base} at ${next.commit}). All paths resolve there; the main checkout stays untouched.`);
 				}

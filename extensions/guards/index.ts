@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { previewPaths } from "../lsp/edits.ts";
-import { sessionDir } from "../workspace/cwd.ts";
+import { sessionDir, sessionPath } from "../workspace/cwd.ts";
 
 interface Guard {
 	/** What a grant past one call names; a grant for one guard never covers another. */
@@ -360,7 +360,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			// A command on another host runs elsewhere, so a path in it is not a local folder.
 			if (typeof input.host === "string" && input.host.trim() !== "") return;
-			const dir = typeof input.cwd === "string" ? resolve(sessionDir(ctx), input.cwd) : sessionDir(ctx);
+			const dir = typeof input.cwd === "string" ? sessionPath(ctx, input.cwd) : sessionDir(ctx);
 			const switching = switchViolation(command, dir);
 			if (switching) {
 				const verdict = await review(ctx, SWITCH_GUARD, command);

@@ -59,7 +59,7 @@ prompt, or config it blames:
   `papercut` tool call and read the calls before it. The agent may have
   misused a working tool, and then the fix is the description or prompt
   that misled it.
-- Check `state` before the code: `harness.commit` says whether the build that reported it is the one you are fixing, `checkout` names the repository and branch, `tools` whether the tool was even active, and `context_percent` whether the context was nearly full.
+- Check `state` before the code: `harness.head` says whether the build that reported it is the one you are fixing, `checkout` names the repository and branch, `tools` whether the tool was even active, and `context_percent` whether the context was nearly full.
 - Reproduce a `broken` report where you can.
 - Give each cluster a verdict: **real** (cause confirmed, with the file
   and line), **misuse** (the tool works; name the wording that misled the

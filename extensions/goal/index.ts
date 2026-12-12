@@ -71,7 +71,8 @@ export default function (pi: ExtensionAPI) {
 	const save = (next: GoalState | undefined, ctx: ExtensionContext) => {
 		state = next;
 		pi.appendEntry(ENTRY, next ?? null);
-		setTool(next?.status === "active");
+		// A paused goal keeps the tool, so a script that reads the goal after a reopen finds it paused instead of missing.
+		setTool(next !== undefined && next.status !== "complete");
 		showStatus(ctx);
 	};
 
@@ -208,7 +209,7 @@ export default function (pi: ExtensionAPI) {
 		const goal = data && typeof data.objective === "string" && data.status !== "complete" ? data : undefined;
 		// A goal restored by a reload keeps running; a reopened or forked session waits for /goal.
 		state = goal && event?.reason && event.reason !== "reload" ? { ...goal, status: "paused" } : goal;
-		setTool(state?.status === "active");
+		setTool(state !== undefined);
 		showStatus(ctx);
 	};
 

@@ -21,6 +21,7 @@ import {
 	hashlineFormatNumberedLines,
 } from "@oh-my-pi/pi-natives";
 import { symbolLines } from "../lsp/bridge.ts";
+import { parsedArrays } from "./arguments.ts";
 import { withFileLocks } from "./mutation.ts";
 import { type Static, Type } from "typebox";
 
@@ -74,6 +75,28 @@ function windows(input: Static<typeof readParams>, total: number): [number, numb
 
 const lineCount = (text: string) => (text.endsWith("\n") ? text.slice(0, -1).split("\n").length : text.split("\n").length);
 
+/** `seen` lines of `before` that `after` keeps unchanged above or below the part an edit changed, at their numbers in `after`. */
+export function carriedLines(before: string, after: string, seen: number[]): number[] {
+	const a = before.split("\n");
+	const b = after.split("\n");
+	let head = 0;
+	while (head < a.length && head < b.length && a[head] === b[head]) head++;
+	let tail = 0;
+	while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+	return seen.flatMap((line) => (line <= head ? [line] : line > a.length - tail ? [line + b.length - a.length] : []));
+}
+
+/** A path without the worktree it sits in: `<root>/.worktrees/<name>/src/a.ts` and `<root>/src/a.ts` are copies of one file. */
+const checkoutFree = (absolute: string) => absolute.replace(/\/\.worktrees\/[^/]+(?=\/)/, "");
+
+/** The paths read under each worktree-free path, so lines one checkout showed count in another holding the same content. */
+type Copies = Map<string, Set<string>>;
+const remember = (copies: Copies, absolute: string) => {
+	const key = checkoutFree(absolute);
+	const known = copies.get(key) ?? new Set<string>();
+	copies.set(key, known.add(absolute));
+};
+
 /**
  * Text for the model: whole-file snapshot tag in the header, `N:` numbered rows of the requested windows, `…` between them.
  * A whole-file read whose content is unchanged since this session's last whole-file read returns the header and a digest instead;
@@ -84,10 +107,12 @@ export async function hashlineRead(
 	cwd: string,
 	input: Static<typeof readParams>,
 	fullReads?: Map<string, string>,
+	copies?: Copies,
 ): Promise<string> {
 	const absolute = resolve(cwd, input.path.replace(/^@/, ""));
 	const text = (await readFile(absolute, "utf8")).replace(/\r\n?/g, "\n");
 	const tag = store.recordSnapshot(absolute, text);
+	if (copies) remember(copies, absolute);
 	const whole = !input.ranges?.length && input.offset === undefined && input.limit === undefined;
 	if (whole && fullReads?.get(absolute) === tag) {
 		return `${hashlineFormatHeader(displayPath(absolute, cwd), tag)}\nunchanged since this session's last full read (${lineCount(text)} lines). Edit against this tag, or pass offset/limit to see part of it again.`;
@@ -189,6 +214,40 @@ async function applyEditNow(store: EditStore, cwd: string, mode: "hashline" | "r
 }
 type EditDetails = { diff: string; firstChangedLine?: number };
 
+/** A patch's `[path#TAG]` headers, resolved against `cwd`. */
+const patchHeaders = (cwd: string, patch: string) =>
+	[...patch.matchAll(/\[([^\]#\n]+)#([0-9A-Fa-f]{4})\]/g)].map((match) => ({ absolute: resolve(cwd, (match[1] ?? "").replace(/^@/, "")), tag: (match[2] ?? "").toUpperCase() }));
+
+/**
+ * Lines another checkout showed of the same content count for this one: the model saw them, only under another path.
+ * Returns each header's text and seen lines, for `carrySeen` once the edit lands.
+ */
+async function lendSeen(store: EditStore, copies: Copies, cwd: string, patch: string) {
+	const headers = patchHeaders(cwd, patch);
+	for (const { absolute, tag } of headers) {
+		const others = [...(copies.get(checkoutFree(absolute)) ?? [])].filter((path) => path !== absolute && store.seenLines(path, tag)?.length);
+		if (others.length === 0) continue;
+		// A file not yet read in this checkout gets its snapshot from disk, when that is the tagged content.
+		if (store.byHashText(absolute, tag) === null) {
+			const text = await readFile(absolute, "utf8").then((raw) => raw.replace(/\r\n?/g, "\n"), () => undefined);
+			if (text === undefined || store.recordSnapshot(absolute, text) !== tag) continue;
+		}
+		remember(copies, absolute);
+		const text = store.byHashText(absolute, tag);
+		for (const other of others) if (store.byHashText(other, tag) === text) store.recordSeenLines(absolute, tag, store.seenLines(other, tag) ?? []);
+	}
+	return headers.map(({ absolute, tag }) => ({ absolute, text: store.byHashText(absolute, tag), seen: store.seenLines(absolute, tag) ?? [] }));
+}
+
+/** The engine keeps only the seen lines an edit leaves in place; those it shifts up or down stay seen at their new numbers. */
+function carrySeen(store: EditStore, before: { absolute: string; text: string | null; seen: number[] }) {
+	const tag = store.headHash(before.absolute);
+	const after = store.headText(before.absolute);
+	if (!tag || after === null || before.text === null || before.seen.length === 0) return;
+	const lines = carriedLines(before.text, after, before.seen);
+	if (lines.length > 0) store.recordSeenLines(before.absolute, tag, lines);
+}
+
 /** The header a fresh read would give the model, for an edit that failed because the file moved under it. */
 async function freshHeaders(store: EditStore, cwd: string, paths: string[]): Promise<string> {
 	const headers: string[] = [];
@@ -205,10 +264,20 @@ async function freshHeaders(store: EditStore, cwd: string, paths: string[]): Pro
 }
 
 /** Serialized on the files it names, so two calls on one file cannot interleave their read and write. */
-async function applyEdit(store: EditStore, cwd: string, mode: "hashline" | "replace", input: Record<string, unknown>, recover?: () => Promise<string>) {
+async function applyEdit(
+	store: EditStore,
+	cwd: string,
+	mode: "hashline" | "replace",
+	input: Record<string, unknown>,
+	recover?: () => Promise<string>,
+	copies: Copies = new Map(),
+) {
 	const work = async () => {
+		const headers = mode === "hashline" ? await lendSeen(store, copies, cwd, String(input.input ?? "")) : [];
 		try {
-			return await applyEditNow(store, cwd, mode, input);
+			const result = await applyEditNow(store, cwd, mode, input);
+			if (!result.isError) for (const header of headers) carrySeen(store, header);
+			return result;
 		} catch (error) {
 			// The turn the model would spend re-reading is the one this saves; the tag in the message is already recorded.
 			const hint = recover ? await recover().catch(() => "") : "";
@@ -223,12 +292,14 @@ export function hashlineTools(store: EditStore) {
 	const description = editDescription("hashline");
 	/** The tag of each file's last whole-file read, so a repeat read can answer with a digest. */
 	const fullReads = new Map<string, string>();
+	const copies: Copies = new Map();
 	return {
 		read: (cwd: string): ToolDefinition<typeof readParams, ReadToolDetails | undefined> => {
 			const builtin = createReadToolDefinition(cwd);
 			return {
 				...builtin,
 				parameters: readParams,
+				prepareArguments: parsedArrays<Static<typeof readParams>>("ranges"),
 				description: `${builtin.description}\n\nText files come back as a \`[path#TAG]\` header and \`N:\` numbered rows; edit anchors on both. A whole-file re-read of a file that has not changed answers with the header and a digest instead of the rows.`,
 				async execute(id, input, signal, onUpdate, ctx: ExtensionToolContext) {
 					const absolute = resolve(cwd, input.path.replace(/^@/, ""));
@@ -236,7 +307,7 @@ export function hashlineTools(store: EditStore) {
 					if (IMAGE.test(extname(absolute)) || info.isDirectory()) return builtin.execute(id, input, signal, onUpdate, ctx);
 					const lines = input.symbol ? await symbolLines(ctx, absolute, input.symbol) : undefined;
 					const request = lines ? { path: input.path, ranges: [lines] } : input;
-					return { content: [{ type: "text", text: await hashlineRead(store, cwd, request, fullReads) }], details: undefined };
+					return { content: [{ type: "text", text: await hashlineRead(store, cwd, request, fullReads, copies) }], details: undefined };
 				},
 			};
 		},
@@ -246,7 +317,7 @@ export function hashlineTools(store: EditStore) {
 			description,
 			promptSnippet: "Edit files with hashline patches anchored on read tags",
 			parameters: editParams,
-			execute: (_id, input) => applyEdit(store, cwd, "hashline", input, () => freshHeaders(store, cwd, patchTargets(cwd, "hashline", input))),
+			execute: (_id, input) => applyEdit(store, cwd, "hashline", input, () => freshHeaders(store, cwd, patchTargets(cwd, "hashline", input)), copies),
 			renderCall(args, theme) {
 				const header = /\[([^\]#]+)#/.exec(args.input ?? "")?.[1] ?? "";
 				return new Text(`${theme.fg("toolTitle", theme.bold("edit"))} ${theme.fg("accent", header)}`, 0, 0);

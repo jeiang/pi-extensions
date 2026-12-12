@@ -1,4 +1,6 @@
+import { isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { sessionDir, sessionRoot } from "../workspace/cwd.ts";
 
 interface Rule {
 	pattern: RegExp;
@@ -47,9 +49,22 @@ function diffOf(details: unknown): string | undefined {
 	return undefined;
 }
 
+/** The files a write, replace, or edit names, as given. */
+function changedPaths(toolName: string, input: Record<string, unknown>): string[] {
+	if (toolName === "edit") return [...String(input.input ?? "").matchAll(/\[([^\]#\n]+)#/g)].map((match) => match[1] ?? "");
+	return typeof input.path === "string" ? [input.path] : [];
+}
+
 export default function (pi: ExtensionAPI) {
-	pi.on("tool_result", (event) => {
+	pi.on("tool_result", (event, ctx) => {
 		if (event.isError || (event.toolName !== "edit" && event.toolName !== "write" && event.toolName !== "replace")) return;
+		// A scratch file or one under /tmp reaches no commit, so its debug output is the point.
+		const root = sessionRoot(ctx);
+		const inside = (path: string) => {
+			const rel = relative(root, resolve(sessionDir(ctx), path.replace(/^@/, "")));
+			return !rel.startsWith("..") && !isAbsolute(rel);
+		};
+		if (!changedPaths(event.toolName, event.input).some(inside)) return;
 		const lines =
 			event.toolName === "write"
 				? typeof event.input.content === "string"

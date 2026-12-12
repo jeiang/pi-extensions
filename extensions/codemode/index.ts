@@ -10,6 +10,9 @@ import { registerWakeRenderer } from "../workspace/wake.ts";
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
 /** The deadline of a script that waits: past pr_watch's hour, so the wait's own timeout returns its result before the script dies. */
 const WAIT_TIMEOUT_MS = 65 * 60_000;
+/** pi's default of two workers lets background scripts that wait on long jobs starve the foreground. */
+const WORKERS = "4";
+const workers = () => process.env.PI_CODEMODE_MAX_WORKERS ?? WORKERS;
 /** A call that waits on CI, a job, or a child. */
 const WAITS = /\b(pr_watch|run_watch)\b|\.wait\(|["']wait["']|\btools\.subagent\b/;
 
@@ -35,7 +38,7 @@ function prelude(spill: string): string {
 		"const sum = (items, key = (x) => x) => items.reduce((a, x) => a + Number(key(x) ?? 0), 0);",
 		"const median = (items) => { const s = [...items].map(Number).sort((a, b) => a - b); return s.length ? (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2 : NaN; };",
 		"const p95 = (items) => { const s = [...items].map(Number).sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * 0.95))] : NaN; };",
-		"const put = async (key, value) => { const text = JSON.stringify(value); if (text.length <= 65536) { store(key, value); return key; } if (!SPILL) throw new Error(`${key} is ${text.length} characters and this session is unsaved, so put() has nowhere to spill it. Keep it under 65536 characters or save the session.`); const path = `${SPILL}/${String(key).replace(/[^\\w.-]/g, '_')}.json`; await tools.write({ path, content: text }); store(key, { spill: path }); return path; };",
+		"const put = async (key, value) => { const text = JSON.stringify(value); if (text.length <= 65536) { try { store(key, value); return key; } catch (error) { if (!SPILL || !String(error?.message).startsWith('store is full')) throw error; } } if (!SPILL) throw new Error(`${key} is ${text.length} characters and this session is unsaved, so put() has nowhere to spill it. Keep it under 65536 characters or save the session.`); const path = `${SPILL}/${String(key).replace(/[^\\w.-]/g, '_')}.json`; await tools.write({ path, content: text }); store(key, { spill: path }); return path; };",
 		"const get = async (key) => { const v = load(key); return v && typeof v === 'object' && typeof v.spill === 'string' ? JSON.parse(await fs.text(v.spill)) : v; };",
 	].join(" ");
 }
@@ -46,14 +49,14 @@ function helpers(callable: string[]): string {
 	return `Helpers defined in every script:
 - run(cmd, opts) → { output, stderr, exit_code, status, log, truncated, wall_time_seconds }, also for a non-zero exit; output is stdout up to 1 MiB and the log holds both streams. Chain await run(cmd).json(), .jsonErr(), .text(), or .lines(). Options: cwd, tail, check (throw on a non-zero exit), timeout (kill after N s), stdin (text), tty (a pty, for a program that refuses without one), devshell (a named flake devshell), host and ssh (run on another machine over one shared connection). The raw tool takes one object instead: tools.run({ command, ...opts }).
 - A command still running after wait_seconds (default 120), on a wait_on match, or at once with background: true returns a handle { job, status: "running", output }: handle.wait({ wait_on, wait_seconds }), read(), write(text) (start it with interactive: true), kill(). tools.job reaches the same jobs, background subagents, and scripts; you are woken when one exits. tools.transfer copies files to or from a host.
-- fs: text(path) → raw file text; rows(path, from = 1, count = 200) → numbered window; write(path, content); glob(pattern); ls(path) → names.
+- fs, each awaited: text(path) → raw file text; rows(path, from = 1, count = 200) → numbered window; write(path, content); glob(pattern); ls(path) → names.
 - Text: lines(text) · page(text, from, count) · count(items, key?) → sorted [value, n] · unique · sum · median · p95.
-- Each script starts with a fresh scope: variables from an earlier call are gone. await put(key, value) / await get(key): JSON state across scripts; both return promises. Above 64 KiB put spills to a file and returns that path; load()/store() stay for small values, at most 256 KiB each and 1 MiB together.
+- Each script starts with a fresh scope: variables from an earlier call are gone. await put(key, value) / await get(key): JSON state across scripts; both return promises. Above 64 KiB, or once the store is full, put spills to a file and returns that path; load()/store() stay for small values, at most 256 KiB each and 1 MiB together. A script that fails keeps none of its put() or store() writes.
 - tools.<tool>.<op>(args) calls a tool that takes an op or action: tools.github.pr_view({ pr: "12" }) is tools.github({ op: "pr_view", pr: "12" }).
 - settle(promises) → each value, or "Error: …". mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 - The sandbox declares ${HELPER_NAMES.slice(0, -1).join(", ")}, and ${HELPER_NAMES.at(-1)}: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
 A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it calls pr_watch, run_watch, a job wait, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
-A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. It holds one of two script workers until it ends.
+A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. It holds one of ${workers()} script workers until it ends.
 
 The script is the program; a command runs one external program:
 - One program per run(). Independent commands go in separate calls under settle(), so each keeps its own exit code and output and one failure does not hide the rest.
@@ -160,6 +163,8 @@ const UNLISTED = ["lsp", "substitute", "browser", "transfer", "source_check"];
 
 /** Captures the built-in codemode tool and re-registers it with the helpers and a guideline about writing programs. */
 export default function (pi: ExtensionAPI) {
+	// pi reads it on every call, so an explicit setting still wins.
+	process.env.PI_CODEMODE_MAX_WORKERS ??= WORKERS;
 	let builtin: ToolDefinition | undefined;
 	const capture = new Proxy(pi, {
 		get(target, key) {

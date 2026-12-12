@@ -29,6 +29,8 @@
           npm prune --omit=dev
           mkdir -p $out
           cp -r extensions prompts agents skills templates docs package.json $out/
+          # A store copy has no .git; papercuts reads the commit it was built from here.
+          echo ${self.rev or self.dirtyRev or "unknown"} > $out/REVISION
           if [ -d node_modules ]; then cp -r node_modules $out/; fi
           substituteInPlace $out/extensions/browser/index.ts \
             --replace-fail 'const BIN = "terminal-browser";' 'const BIN = "${self.packages.${pkgs.stdenv.hostPlatform.system}.terminal-browser}/bin/terminal-browser";'

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { type ExtensionAPI, getAgentDir, VERSION } from "@earendil-works/pi-coding-agent";
@@ -43,7 +44,16 @@ export function checkoutState(dir: string): Checkout | undefined {
 /** The extensions checkout this code was loaded from; its commit names the harness a report came from. */
 const HARNESS_ROOT = resolve(import.meta.dirname, "..", "..");
 let harness: Checkout | undefined;
-const harnessState = () => (harness ??= checkoutState(HARNESS_ROOT) ?? { root: HARNESS_ROOT });
+/** A nix-built copy has no .git, so the build records its commit in REVISION. */
+function builtState(root: string): Checkout {
+	try {
+		const rev = readFileSync(join(root, "REVISION"), "utf8").trim();
+		return /^[0-9a-f]{7,}/.test(rev) ? { root, head: rev.slice(0, 7), dirty: rev.endsWith("-dirty") } : { root };
+	} catch {
+		return { root };
+	}
+}
+const harnessState = () => (harness ??= checkoutState(HARNESS_ROOT) ?? builtState(HARNESS_ROOT));
 
 /** A `papercut` tool that appends agents' complaints about the harness to `papercuts.jsonl` in the agent directory. */
 export default function (pi: ExtensionAPI) {
