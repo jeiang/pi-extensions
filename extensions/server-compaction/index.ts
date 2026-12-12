@@ -8,6 +8,7 @@ import {
 	type SessionBeforeCompactEvent,
 	type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { getKeybindings } from "@earendil-works/pi-tui";
 import {
 	addUsage,
 	type Checkpoint,
@@ -125,7 +126,24 @@ export default function (pi: ExtensionAPI) {
 		return { summary, firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore, usage, details };
 	}
 
+	// Pi queues compaction input before the input hook. Leave submission to its queue flush.
+	let stopListening: (() => void) | undefined;
+	const clearListener = () => {
+		stopListening?.();
+		stopListening = undefined;
+	};
+	pi.on("session_compact", clearListener);
+	pi.on("session_compact_failed", clearListener);
+	pi.on("session_shutdown", clearListener);
 	pi.on("session_before_compact", async (event, ctx) => {
+		if (ctx.hasUI) {
+			stopListening = ctx.ui.onTerminalInput((data) => {
+				if (!getKeybindings().matches(data, "app.message.followUp")) return;
+				const text = ctx.ui.getEditorText().trim();
+				if (text && !text.startsWith("/")) ctx.abort();
+				return undefined;
+			});
+		}
 		const { preparation, branchEntries, customInstructions, signal } = event;
 		const model = compactionModel(ctx, branchEntries);
 		if (!model) return;

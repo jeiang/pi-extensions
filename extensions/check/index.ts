@@ -252,8 +252,11 @@ export function createCheck(config: CheckConfig, instructions: string) {
 		// The last actionable point of a run: the agent continues in the same run and restates its report.
 		pi.on("agent_before_settle", async (event, ctx) => {
 			if (!enabled || event.outcome !== "completed" || checkedThisInput || !acted || proposed) return;
-			const { answer: advice, usage } = await ask(ctx, "Review the agent's latest run.", ctx.signal).catch((error: Error) => {
-				if (ctx.hasUI) ctx.ui.notify(`Check failed: ${error.message}`, "warning");
+			// The model's signal is already gone at agent_before_settle.
+			const review = new AbortController();
+			const off = pi.events.on("workspace:interrupt", () => review.abort());
+			const { answer: advice, usage } = await ask(ctx, "Review the agent's latest run.", review.signal).finally(off).catch((error: Error) => {
+				if (!review.signal.aborted && ctx.hasUI) ctx.ui.notify(`Check failed: ${error.message}`, "warning");
 				return { answer: undefined, usage: undefined };
 			});
 			const entries = [...event.entries];

@@ -14,15 +14,28 @@ export function inBackground(id: string, work: Promise<unknown>) {
 }
 
 /**
- * Alt+Enter while an interruptible call runs detaches it and delivers the message as a steer instead of a follow-up.
+ * Alt+Enter detaches supported calls or stops the run before pi submits the original input.
  * A call nested in another (pi gives it the id `<parent>/<n>`) is left to its outermost interruptible or background caller.
  */
 export function registerInterrupt(pi: ExtensionAPI) {
-	pi.on("input", (event) => {
-		if (event.streamingBehavior !== "followUp") return;
+	pi.on("input", async (event, ctx) => {
+		if (event.streamingBehavior !== "followUp" || ctx.isIdle()) return;
 		const owners = [...calls.running.values(), ...calls.background];
 		const outermost = [...calls.running].filter(([, id]) => !owners.some((owner) => id.startsWith(`${owner}/`)));
-		if (outermost.length === 0) return;
+		if (outermost.length === 0) {
+			if (event.source !== "interactive") return;
+			// An aborted run won't drain its queue. Let the original prompt continue only once idle.
+			const settled = Promise.withResolvers<void>();
+			const off = pi.on("agent_settled", () => settled.resolve());
+			try {
+				pi.events.emit("workspace:interrupt", undefined);
+				ctx.abort();
+				await settled.promise;
+			} finally {
+				off();
+			}
+			return;
+		}
 		for (const [detach] of outermost) detach();
 		pi.sendUserMessage(event.images?.length ? [{ type: "text", text: event.text }, ...event.images] : event.text, { deliverAs: "steer" });
 		return { action: "handled" };
