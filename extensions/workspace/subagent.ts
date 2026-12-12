@@ -233,6 +233,8 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	let next = 1;
 	const waiting: (() => void)[] = [];
 	const children = new Map<string, Child>();
+	/** Children waiting for a slot, by session; a message sent to one waits here until its inbox exists. */
+	const queued = new Map<string, { agent: string; messages: string[]; inbox?: string }>();
 	// A child queued behind the limit must not spawn into a session that is closing.
 	let closed = false;
 	/** A finished child's answer, so status returns it instead of the transcript's last lines. */
@@ -273,7 +275,14 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		hooks: RunHooks = {},
 		timeout = timeoutSeconds,
 	): Promise<{ text: string; failed: boolean; usage?: Usage }> => {
-		await acquire();
+		const waiting: { agent: string; messages: string[]; inbox?: string } = { agent: agent.name, messages: [] };
+		queued.set(session, waiting);
+		try {
+			await acquire();
+		} catch (error) {
+			queued.delete(session);
+			throw error;
+		}
 		const id = `sub${next++}`;
 		let timer: NodeJS.Timeout | undefined;
 		let watch: NodeJS.Timeout | undefined;
@@ -287,6 +296,8 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				mkdirSync(link, { recursive: true });
 				writeFileSync(eventsFile(link), "");
 				writeFileSync(inboxFile(link), "");
+				waiting.inbox = inboxFile(link);
+				for (const message of waiting.messages) appendLine(waiting.inbox, { text: message });
 			}
 			const ask = Boolean(link && hooks.onAsk);
 			const host = link && hooks.pane && panes ? hostBlock() : undefined;
@@ -370,6 +381,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			}
 			const kill = () => record.kill();
 			children.set(id, record);
+			queued.delete(session);
 			showCount();
 			if (link) stopFollowing = follow(eventsFile(link), onLine);
 			signal?.addEventListener("abort", kill, { once: true });
@@ -417,6 +429,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			stopFollowing?.();
 			void pane?.close();
 			children.delete(id);
+			queued.delete(session);
 			showCount();
 			release();
 		}
@@ -500,6 +513,13 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			if (input.action === "send") {
 				if (!input.session || !input.message) throw new Error("send needs the child's session id and a message; status lists the running children.");
 				const target = running.find((child) => child.session === input.session);
+				const waiting = target ? undefined : queued.get(input.session);
+				if (waiting) {
+					if (!sessionDir) throw new Error("This session is unsaved, so its children have no channel for messages.");
+					if (waiting.inbox) appendLine(waiting.inbox, { text: input.message });
+					else waiting.messages.push(input.message);
+					return text(`${waiting.agent} is starting or waiting for a slot (at most ${limit} run at once); it reads the message when it starts.`, waiting.agent, "background", input.session);
+				}
 				if (!target) throw new Error(`No running child session ${input.session}; continue a finished one with { agent, resume: "${input.session}", task }.`);
 				if (!target.link) throw new Error("This session is unsaved, so its children have no channel for messages.");
 				const question = target.question;
@@ -522,9 +542,12 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			}
 			if (input.action === "status") {
 				if (!input.session) {
-					const rows = running.map(
-						(child) => `${child.id} ${child.agent} session ${child.session} ${elapsed(Date.now() - child.started)}: ${child.question ? `asks: ${child.question}` : (child.progress.at(-1) ?? "starting")}`,
-					);
+					const rows = [
+						...running.map(
+							(child) => `${child.id} ${child.agent} session ${child.session} ${elapsed(Date.now() - child.started)}: ${child.question ? `asks: ${child.question}` : (child.progress.at(-1) ?? "starting")}`,
+						),
+						...[...queued].map(([session, waiting]) => `${waiting.agent} session ${session}: waiting for a slot`),
+					];
 					return text(rows.join("\n") || "No subagents running.", "", "done", "");
 				}
 				const child = running.find((entry) => entry.session === input.session);
