@@ -1,6 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { providerWindows, type UsageWindow } from "../usage/index.ts";
+import { limits, providerWindows, type UsageWindow } from "../usage/index.ts";
 import { CHILD_ENV } from "../workspace/link.ts";
 
 const STATUS = "retry";
@@ -23,7 +23,6 @@ interface Wait {
 	timer: ReturnType<typeof setInterval>;
 }
 
-const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 const isContinuation = (message: unknown) => (message as { customType?: string }).customType === CONTINUATION;
 
 /** The latest reset among the full windows that limit `model`: the unscoped ones and those scoped to it. */
@@ -32,7 +31,7 @@ export function windowReset(windows: UsageWindow[], model: string, now: number):
 		window.percent >= 100 &&
 		window.resetsAt !== undefined &&
 		window.resetsAt > now &&
-		(!window.scoped || (window.model !== undefined && slug(model).includes(slug(window.model))))
+		limits(window, model)
 			? [window.resetsAt]
 			: [],
 	);

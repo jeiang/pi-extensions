@@ -8,11 +8,16 @@ export interface UsageWindow {
 	label: string;
 	percent: number;
 	resetsAt?: number;
-	/** Model-scoped windows stay out of the footer. */
+	/** Limits one model only; the footer shows it while the session runs that model. */
 	scoped?: boolean;
 	/** The model a scoped window limits, by display name. */
 	model?: string;
 }
+
+const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+/** Whether `window` limits `model` (an id such as claude-fable-5-2): an unscoped window limits every model, a scoped one the model it names. */
+export const limits = (window: UsageWindow, model: string) => !window.scoped || (window.model !== undefined && slug(model).includes(slug(window.model)));
 
 interface Source {
 	provider: string;
