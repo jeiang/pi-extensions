@@ -101,7 +101,8 @@ export function registerSsh(pi: ExtensionAPI, env: () => Promise<NodeJS.ProcessE
 				);
 				if (alive) return;
 				mkdirSync(socketDir, { recursive: true, mode: 0o700 });
-				await ssh([...opts, "-o", "ControlMaster=yes", "-o", "ControlPersist=30m", "-fN", host]).catch((error: Error & { stderr?: string }) => {
+				// Keepalives end a master whose connection died, so the next call opens a fresh one instead of hanging on it.
+				await ssh([...opts, "-o", "ControlMaster=yes", "-o", "ControlPersist=30m", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-fN", host]).catch((error: Error & { stderr?: string }) => {
 					throw new Error(`ssh to ${host} failed: ${(error.stderr ?? error.message).trim()}`);
 				});
 			});

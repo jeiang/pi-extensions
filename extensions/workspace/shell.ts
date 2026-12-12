@@ -185,6 +185,9 @@ export function closestId(id: string, known: string[]): string | undefined {
 	return tied ? undefined : best;
 }
 
+/** ssh exits 255 for its own failures, so a host command that ends so may still run on the host. */
+const LOST = " (ssh's own failure code: the connection may have dropped while the remote command runs on)";
+
 /** A shared ssh master that broke mid-session: ssh prints this and still exits 0, so the exit code alone looks like success. */
 export const brokenMux = (stderr: string) => /mux_client_request_session|read from master failed/.test(stderr);
 
@@ -276,6 +279,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	};
 	/** The last `lines` lines of `output`, or pi's default tail truncation. */
 	const view = (output: string, lines?: number) => (lines === undefined ? truncateTail(output).content : lastLines(output, lines).content);
+	const lost = (job: Job) => job.remoteStop !== undefined && job.exitCode === 255;
 	// A finished job is not reachable by id, so its result does not name one.
 	const shape = (job: Job, output: string): ShellResult => ({
 		...(job.status === "running" ? { job: job.id } : {}),
@@ -289,7 +293,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	const finished = (job: Job, lines?: number) => {
 		jobs.delete(job.id);
 		const output = view(readLog(job), lines);
-		const status = job.status === "exited" ? (job.exitCode === 0 ? "" : `\nCommand exited with code ${job.exitCode}`) : `\n[${job.status}]`;
+		const status = job.status === "exited" ? (job.exitCode === 0 ? "" : `\nCommand exited with code ${job.exitCode}${lost(job) ? LOST : ""}`) : `\n[${job.status}]`;
 		const body = `${output}${status}`.trim() || "(no output)";
 		const structuredContent = shape(job, output);
 		recent.set(job.id, { summary: summary(job), text: body, structuredContent });
@@ -306,7 +310,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		pi.sendMessage({ customType: "shell-job", content, display: true, details: { error } }, { triggerTurn: true, deliverAs: "steer" });
 
 	const summary = (job: Job) => {
-		const state = job.status === "exited" ? `exit ${job.exitCode}` : job.status;
+		const state = job.status === "exited" ? `exit ${job.exitCode}${lost(job) ? LOST : ""}` : job.status;
 		return `${job.id} [${state}, ${duration((job.ended ?? Date.now()) - job.started)}] ${job.command}\nlog: ${job.log}`;
 	};
 
