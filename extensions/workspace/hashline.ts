@@ -21,6 +21,7 @@ import {
 	hashlineFormatNumberedLines,
 } from "@oh-my-pi/pi-natives";
 import { symbolLines } from "../lsp/bridge.ts";
+import { parsedArrays } from "./arguments.ts";
 import { withFileLocks } from "./mutation.ts";
 import { type Static, Type } from "typebox";
 
@@ -298,6 +299,7 @@ export function hashlineTools(store: EditStore) {
 			return {
 				...builtin,
 				parameters: readParams,
+				prepareArguments: parsedArrays<Static<typeof readParams>>("ranges"),
 				description: `${builtin.description}\n\nText files come back as a \`[path#TAG]\` header and \`N:\` numbered rows; edit anchors on both. A whole-file re-read of a file that has not changed answers with the header and a digest instead of the rows.`,
 				async execute(id, input, signal, onUpdate, ctx: ExtensionToolContext) {
 					const absolute = resolve(cwd, input.path.replace(/^@/, ""));

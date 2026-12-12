@@ -6,6 +6,7 @@ import { type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { parsedArrays } from "../workspace/arguments.ts";
 
 /** The session entry naming the file the progress list lives in: an approved plan, or the session's todo.md. */
 export const LIST = "todo";
@@ -195,6 +196,7 @@ export function registerTodo(pi: ExtensionAPI) {
 			id: Type.Optional(Type.String({ description: "add: the step to append under. toggle: the step's id from list." })),
 			steps: Type.Optional(Type.Array(Type.String(), { description: "add: the steps grouped under the new one." })),
 		}),
+		prepareArguments: parsedArrays("steps"),
 		async execute(_id, input, _signal, _onUpdate, ctx) {
 			let file = fileOf(ctx);
 			if (input.action === "clear") {
