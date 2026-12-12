@@ -260,6 +260,20 @@ export default function (pi: ExtensionAPI) {
 	});
 	const shutdown = new AbortController();
 	pi.on("session_shutdown", () => shutdown.abort());
+	// Anthropic's OAuth path shows past calls as Claude Code names (read as Read) but maps a reply back only onto declared tools, and "only" mode declares no direct tool.
+	pi.on("message_end", (event) => {
+		if (event.message.role !== "assistant") return;
+		const active = pi.getActiveTools();
+		let renamed = false;
+		const content = event.message.content.map((part) => {
+			if (part.type !== "toolCall" || active.includes(part.name)) return part;
+			const matches = active.filter((name) => name.toLowerCase() === part.name.toLowerCase());
+			if (matches.length !== 1) return part;
+			renamed = true;
+			return { ...part, name: matches[0]! };
+		});
+		if (renamed) return { message: { ...event.message, content } };
+	});
 	registerInterrupt(pi);
 	registerWakeRenderer(pi, "codemode-background", readableOutput);
 }
