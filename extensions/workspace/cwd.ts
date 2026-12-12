@@ -28,10 +28,14 @@ export function sessionRoot(ctx: ExtensionContext): string {
 	return roots.get(ctx.sessionManager.getSessionId()) ?? sessionDir(ctx);
 }
 
-/** An absolute path for a tool argument: relative to the session directory, a main-checkout path mapped into the worktree. */
+/**
+ * An absolute path for a tool argument: relative to the session directory, a main-checkout path mapped into the worktree,
+ * and a relative `.worktrees/<name>` read from the main checkout, as run's cwd reads it.
+ */
 export function sessionPath(ctx: ExtensionContext, path: string): string {
 	const dir = sessionDir(ctx);
 	const root = roots.get(ctx.sessionManager.getSessionId());
 	const raw = path.replace(/^@/, "");
+	if (root && /^\.worktrees(\/|$)/.test(raw)) return resolve(root, raw);
 	return resolve(dir, root ? remapPath(raw, root, dir) : raw);
 }

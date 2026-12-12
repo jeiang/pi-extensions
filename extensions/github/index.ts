@@ -1,13 +1,12 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify, stripVTControlCharacters } from "node:util";
 import type { AgentToolResult, ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { formatDuration } from "../turn-time/index.ts";
-import { sessionDir } from "../workspace/cwd.ts";
+import { sessionPath } from "../workspace/cwd.ts";
 import { readableJson } from "../workspace/readable.ts";
 import { registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
@@ -353,7 +352,7 @@ export default function (pi: ExtensionAPI) {
 		async execute(id, input: Params, signal, onUpdate, ctx): Promise<Result> {
 			// The schema already leaves these ops out; a call that reaches here some other way stops too.
 			if (!ops.includes(input.op)) throw new Error(`${input.op} changes GitHub, and a subagent only reads it.`);
-			const cwd = resolve(sessionDir(ctx), input.cwd ?? ".");
+			const cwd = sessionPath(ctx, input.cwd ?? ".");
 			// A missing cwd otherwise fails as a misleading "spawn gh ENOENT".
 			if (!existsSync(cwd)) throw new Error(`No directory ${cwd}`);
 			const target: Target = { cwd, repo: input.repo };
