@@ -47,6 +47,11 @@ test("completing the goal ends the run, and the goal does not resume on the next
 		.filter((entry) => entry.type === "custom" && entry.customType === "goal")
 		.pop() as { data?: { status?: string } } | undefined;
 	assert.equal(complete?.data?.status, "complete");
+	// The summary is the report the user reads, so it is drawn on its own rather than left in the tool result.
+	const card = branch
+		.filter((entry) => entry.type === "custom" && entry.customType === "goal-complete")
+		.pop() as { data?: { objective?: string; summary?: string } } | undefined;
+	assert.deepEqual(card?.data, { objective: "add the cache", summary: "cache written and tested" });
 });
 
 test("without a goal a response that only reports settles", async () => {
