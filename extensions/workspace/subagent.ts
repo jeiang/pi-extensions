@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Usage } from "@earendil-works/pi-ai";
-import { type AgentToolResult, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { type AgentToolResult, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { readSteps, renderSteps, todoFile } from "../plan/todo.ts";
 import { addUsage } from "../footer/cost.ts";
@@ -453,8 +453,9 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		// A level in the session's model replaces the agent's own.
 		return model ? { ...agent, model, thinking: parseModelSpec(model)?.level ? undefined : agent.thinking } : agent;
 	};
-	const params = Type.Object({
-		agent: Type.Optional(Type.String({ description: `One of: ${listed.map((agent) => agent.name).join(", ")}.` })),
+	/** The agents this session may run: a list without the ones the user turned off keeps the model from calling them. */
+	const paramsFor = (on: Agent[]) => Type.Object({
+		agent: Type.Optional(Type.String({ description: on.length > 0 ? `One of: ${on.map((agent) => agent.name).join(", ")}.` : "None: the user turned every agent off with /subagents." })),
 		task: Type.Optional(
 			Type.String({ description: "The whole assignment: the question, the file paths and facts you already have, and what to return. Leave it out when resume is given." }),
 		),
@@ -496,12 +497,16 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		isError: status === "failed",
 		structuredContent: { agent, status, answer: status === "background" ? "" : value, session },
 	});
+	const params = paramsFor(listed);
+	const describe = (on: Agent[]) =>
+		`Run one read-only child agent in this session's directory and get its final answer. Children never edit files. Put the file paths and facts you already have in the task. The child starts with the project instructions and nothing else. For several children, pass briefs in one call (or make several calls, or Promise.all in a script); at most ${limit} run at once and the rest wait. If the user interrupts, a running child moves to the background. A failed, timed-out, or aborted child names its session and what it last did; pass the session as resume, with the same agent, to continue it where it stopped. A child is stopped after ${timeoutSeconds}s (pass timeout: 0 to disable), so a stuck one wakes you instead of holding a slot. In Rex each child runs in a pane beside the session, where the user can watch it and type to it. A child may ask you a question: the call returns it (or you are woken with it) and send answers it. send also steers a running child. status lists running children, or with session returns a running child's progress or a finished child's answer; kill stops one by session. Scripts get { agent, status, answer, session }.\nAgents:\n${on.length > 0 ? on.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n") : "none: the user turned every agent off with /subagents."}`;
+	const snippet = (on: Agent[]) => `Delegate to a read-only child agent (${on.map((agent) => agent.name).join(", ") || "every one is off in this session"})`;
 
-	pi.registerTool({
+	const tool = defineTool({
 		name: "subagent",
 		label: "Subagent",
-		description: `Run one read-only child agent in this session's directory and get its final answer. Children never edit files. Put the file paths and facts you already have in the task. The child starts with the project instructions and nothing else. For several children, pass briefs in one call (or make several calls, or Promise.all in a script); at most ${limit} run at once and the rest wait. If the user interrupts, a running child moves to the background. A failed, timed-out, or aborted child names its session and what it last did; pass the session as resume, with the same agent, to continue it where it stopped. A child is stopped after ${timeoutSeconds}s (pass timeout: 0 to disable), so a stuck one wakes you instead of holding a slot. In Rex each child runs in a pane beside the session, where the user can watch it and type to it. A child may ask you a question: the call returns it (or you are woken with it) and send answers it. send also steers a running child. status lists running children, or with session returns a running child's progress or a finished child's answer; kill stops one by session. Scripts get { agent, status, answer, session }.\nAgents:\n${listed.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n")}`,
-		promptSnippet: `Delegate to a read-only child agent (${listed.map((agent) => agent.name).join(", ")})`,
+		description: describe(listed),
+		promptSnippet: snippet(listed),
 		parameters: params,
 		outputSchema,
 		async execute(id, input: Static<typeof params>, signal, onUpdate, ctx) {
@@ -656,11 +661,21 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			);
 		},
 	});
+	pi.registerTool(tool);
+	/** The agents the registered tool lists; it is registered again only when the session turns one off or on. */
+	let shown = listed;
+	const sync = (ctx: ExtensionContext) => {
+		const on = listed.filter((agent) => !agentOff(ctx, agent.name));
+		if (on.length === shown.length && on.every((agent, i) => agent === shown[i])) return;
+		shown = on;
+		pi.registerTool({ ...tool, description: describe(on), promptSnippet: snippet(on), parameters: paramsFor(on) });
+	};
 
 	let available: string[] = [];
 	// pi restores session state per branch, so the saved overrides are re-read on every branch change.
 	const restore = (_event: unknown, ctx: ExtensionContext) => {
 		restoreOverrides(ctx);
+		sync(ctx);
 		available = ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`);
 	};
 	pi.on("session_start", restore);
@@ -720,6 +735,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			} else if (named || !first) {
 				if (ctx.hasUI) await pick(ctx, named);
 			} else return ctx.ui.notify(`No agent "${first}"; known: ${agents.map((agent) => agent.name).join(", ")}.`, "error");
+			sync(ctx);
 			const running = [...children.values()].map((child) => `${child.id} ${child.agent} ${child.session} ${elapsed(Date.now() - child.started)}: ${child.progress.at(-1) ?? "starting"}`).join("\n") || "none";
 			ctx.ui.notify(
 				`Subagents: at most ${limit} at once, timeout ${timeoutSeconds}s\n${agents.map((agent) => `${agent.name}: ${stateOf(ctx, agent)}`).join("\n")}\nrunning:\n${running}\nwaiting: ${waiting.length}`,
