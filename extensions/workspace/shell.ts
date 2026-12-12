@@ -168,7 +168,7 @@ export function lastLines(output: string, lines: number, maxBytes?: number) {
 	return { content, truncated };
 }
 
-/** The known id a mistyped one is closest to, when one candidate alone is within a slip's distance. */
+/** The known id a mistyped one is closest to: one candidate alone within a slip's distance, else the one call id sharing its head before "|". */
 export function closestId(id: string, known: string[]): string | undefined {
 	let best: string | undefined;
 	let bestDistance = 4;
@@ -182,7 +182,11 @@ export function closestId(id: string, known: string[]): string | undefined {
 			tied = false;
 		} else if (distance === bestDistance) tied = true;
 	}
-	return tied ? undefined : best;
+	if (best && !tied) return best;
+	// A provider's tool call id runs to ninety characters; a model that garbles its tail still copies the head.
+	const head = id.includes("|") ? id.slice(0, id.indexOf("|") + 1) : undefined;
+	const sharing = head ? known.filter((candidate) => candidate !== id && candidate.startsWith(head)) : [];
+	return sharing.length === 1 ? sharing[0] : undefined;
 }
 
 /** ssh exits 255 for its own failures, so a host command that ends so may still run on the host. */
