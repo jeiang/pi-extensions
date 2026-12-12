@@ -96,6 +96,8 @@ interface Job {
 	written?: Promise<unknown>;
 	/** Set once a result reached the agent, so the exit wake-up is not sent too. */
 	claimed?: boolean;
+	/** Why the harness stopped it, written to the log in place of the bare abort. */
+	reason?: string;
 }
 
 const cwdParam = Type.Optional(
@@ -370,7 +372,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			})
 			.catch((error: Error) => {
 				job.status = controller.signal.aborted ? "killed" : "failed";
-				appendFileSync(log, `\n[shell] ${error.message}\n`);
+				appendFileSync(log, `\n[shell] ${job.reason ?? error.message}\n`);
 			})
 			.finally(() => {
 			job.ended = Date.now();
@@ -483,8 +485,9 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	};
 
 	/** Ends a job and the group it runs in; a pty's shell is its own session, out of reach of the outer tree kill. */
-	const stop = async (job: Job) => {
+	const stop = async (job: Job, reason: string) => {
 		if (job.status !== "running") return job.done;
+		job.reason ??= reason;
 		const pty = ptyPid(job);
 		if (pty !== undefined) {
 			try {
@@ -510,16 +513,15 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	};
 
 	pi.on("session_shutdown", async () => {
-		await Promise.all([...jobs.values()].filter((job) => job.status === "running").map(stop));
+		await Promise.all([...jobs.values()].filter((job) => job.status === "running").map((job) => stop(job, "killed: the session ended")));
 	});
 
 	/** The exit result with stdout and stderr apart, for a script to parse. */
-	const result = (job: Job, input: { command: string; tail?: number; check?: boolean; timeout?: number }) => {
+	const result = (job: Job, input: { command: string; tail?: number; check?: boolean }) => {
 		const base = finished(job, input.tail);
 		const stdout = job.stdout ?? readLog(job);
 		// `tail` is the agent's own cut; truncated says whether this output left out any of stdout.
 		const shown = input.tail === undefined ? truncateTail(stdout, { maxBytes: STRUCTURED_MAX_BYTES, maxLines: Number.MAX_SAFE_INTEGER }) : lastLines(stdout, input.tail, STRUCTURED_MAX_BYTES);
-		const killed = job.status === "killed" && input.timeout !== undefined ? `Killed after the ${input.timeout}s timeout.` : "";
 		const structuredContent: ShellResult = {
 			...shape(job, shown.content),
 			stderr: (job.stderr ?? "").slice(-STDERR_MAX_BYTES),
@@ -527,11 +529,10 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			wall_time_seconds: Math.round(((job.ended ?? Date.now()) - job.started) / 100) / 10,
 		};
 		if (input.check && (job.status !== "exited" || job.exitCode !== 0)) {
-			const why = job.status === "exited" ? `exit ${job.exitCode}` : killed || job.status;
+			const why = job.status === "exited" ? `exit ${job.exitCode}` : (job.reason ?? job.status);
 			throw new Error(`${why}: ${input.command}\n${`${shown.content}\n${job.stderr ?? ""}`.trim().slice(-2000)}\nlog: ${job.log}`);
 		}
-		const content = killed ? [{ type: "text" as const, text: `${base.content[0]?.text}\n${killed}` }] : base.content;
-		return { ...base, content, structuredContent };
+		return { ...base, structuredContent };
 	};
 
 	/** A job still running: what it printed so far and how to reach it. */
@@ -571,7 +572,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 					...(remoteStop ? { remoteStop } : {}),
 				});
 				if (input.timeout !== undefined) {
-					const timer = setTimeout(() => void stop(started), input.timeout * 1000);
+					const timer = setTimeout(() => void stop(started, `killed after the ${input.timeout}s timeout`), input.timeout * 1000);
 					void started.done.then(() => clearTimeout(timer));
 				}
 				return started;
@@ -595,7 +596,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 				unfollow();
 			}
 			if (why === "abort") {
-				await stop(job);
+				await stop(job, "killed: the call was cancelled");
 				return progress(job, "Cancelled.", input.tail);
 			}
 			if (why === "exit") return result(job, input);
@@ -656,7 +657,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			const job = findJob(input.job);
 			if (input.action === "kill") {
 				job.claimed = true;
-				await stop(job);
+				await stop(job, "killed by job kill");
 				return { ...text(summary(job)), structuredContent: shape(job, "") };
 			}
 			if (input.action === "write") {
