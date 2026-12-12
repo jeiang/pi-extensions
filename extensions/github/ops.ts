@@ -9,6 +9,7 @@ export const GITHUB_OPS = {
 	pr_close: "close it, with body as its comment",
 	pr_edit: "change its title, body, or base",
 	pr_ready: "mark a draft ready for review",
+	issue_create: "open an issue with title and body",
 	run_watch: "watch a commit's or PR's CI runs, failing fast with the failed log tail",
 	run_log: "a run's or job's log, filtered",
 	run_list: "recent runs",

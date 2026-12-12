@@ -178,6 +178,7 @@ const GH: Record<string, string> = {
 	"workflow run": "workflow_run({ workflow, ref, inputs })",
 	"repo create": "repo_create({ repo, push: true })",
 	"repo view": 'api({ path: "repos/{owner}/{repo}" })',
+	"issue create": "issue_create({ title, body })",
 };
 const GH_WRITES = /(^|\s)(-X|--method)[ =]?(POST|PATCH|PUT|DELETE)\b|(^|\s)(-f|-F|--field|--raw-field|--input)(\s|=|$)/i;
 

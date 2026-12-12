@@ -30,7 +30,7 @@ test("the splitter keeps quotes, heredoc bodies, substitutions, and redirections
 
 test("each rule fires on its habit and stays silent on the command that only looks like it", () => {
 	const cases: [Rule, string, string][] = [
-		["gh", "gh pr view 12 --json state", "gh issue create --title x"],
+		["gh", "gh pr view 12 --json state", "gh release create v1.0.0"],
 		["gh", "curl -sL https://raw.githubusercontent.com/cli/cli/trunk/README.md", "gh api repos/cli/cli/issues -f title=x"],
 		["pipe", "git log --oneline | head -5", "journalctl -u nginx | grep error | tail -5"],
 		["pipe", "npm test | tail -20", `echo "$PASSWORD" | docker login --password-stdin`],
