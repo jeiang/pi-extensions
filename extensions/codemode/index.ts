@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
-import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition, type ToolLoadout } from "@earendil-works/pi-coding-agent";
+import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { readableArgs, readableJson } from "../workspace/readable.ts";
 import { inBackground, registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
@@ -156,11 +156,6 @@ export function readableOutput(text: string): string {
 		.join("");
 }
 
-/** Script-only tools listed first in the codemode description; the rest follow in registration order. */
-const FIRST = ["run", "job", "read_text", "find", "ls", "tool_docs", "sleep"];
-/** Tools scripts seldom call: the description gives each one line, and describeTool() returns its declaration. */
-const UNLISTED = ["lsp", "substitute", "browser", "transfer", "source_check"];
-
 /** Captures the built-in codemode tool and re-registers it with the helpers and a guideline about writing programs. */
 export default function (pi: ExtensionAPI) {
 	// pi reads it on every call, so an explicit setting still wins.
@@ -181,33 +176,13 @@ export default function (pi: ExtensionAPI) {
 		promptGuidelines: [GUIDELINE],
 		prepareLoadout: original.prepareLoadout
 			? (loadout) => {
-					// A codemode tool activated by name, as a subagent's --tools list does, stays callable and is listed here, not declared.
+					// A codemode tool activated by name, as a subagent's --tools list does, stays callable and is listed in the codemode section, not declared.
 					const scriptOnly = loadout.declared.filter((tool) => loadout.getExposure(tool.name) === "codemode").map((tool) => tool.name);
-					// The description lists tools in this order until its budget runs out, so the ones scripts need most go first.
-					const rankOf = (name: string) => (FIRST.indexOf(name) + FIRST.length + 1) % (FIRST.length + 1);
-					// The built-in lists every callable tool in mode "only", and otherwise only those that are not declared.
-					const only = pi.getSettings().codemode?.mode === "only";
-					const unlisted = loadout.callable.filter((tool) => UNLISTED.includes(tool.name) && (only || loadout.getExposure(tool.name) !== "direct"));
-					const view: ToolLoadout = {
-						declared: loadout.declared.filter((tool) => !scriptOnly.includes(tool.name)),
-						callable: loadout.callable.filter((tool) => !unlisted.includes(tool)).sort((a, b) => rankOf(a.name) - rankOf(b.name)),
-						registered: loadout.registered,
-						getExposure: (name) => loadout.getExposure(name),
-						getNamespace: (name) => loadout.getNamespace(name),
-						getPromptGuidelines: (name) => loadout.getPromptGuidelines(name),
-					};
-					const result = original.prepareLoadout?.(view);
-					if (!result) return result;
-					const description = result.descriptions?.[original.name];
-					const index = unlisted.length
-						? `Not listed above and called the same way; \`await describeTool(name)\` returns a tool's parameters:\n${unlisted.map((tool) => `- tools.${tool.name}: ${tool.description.split(/(?<=[.!?])\s/)[0]}`).join("\n")}\n\n`
-						: "";
-					// The built-in hides the declaration of each direct tool it lists; one it no longer lists is hidden here.
-					const declared = unlisted.map((tool) => tool.name).filter((name) => only && loadout.declared.some((tool) => tool.name === name));
+					const result = original.prepareLoadout?.(loadout);
 					return {
 						...result,
-						...(description ? { descriptions: { ...result.descriptions, [original.name]: `${description}\n\n${index}${helpers(loadout.callable.map((tool) => tool.name))}` } } : {}),
-						hiddenDeclarations: [...new Set([...(result.hiddenDeclarations ?? []), ...scriptOnly, ...declared])],
+						descriptions: { ...result?.descriptions, [original.name]: `${original.description}\n\n${helpers(loadout.callable.map((tool) => tool.name))}` },
+						hiddenDeclarations: [...new Set([...(result?.hiddenDeclarations ?? []), ...scriptOnly])],
 					};
 				}
 			: undefined,

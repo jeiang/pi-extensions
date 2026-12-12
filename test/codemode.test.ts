@@ -23,15 +23,12 @@ const inactive = (pi: ExtensionAPI) =>
 /** Runs `code` as the first tool call; `then` is the second call, so a background script can finish meanwhile. */
 async function script(code: string, then?: Reply, settings: { codemode?: { mode?: "on" | "only"; inlineBudget?: number } } = {}, extra: ((pi: ExtensionAPI) => void)[] = []) {
 	const results: string[] = [];
-	let declared: string[] = [];
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "codemode-")));
 	const { session } = await createTestSession({
 		extensions: [
 			scriptedProviders((_m, context, i): Reply => {
 				const last = context.messages.at(-1);
 				if (last?.role === "toolResult") results.push(last.content.map((c) => (c.type === "text" ? c.text : "")).join("\n"));
-				// A system message carries the declarations the request adds.
-				if (i === 0) declared = context.messages.flatMap((message) => (message as { toolsAdded?: { name: string }[] }).toolsAdded ?? []).map((tool) => tool.name);
 				if (i === 0) return { tool: "codemode", args: { code } };
 				return i === 1 && then ? then : { text: "done" };
 			}, []),
@@ -48,7 +45,7 @@ async function script(code: string, then?: Reply, settings: { codemode?: { mode?
 	const description = session.state.tools.find((tool) => tool.name === "codemode")?.description ?? "";
 	const woken = session.messages.flatMap((m) => (m.role === "custom" && typeof m.content === "string" ? [m.content] : []));
 	session.dispose();
-	return { result: results[0] ?? "", description, woken, declared };
+	return { result: results[0] ?? "", description, woken };
 }
 
 test("an @options line without timeout_ms keeps its fields on one line", async () => {
@@ -161,22 +158,4 @@ test("a command does not inherit the marks of the subagent that runs it", async 
 	} finally {
 		for (const name of Object.keys(marks)) delete process.env[name];
 	}
-});
-
-test("a seldom-used tool gets one line instead of its declaration, and still runs", async () => {
-	const roomy = { codemode: { inlineBudget: 100_000 } };
-	const on = await script(`return typeof tools.substitute;`, undefined, roomy);
-	assert.match(on.description, /### `run`/);
-	assert.doesNotMatch(on.description, /### `(substitute|transfer)`/);
-	assert.match(on.description, /`await describeTool\(name\)` returns a tool's parameters:\n- tools\.substitute: Regex replace across files[^\n]*\n- tools\.transfer: Copy a file or directory[^\n]*\n\nHelpers defined in every script/);
-	assert.match(on.result, /Script completed[\s\S]*function/);
-
-	// With every tool reached through scripts, an unlisted direct tool must not come back as a declaration.
-	const lsp = (pi: ExtensionAPI) =>
-		pi.registerTool({ name: "lsp", label: "lsp", description: "Language-server navigation. More.", parameters: Type.Object({}), execute: async () => ({ content: [{ type: "text", text: "found" }], details: undefined }) });
-	const only = await script(`return await tools.lsp({});`, undefined, { codemode: { mode: "only", inlineBudget: 100_000 } }, [lsp]);
-	assert.match(only.description, /- tools\.lsp: Language-server navigation\.\n/);
-	assert.doesNotMatch(only.description, /### `lsp`/);
-	assert.ok(!only.declared.includes("lsp") && only.declared.includes("codemode"), only.declared.join(","));
-	assert.match(only.result, /Script completed[\s\S]*found/);
 });
