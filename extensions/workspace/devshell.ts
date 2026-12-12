@@ -140,6 +140,15 @@ export async function direnvAllowed(dir: string): Promise<boolean> {
 	}
 }
 
+/**
+ * `nix develop --ignore-environment` gives a shellHook only the devshell's PATH, so git-hooks.nix unlinked a stale
+ * .pre-commit-config.yaml and then failed to run nix-store to link the new one; nix's own directory stays on PATH.
+ */
+function captureEnv(): { keep: string[]; env: NodeJS.ProcessEnv } {
+	const nix = (process.env.PATH ?? "").split(":").find((dir) => dir && existsSync(join(dir, "nix-store")));
+	return nix ? { keep: ["--keep-env-var", "PATH"], env: { ...process.env, PATH: nix } } : { keep: [], env: process.env };
+}
+
 /** The devshell governing `cwd`; `name` picks a named devshell of its flake (`nix develop .#<name>`). */
 export async function resolveDevshell(cwd: string, name?: string): Promise<Devshell | undefined> {
 	const root = findRoot(cwd);
@@ -152,7 +161,8 @@ export async function resolveDevshell(cwd: string, name?: string): Promise<Devsh
 		if (!has("flake.nix")) throw new Error(`${root} has no flake.nix, so it has no devshell ${name}.`);
 		const key = fingerprint(root, ["flake.nix", "flake.lock"]);
 		const env = await cached(`flake-develop-${name}-${key}`, async () => {
-			const { stdout } = await run("nix", ["develop", `.#${name}`, "--ignore-environment", "--command", "env", "-0"], { cwd: root, maxBuffer: 64 * 1024 * 1024 });
+			const { keep, env } = captureEnv();
+			const { stdout } = await run("nix", ["develop", `.#${name}`, "--ignore-environment", ...keep, "--command", "env", "-0"], { cwd: root, env, maxBuffer: 64 * 1024 * 1024 });
 			return fromNulEnv(stdout);
 		});
 		return { root, kind: "flake", env };
@@ -169,7 +179,8 @@ export async function resolveDevshell(cwd: string, name?: string): Promise<Devsh
 		const key = fingerprint(root, ["flake.nix", "flake.lock"]);
 		// print-dev-env leaves the environment as it was before shellHook; nix develop runs the hook.
 		const env = await cached(`flake-develop-${key}`, async () => {
-			const { stdout } = await run("nix", ["develop", "--ignore-environment", "--command", "env", "-0"], { cwd: root, maxBuffer: 64 * 1024 * 1024 });
+			const { keep, env } = captureEnv();
+			const { stdout } = await run("nix", ["develop", "--ignore-environment", ...keep, "--command", "env", "-0"], { cwd: root, env, maxBuffer: 64 * 1024 * 1024 });
 			return fromNulEnv(stdout);
 		});
 		return { root, kind: "flake", env };
@@ -177,8 +188,10 @@ export async function resolveDevshell(cwd: string, name?: string): Promise<Devsh
 	if (has("shell.nix")) {
 		const key = fingerprint(root, ["shell.nix"]);
 		const env = await cached(`shellnix-develop-${key}`, async () => {
-			const { stdout } = await run("nix", ["develop", "--ignore-environment", "-f", join(root, "shell.nix"), "--command", "env", "-0"], {
+			const { keep, env } = captureEnv();
+			const { stdout } = await run("nix", ["develop", "--ignore-environment", ...keep, "-f", join(root, "shell.nix"), "--command", "env", "-0"], {
 				cwd: root,
+				env,
 				maxBuffer: 64 * 1024 * 1024,
 			});
 			return fromNulEnv(stdout);
