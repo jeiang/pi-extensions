@@ -184,10 +184,11 @@ export function createCheck(config: CheckConfig, instructions: string) {
 		});
 
 		/**
-		 * Asks the first target that answers, sending the agent's system prompt and transcript the first time and only
-		 * what is new afterwards. `usage` covers every attempt, failed ones included.
+		 * Asks the first target that answers, each with its own timeout, sending the agent's system prompt and transcript the
+		 * first time and only what is new afterwards. `usage` covers every attempt, failed ones included; `missed` says why
+		 * each target before the answer gave none.
 		 */
-		const ask = async (ctx: ExtensionContext, request: string, signal?: AbortSignal): Promise<{ answer?: string; usage?: Usage }> => {
+		const ask = async (ctx: ExtensionContext, request: string, signal?: AbortSignal): Promise<{ answer?: string; usage?: Usage; missed: string[] }> => {
 			const prompt = ctx.getSystemPrompt();
 			const context = convertToLlm(buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId()).messages);
 			const fresh = !seen || seen.prompt !== prompt || context.length < seen.count || context[seen.count - 1]?.timestamp !== seen.last;
@@ -201,12 +202,14 @@ export function createCheck(config: CheckConfig, instructions: string) {
 				.filter(Boolean)
 				.join("\n\n");
 			const user: Message = { role: "user", content: question, timestamp: Date.now() };
-			const timeout = AbortSignal.timeout(timeoutMs);
-			const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 			let usage: Usage | undefined;
+			const missed: string[] = [];
 			for (const target of order(ctx)) {
 				const model = ctx.modelRegistry.find(target.provider, target.id);
 				if (!model) continue;
+				// One budget per model, so a slow first model leaves the next one its own turn.
+				const timeout = AbortSignal.timeout(timeoutMs);
+				const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 				const result = await ctx.modelRegistry
 					.streamSimple(
 						model,
@@ -215,14 +218,17 @@ export function createCheck(config: CheckConfig, instructions: string) {
 					)
 					.result();
 				usage = addUsage(usage, result.usage);
-				if (combined.aborted) return { usage };
+				if (signal?.aborted) return { usage, missed };
 				// An empty answer is no answer: counting it as one would report a clean review of a plan nobody read.
-				if (result.stopReason === "error" || !answerText(result).trim()) continue;
+				if (timeout.aborted || result.stopReason === "error" || !answerText(result).trim()) {
+					missed.push(`${format(target)} ${timeout.aborted ? `gave no answer within ${timeoutMs / 1000} s` : (result.errorMessage ?? "answered with nothing")}`);
+					continue;
+				}
 				history = [...history, user, result];
 				seen = { prompt, count: context.length, last: context.at(-1)?.timestamp };
-				return { answer: answerText(result), usage };
+				return { answer: answerText(result), usage, missed };
 			}
-			return { usage };
+			return { usage, missed };
 		};
 
 		pi.on("input", () => {
@@ -294,8 +300,9 @@ export function createCheck(config: CheckConfig, instructions: string) {
 					return { content: review.result.content, details: undefined, isError: review.isError };
 				}
 				if (!input.question) throw new Error("check needs a question, a goal, or findings.");
-				const { answer, usage } = await ask(ctx, `Question: ${input.question}`, signal);
-				return { content: [{ type: "text", text: answer ?? "The checker did not answer (every model failed or timed out)." }], details: undefined, usage };
+				const { answer, usage, missed } = await ask(ctx, `Question: ${input.question}`, signal);
+				const none = missed.length > 0 ? `The checker did not answer: ${missed.join("; ")}.` : "The checker did not answer: no configured model is available.";
+				return { content: [{ type: "text", text: answer ?? none }], details: undefined, usage };
 			},
 		});
 	};
