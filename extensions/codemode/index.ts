@@ -10,6 +10,9 @@ import { registerWakeRenderer } from "../workspace/wake.ts";
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
 /** The deadline of a script that waits: past pr_watch's hour, so the wait's own timeout returns its result before the script dies. */
 const WAIT_TIMEOUT_MS = 65 * 60_000;
+/** pi's default of two workers lets background scripts that wait on long jobs starve the foreground. */
+const WORKERS = "4";
+const workers = () => process.env.PI_CODEMODE_MAX_WORKERS ?? WORKERS;
 /** A call that waits on CI, a job, or a child. */
 const WAITS = /\b(pr_watch|run_watch)\b|\.wait\(|["']wait["']|\btools\.subagent\b/;
 
@@ -53,7 +56,7 @@ function helpers(callable: string[]): string {
 - settle(promises) → each value, or "Error: …". mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 - The sandbox declares ${HELPER_NAMES.slice(0, -1).join(", ")}, and ${HELPER_NAMES.at(-1)}: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
 A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it calls pr_watch, run_watch, a job wait, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
-A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. It holds one of two script workers until it ends.
+A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. It holds one of ${workers()} script workers until it ends.
 
 The script is the program; a command runs one external program:
 - One program per run(). Independent commands go in separate calls under settle(), so each keeps its own exit code and output and one failure does not hide the rest.
@@ -160,6 +163,8 @@ const UNLISTED = ["lsp", "substitute", "browser", "transfer", "source_check"];
 
 /** Captures the built-in codemode tool and re-registers it with the helpers and a guideline about writing programs. */
 export default function (pi: ExtensionAPI) {
+	// pi reads it on every call, so an explicit setting still wins.
+	process.env.PI_CODEMODE_MAX_WORKERS ??= WORKERS;
 	let builtin: ToolDefinition | undefined;
 	const capture = new Proxy(pi, {
 		get(target, key) {
