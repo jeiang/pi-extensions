@@ -369,6 +369,8 @@ const worktreeParams = Type.Object({
 					if (!input.name) throw new Error(`${input.action} needs a name.`);
 					const next = input.action === "create" ? await createWorktree(root, input.name) : await enterWorktree(root, input.name);
 					switchTo(ctx, next);
+					// A repository that had no commits when the session started is guarded too, once the session works in worktrees.
+					guarded = true;
 					if (input.action === "create") await fastForwardMain(root, next.base);
 					return text(`Now in worktree ${next.path} on branch ${next.branch} (from ${next.base} at ${next.commit}). All paths resolve there; the main checkout stays untouched.`);
 				}

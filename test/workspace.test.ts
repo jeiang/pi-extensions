@@ -40,6 +40,24 @@ async function session(cwd: string, replies: Reply[]) {
 const toolResults = (s: Awaited<ReturnType<typeof session>>["session"]) =>
 	s.messages.flatMap((m) => (m.role === "toolResult" ? [m.content.map((c) => (c.type === "text" ? c.text : "")).join("")] : []));
 
+test("a repository with no commits at session start is guarded once a worktree was used", async () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "ws-fresh-")));
+	execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+	writeFileSync(join(dir, "README"), "hi\n");
+	const { session: s } = await session(dir, [
+		{ tool: "write", args: { path: "early.txt", content: "allowed\n" } },
+		{ tool: "run", args: { command: "git add -A && git -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false commit -qm init" } },
+		{ tool: "worktree", args: { action: "create", name: "feature" } },
+		{ tool: "worktree", args: { action: "exit" } },
+		{ tool: "write", args: { path: "late.txt", content: "blocked\n" } },
+	]);
+	await s.prompt("start the project");
+	s.dispose();
+	assert.equal(readFileSync(join(dir, "early.txt"), "utf8"), "allowed\n");
+	assert.match(toolResults(s).at(-1) ?? "", /worktree tool first/);
+	assert.equal(existsSync(join(dir, "late.txt")), false);
+});
+
 test("writes to the main checkout are blocked until a worktree exists, then land in it", async () => {
 	const dir = repo();
 	const { session: s } = await session(dir, [
