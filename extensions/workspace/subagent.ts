@@ -72,6 +72,10 @@ export interface ChildMode {
 	pane?: { trusted: boolean };
 	/** Gives the child `ask_parent`. */
 	ask?: boolean;
+	/** Starts the child from this session file, with the branch's whole thread as its history. */
+	fork?: string;
+	/** One more system prompt for this run, after the agent's own. */
+	extraPrompt?: string;
 }
 
 /** Arguments of the `pi` child for `agent`. `subagent` stays out of the child, so children cannot nest. */
@@ -85,12 +89,14 @@ export function childArgs(agent: Agent, task: string, sessionDir: string | undef
 		"-ne",
 		...agent.extensions.flatMap((path) => ["-e", path]),
 		...(agent.prompt ? ["--append-system-prompt", agent.prompt] : []),
+		...(mode.extraPrompt ? ["--append-system-prompt", mode.extraPrompt] : []),
 		...(agent.inheritProjectContext ? [] : ["-nc"]),
-		...(sessionDir ? ["--session-dir", sessionDir] : ["--no-session"]),
+		// pi refuses --fork with --no-session, so a fork must be saved even without a directory of its own.
+		...(sessionDir ? ["--session-dir", sessionDir] : mode.fork ? [] : ["--no-session"]),
+		...(mode.fork ? ["--fork", mode.fork] : []),
 		// pi reopens the existing transcript for this id, so a resumed child continues where it stopped.
 		...(sessionId ? ["--session-id", sessionId] : []),
-		"--",
-		task,
+		...(task ? ["--", task] : []),
 	];
 }
 /** Whether `dir` holds the transcript of child session `id`; pi names it `<timestamp>_<id>.jsonl`. */
@@ -160,7 +166,7 @@ export function sessionDigest(entries: Entry[], question: string, sessionFile?: 
 	}
 	const files = [...new Set(calls.flatMap((call) => pathsOf(call.input)))].slice(-15);
 	if (files.length > 0) parts.push(`Files touched:\n${files.join("\n")}`);
-	parts.push(`Answer this from the working directory. You cannot see the session's transcript.\n\n${question}`);
+	parts.push(`Answer this from the working directory, reading the files named above. You cannot see the session's transcript.\n\n${question}`);
 	return parts.join("\n\n");
 }
 
@@ -745,20 +751,41 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	});
 
 	pi.registerCommand("btw", {
-		description: "Ask a side question about this session's state. It runs on a small model in a throwaway session, and nothing it reads or says enters this conversation.",
+		description: "Open a read-only side session in a pane, forked from this one, to ask it questions; nothing it reads or says enters this conversation.",
 		handler: async (args, ctx) => {
 			const question = args.trim();
-			if (!question) return ctx.ui.notify("Usage: /btw <question>", "error");
 			if (!agents.some((candidate) => candidate.name === "btw")) return ctx.ui.notify("No btw agent in the agents directory.", "error");
 			if (agentOff(ctx, "btw")) return ctx.ui.notify("btw is off for this session; /subagents btw on turns it back on.", "error");
-			const scout = prepared(ctx, "btw");
-			ctx.ui.setStatus("btw", "thinking");
+			const btw = prepared(ctx, "btw");
+			const parent = ctx.sessionManager.getSessionFile();
+			const host = hostBlock();
+			if (!host || !parent) {
+				if (!question) return ctx.ui.notify("Usage: /btw <question>; follow-ups need a Rex pane and a saved session.", "error");
+				ctx.ui.setStatus("btw", "thinking");
+				try {
+					const outcome = await run(btw, sessionDigest(ctx.sessionManager.getBranch() as Entry[], question, parent), undefined, randomUUID(), undefined, {}, 120);
+					pi.appendEntry("btw", { question, answer: outcome.text });
+					ctx.ui.notify(outcome.text, outcome.failed ? "error" : "info");
+				} finally {
+					ctx.ui.setStatus("btw", undefined);
+				}
+				return;
+			}
+			const session = randomUUID();
+			const link = join(ctx.sessionManager.getSessionDir(), "btw", ctx.sessionManager.getSessionId(), `${session}.link`);
+			mkdirSync(link, { recursive: true });
+			const events = eventsFile(link);
+			writeFileSync(events, "");
+			const cwd = options.cwd();
+			const side = `This pane is a read-only side session, forked from the main session when it opened: the messages above are its thread. The main session's transcript, newest last, is ${parent}; read its end for anything the main session did after the fork. This conversation stays here and never enters the main session.`;
+			const argv = ["pi", ...childArgs(btw, question, ctx.sessionManager.getSessionDir(), session, { pane: { trusted: ctx.isProjectTrusted() }, fork: parent, extraPrompt: side })];
 			try {
-				const outcome = await run(scout, sessionDigest(ctx.sessionManager.getBranch() as Entry[], question, ctx.sessionManager.getSessionFile()), undefined, randomUUID(), undefined, {}, 120);
-				pi.appendEntry("btw", { question, answer: outcome.text });
-				ctx.ui.notify(outcome.text, outcome.failed ? "error" : "info");
-			} finally {
-				ctx.ui.setStatus("btw", undefined);
+				// This pane outlives the command and the user closes it whenever, so it must not join the column subagent panes tile in.
+				(await openPane(host, link, `btw: ${question.split("\n")[0]?.slice(0, 40) || "side session"}`, cwd, argv, await options.env(cwd), events, { focus: true })).release();
+				pi.appendEntry("btw", { question, session });
+				ctx.ui.notify(`Opened btw session ${session} in a pane.`, "info");
+			} catch (error) {
+				ctx.ui.notify(`Could not open a btw pane: ${error instanceof Error ? error.message : String(error)}`, "error");
 			}
 		},
 	});

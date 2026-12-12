@@ -495,6 +495,17 @@ test("subagent arguments keep the child to its agent's model, tools, and extensi
 	assert.deepEqual(childArgs(plain, "t", undefined), ["--mode", "json", "-p", "--exclude-tools", "subagent", "-ne", "--no-session", "--", "t"]);
 	// A session id reopens that transcript, which is what resuming a stopped child needs.
 	assert.deepEqual(childArgs(scout, "go on", "/s", "0190-abc").slice(-4), ["--session-id", "0190-abc", "--", "go on"]);
+	// A btw pane forks this session and adds its own instructions; the thread is already there, so no task.
+	assert.deepEqual(
+		childArgs(scout, "", "/s", "0190-btw", { pane: { trusted: true }, fork: "/s/parent.jsonl", extraPrompt: "Side session." }),
+		[
+			"--approve", "--model", "chain/light", "--tools", "read,shell", "-ne", "-e", join(homedir(), "x/chains"), "-e", "/abs/guards",
+			"--append-system-prompt", "You explore.", "--append-system-prompt", "Side session.", "-nc",
+			"--session-dir", "/s", "--fork", "/s/parent.jsonl", "--session-id", "0190-btw",
+		],
+	);
+	// pi refuses --fork with --no-session.
+	assert.ok(!childArgs(plain, "", undefined, "0190-btw", { fork: "/p.jsonl" }).includes("--no-session"));
 });
 
 test("a child session is found by the id pi put in its transcript's name", () => {
