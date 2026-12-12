@@ -49,8 +49,13 @@ export interface Pane {
 	release: () => void;
 }
 
-/** Runs `argv` in a new pane right of `host`, or under the last pane opened here, without taking focus; past `TILED` children it floats the pane, minimized, at the bottom right. */
-export async function openPane(host: string, link: string, label: string, cwd: string, argv: string[], env: NodeJS.ProcessEnv, events: string): Promise<Pane> {
+export interface PaneOptions {
+	/** Takes the keyboard when the pane opens, for a child the user is meant to type into. */
+	focus?: boolean;
+}
+
+/** Runs `argv` in a new pane right of `host`, or under the last pane opened here, without taking focus unless `options.focus` asks; past `TILED` children it floats the pane, minimized, at the bottom right. */
+export async function openPane(host: string, link: string, label: string, cwd: string, argv: string[], env: NodeJS.ProcessEnv, events: string, options: PaneOptions = {}): Promise<Pane> {
 	const { session_id: session, block: { window_id: window } } = JSON.parse(await rex(["block", "inspect", host, "--json"])) as { session_id: string; block: { window_id: string } };
 	const file = join(link, "launch.sh");
 	const launch = launchScript(argv, env, events);
@@ -66,7 +71,7 @@ export async function openPane(host: string, link: string, label: string, cwd: s
 			direction: anchor === host ? "horizontal" : "vertical",
 			side: "after",
 			ratio: anchor === host ? MAIN : 0.5,
-			focus: false,
+			focus: options.focus ?? false,
 			layout,
 		});
 	// Each split halves the pane above it, so even out the column once the child is in it.
