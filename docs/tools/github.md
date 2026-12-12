@@ -29,6 +29,7 @@ await tools.github.api({ path: "https://api.github.com/repos/cli/cli/releases", 
 
 ## Errors
 - "must first push": pass push: true.
+- "Permission denied (publickey)" on a push: the error says when the ssh agent refuses connections or holds no keys; only the user can open or unlock it.
 - Transient GitHub errors retry on their own; a write retries only after checking it did not happen, and issue_create, which cannot check, does not retry.
 - run_log falls back to each job's log from the jobs API when gh truncates a run's log.
 - pr_merge makes a merge commit unless method says squash. It has no rebase: GitHub re-creates rebased commits and cannot sign them.

@@ -207,6 +207,23 @@ async function ghRun(target: Target, args: string[], write?: { settled?: () => P
 	}
 }
 
+/**
+ * A push that ssh refused for want of a key, with the state of the ssh agent when that is the cause: an agent
+ * that refuses connections or holds no keys is the user's to open or unlock, and the push cannot work around it.
+ */
+async function withAgentState(error: unknown): Promise<unknown> {
+	const text = `${(error as { stderr?: string }).stderr ?? ""}\n${(error as Error).message}`;
+	const socket = process.env.SSH_AUTH_SOCK;
+	if (!/Permission denied \(publickey\)/.test(text) || !socket) return error;
+	// ssh-add -l exits 1 when the agent holds no keys and 2 when it cannot reach the agent.
+	const code = await run("ssh-add", ["-l"], { timeout: 5000 }).then(
+		() => 0,
+		(failure: { code?: number }) => failure.code,
+	);
+	const state = code === 2 ? "refuses connections: the app that provides it may be closed or locked" : code === 1 ? "holds no keys" : undefined;
+	return state ? new Error(`${(error as Error).message.trim()}\nThe ssh agent at ${socket} ${state}. Ask the user to open or unlock it, then push again.`, { cause: error }) : error;
+}
+
 async function gh<T>(target: Target, args: string[]): Promise<T> {
 	return JSON.parse((await ghRun(target, args)).stdout) as T;
 }
@@ -377,7 +394,10 @@ export default function (pi: ExtensionAPI) {
 					return view(input.pr);
 				}
 				case "pr_create": {
-					if (input.push) await run("git", ["push", "-u", "origin", input.head ?? "HEAD"], { cwd });
+					if (input.push)
+						await run("git", ["push", "-u", "origin", input.head ?? "HEAD"], { cwd }).catch(async (error: unknown) => {
+							throw await withAgentState(error);
+						});
 					const args = ["pr", "create", ...(input.title ? ["--title", input.title, "--body", input.body ?? ""] : ["--fill-first", ...(input.body !== undefined ? ["--body", input.body] : [])])];
 					if (input.base) args.push("--base", input.base);
 					if (input.head) args.push("--head", input.head);
@@ -508,7 +528,9 @@ export default function (pi: ExtensionAPI) {
 					const name = need("repo") as string;
 					// repo names the new repository here, so the run must not carry GH_REPO for an existing one.
 					const args = ["repo", "create", name, "--source", cwd, `--${input.visibility ?? "private"}`, ...(input.push ? ["--push"] : [])];
-					const { stdout, stderr } = await ghRun({ cwd }, args, {});
+					const { stdout, stderr } = await ghRun({ cwd }, args, {}).catch(async (error: unknown) => {
+						throw await withAgentState(error);
+					});
 					const output = `${stdout}${stderr}`.trim() || `Created ${name}.`;
 					return reply(op, `${output}\nPass repo: "${name}" to the other ops.`, { output });
 				}
