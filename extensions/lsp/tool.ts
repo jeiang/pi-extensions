@@ -92,7 +92,10 @@ type Located = { route: Route; client: LspClient; path: string; uri: string; tex
 /** The first server for the file whose capabilities pass `supports`, synced with the file on disk. */
 async function open(service: Service, path: string, supports: (client: LspClient) => unknown, what: string): Promise<Located> {
 	const routes = service.routes(path);
-	if (routes.length === 0) throw new Error(`No language server is configured for ${displayPath(path, service.cwd)}.`);
+	if (routes.length === 0)
+		throw new Error(
+			`No language server covers ${displayPath(path, service.cwd)}: none is configured for its language, or the file lies outside every project root a server runs in, as a standard library does. Grep for the declaration and read those lines instead.`,
+		);
 	const errors: string[] = [];
 	for (const route of routes) {
 		try {

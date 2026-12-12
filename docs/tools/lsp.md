@@ -18,7 +18,7 @@ await tools.lsp.rename({ apply: true, token: preview.token });
 ```
 
 ## Errors
-- No language server is configured for a file: settings.json lsp.servers has no entry for its extension.
+- No language server covers a file: settings.json lsp.servers has no entry for its extension, or the file lies outside every project root a server runs in, such as a standard library in the nix store. Grep for the declaration and read its lines.
 - apply refuses when a file changed since the preview; preview again.
 - A server that fails to start is retried after a backoff; /lsp restart retries at once.
 
