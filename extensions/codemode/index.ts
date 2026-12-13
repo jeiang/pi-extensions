@@ -4,7 +4,7 @@ import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition } from 
 import { readableArgs, readableJson } from "../workspace/readable.ts";
 import { inBackground, registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { sessionDir } from "../workspace/cwd.ts";
-import { claimed, runScript, trackJob, workerStatus } from "../workspace/jobs.ts";
+import { onCompletion, runScript, trackJob, workerStatus } from "../workspace/jobs.ts";
 import { HELPER_NAMES } from "./names.ts";
 import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
 
@@ -187,20 +187,14 @@ export default function (pi: ExtensionAPI) {
 		execute: async (id, params: { code: string }, signal, onUpdate, ctx) => {
 			const owner = ctx.sessionManager.getSessionId();
 			const background = /^\/\/ @background[^\n]*\n/.exec(params.code);
-			// The wake waits a moment, so a job wait that returned the result claims it first.
-			const wake = (content: string, error: boolean) =>
-				setTimeout(() => {
-					if (!shutdown.signal.aborted && !claimed(owner, id)) sendWake(pi, "codemode-background", content, { error });
-				}, 200);
 			// A script that returns a read image part would inline its base64 into the result; the note keeps the tokens for the work.
 			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? elideImages(part.text) : "")).join("");
 			const cwd = sessionDir(ctx);
 			const report = (script: ReturnType<typeof original.execute>, kill?: () => void) => {
-				trackJob(owner, id, "script", "codemode script", cwd, script.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
-				void script.then(
-					(result) => wake(`Background script ${id} finished:\n${outputOf(result)}`, Boolean(result.isError)),
-					(error: Error) => wake(`Background script ${id} failed: ${error.message}`, true),
-				);
+				const job = trackJob(owner, id, "script", "codemode script", cwd, script.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
+				onCompletion(job, () => {
+					if (!shutdown.signal.aborted) sendWake(pi, "codemode-background", `Background script ${id} ${job.status === "done" ? "finished" : "failed"}:\n${job.result}`, { error: job.status !== "done" });
+				});
 			};
 			const spill = spillDir(ctx);
 			const methods = opMethods(pi.getAllTools());
@@ -214,14 +208,14 @@ export default function (pi: ExtensionAPI) {
 				);
 				if ("value" in outcome) return { ...outcome.value, content: outcome.value.content.map((part) => (part.type === "text" ? { ...part, text: elideImages(part.text) } : part)) };
 				report(outcome.background);
-				return { content: [{ type: "text", text: `The user interrupted; script ${id} moved to the background and you are woken with its result.` }], details: undefined };
+				return { content: [{ type: "text", text: `The user interrupted; script ${id} moved to the background and you are woken with its result.` }], details: undefined, structuredContent: { job: id, status: "running" } };
 			}
 			// A background script outlives its tool call, so only session shutdown or a job kill cancels it.
 			const own = new AbortController();
 			const script = runScript(true, async () => original.execute(id, { code: withPrelude(params.code.slice(background[0].length), spill, methods) }, AbortSignal.any([own.signal, shutdown.signal]), undefined, ctx));
 			inBackground(id, script);
 			report(script, () => own.abort());
-			return { content: [{ type: "text", text: `Started script ${id} in the background; you are woken with its result, or job waits on it as ${id}.` }], details: undefined };
+			return { content: [{ type: "text", text: `Started script ${id} in the background; you are woken with its result, or job waits on it as ${id}.` }], details: undefined, structuredContent: { job: id, status: "running" } };
 		},
 	});
 	const shutdown = new AbortController();

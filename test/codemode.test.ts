@@ -166,14 +166,15 @@ return [grouped[0][0], grouped.length, median([1, 2, 3, 4]), (await get("small")
 });
 
 test("job status exposes command identity; read is incremental and wait returns the final output", async () => {
-	const r = await script(`const h = await run("echo ready; sleep 0.2; echo end", {wait_on:"ready"});
+	const r = await script(`const h = await run("echo ready; sleep 0.2; echo end; echo warning >&2", {wait_on:"ready"});
 const {jobs,workers} = await tools.job.status({job:h.job});
 const final = await h.wait();
 const delta = await h.read();
 const empty = await h.read();
 return [jobs[0].id === h.job, jobs[0].kind, !!jobs[0].cwd, jobs[0].cancellable,
- workers.active > 0, final.output_kind, final.output.trim(), delta.output_kind, delta.output.trim(), empty.output];`);
-	assert.match(r.result, /\[true,"command",true,true,true,"final","ready\\nend","incremental","end",""\]/);
+ workers.active > 0, final.output_kind, final.output.trim(), delta.output_kind, delta.output.trim(), empty.output,
+ final.stderr.trim(), delta.stderr.trim(), empty.stderr ?? ""];`);
+	assert.match(r.result, /\[true,"command",true,true,true,"final","ready\\nend","incremental","end","","warning","warning",""\]/);
 });
 
 test("excess background scripts leave the last worker free for a foreground request", async () => {

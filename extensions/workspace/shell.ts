@@ -13,7 +13,7 @@ import {
 import { promisify } from "node:util";
 import { type Static, Type } from "typebox";
 import { editDistance } from "./distance.ts";
-import { type JobState, type Task, type TrackedJob, jobInfo, registerJob, releaseJobs, trackedJob, trackedJobs, workerStatus } from "./jobs.ts";
+import { type JobState, type Task, type TrackedJob, jobInfo, onCompletion, registerJob, releaseJobs, trackedJob, trackedJobs, workerStatus } from "./jobs.ts";
 import { registerWakeRenderer, sendWake } from "./wake.ts";
 
 /** A wait with no bound of its own returns after this many seconds; the job keeps running. */
@@ -77,6 +77,7 @@ export interface Job extends JobState {
 	cursor: number;
 	/** End of stdout in the log, before stderr is appended. */
 	stdoutBytes?: number;
+	stderrRead?: boolean;
 	stderr?: string;
 	/** A tty job's shell writes its pid here; it is the session `script`(1) made. */
 	pidFile?: string;
@@ -285,7 +286,6 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		...(job.exitCode !== undefined ? { exit_code: job.exitCode } : {}),
 		log: job.log,
 		output,
-		...(job.stderr ? { stderr: job.stderr.slice(-STDERR_MAX_BYTES) } : {}),
 	});
 	const finished = (job: Job, lines?: number) => {
 		const output = view(readLog(job), lines);
@@ -297,7 +297,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		const structuredContent: ShellResult = {
 			...shape(job, shown.content),
 			output_kind: "final",
-			stderr: (job.stderr ?? "").slice(-STDERR_MAX_BYTES),
+			stderr: job.stderr ?? "",
 			truncated: shown.truncated,
 			wall_time_seconds: Math.round(((job.ended ?? Date.now()) - job.started) / 100) / 10,
 		};
@@ -393,6 +393,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 				job.stderr += `\n${LOST}\n`;
 			}
 			if (job.stderr.trim()) appendFileSync(log, `\n[stderr]\n${job.stderr}`);
+			job.stderr = job.stderr.slice(-STDERR_MAX_BYTES);
 			if (partial) emit(partial.replace(/\r$/, ""));
 			if (job.stdin !== undefined) closeSync(job.stdin);
 			job.stdin = undefined;
@@ -456,21 +457,21 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		void job.done.then(() => job.listeners.delete(onLine));
 	};
 
-	// The wake waits a moment, so a job wait that returned this exit claims it first and no duplicate arrives.
-	const reportExit = (job: Job) =>
-		void job.done.then(() =>
-			setTimeout(() => {
-				if (job.status === "killed" || job.claimed) return;
-				const failed = job.status !== "exited" || job.exitCode !== 0;
-				wake(`Job finished: ${summary(job)}\nLast lines:\n${tail(readLog(job))}`, failed);
-			}, 200),
-		);
+	const reportExit = (job: Job) => onCompletion(job, () => {
+		if (job.status === "killed") return;
+		wake(`Job finished: ${summary(job)}\nLast lines:\n${tail(readLog(job))}`, jobInfo(job).status === "failed");
+	});
 
 	const progress = (job: Job, why: string, lines?: number) => {
 		const output = readLog(job, job.cursor, job.stdoutBytes);
 		job.cursor += Buffer.byteLength(output);
 		const shown = view(output, lines);
-		return { ...text(`${why}\n${summary(job)}\n${shown}`), structuredContent: shape(job, shown) };
+		const content = shape(job, shown);
+		if (job.stderr && !job.stderrRead) {
+			content.stderr = job.stderr;
+			job.stderrRead = true;
+		}
+		return { ...text(`${why}\n${summary(job)}\n${shown}`), structuredContent: content };
 	};
 
 	const regex = (source: string | undefined) => (source ? new RegExp(source.replace(/^\(\?i\)/, ""), source.startsWith("(?i)") ? "i" : "") : undefined);

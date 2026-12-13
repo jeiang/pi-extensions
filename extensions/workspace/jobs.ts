@@ -1,3 +1,4 @@
+import type { Usage } from "@earendil-works/pi-ai";
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import type { Job as Command } from "./shell.ts";
 
@@ -21,6 +22,7 @@ export interface Task extends JobState {
 	attention?: PromiseWithResolvers<void>;
 	result?: string;
 	value?: AgentToolResult<unknown>["structuredContent"];
+	usage?: Usage;
 	read?: boolean;
 }
 
@@ -57,7 +59,11 @@ export function registerJob(job: TrackedJob) {
 	const key = `${job.owner}:${job.id}`;
 	pool.jobs.set(key, job);
 	void job.done.then(() => {
+		if (pool.jobs.get(key) !== job) return;
 		job.ended ??= Date.now();
+		// Evict by completion, not launch: a long watch may outlive hundreds of short jobs.
+		pool.jobs.delete(key);
+		pool.jobs.set(key, job);
 		const finished = trackedJobs(job.owner).filter((j) => j.ended !== undefined);
 		for (const old of finished.slice(0, -100)) pool.jobs.delete(`${old.owner}:${old.id}`);
 	});
@@ -65,6 +71,7 @@ export function registerJob(job: TrackedJob) {
 
 export function releaseJobs(owner: string) {
 	for (const job of trackedJobs(owner)) {
+		job.claimed = true;
 		void job.done.then(() => {
 			if (trackedJob(owner, job.id) === job) pool.jobs.delete(`${owner}:${job.id}`);
 		});
@@ -83,7 +90,7 @@ export function jobInfo(job: TrackedJob) {
 }
 
 /** A task publishes one final reply. Commands additionally stream output and accept input. */
-export function trackJob(owner: string, id: string, kind: Task["kind"], label: string, cwd: string, work: Promise<{ text: string; failed?: boolean; value?: Task["value"] }>, kill?: () => void): Task {
+export function trackJob(owner: string, id: string, kind: Task["kind"], label: string, cwd: string, work: Promise<{ text: string; failed?: boolean; value?: Task["value"]; usage?: Usage }>, kill?: () => void): Task {
 	const job: Task = { owner, id, kind, label, cwd, started: Date.now(), status: "running", done: Promise.resolve() };
 	if (kind === "subagent") job.attention = Promise.withResolvers<void>();
 	let stopped = false;
@@ -96,6 +103,7 @@ export function trackJob(owner: string, id: string, kind: Task["kind"], label: s
 			job.status = stopped ? "killed" : value.failed ? "failed" : "done";
 			job.result = value.text;
 			job.value = value.value;
+			job.usage = value.usage;
 		},
 		(error: Error) => {
 			job.status = stopped ? "killed" : "failed";
@@ -109,7 +117,9 @@ export function trackJob(owner: string, id: string, kind: Task["kind"], label: s
 	return job;
 }
 
-export function claimed(owner: string, id: string): boolean {
-	const job = trackedJob(owner, id);
-	return !job || job.claimed === true;
+/** Give a concurrent wait time to claim the result before sending a wake-up. */
+export function onCompletion(job: TrackedJob, notify: () => void) {
+	void job.done.then(() => setTimeout(() => {
+		if (!job.claimed) notify();
+	}, 200));
 }

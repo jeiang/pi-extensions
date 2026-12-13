@@ -9,7 +9,7 @@ import { type Static, Type } from "typebox";
 import { readSteps, renderSteps, todoFile } from "../plan/todo.ts";
 import { addUsage } from "../footer/cost.ts";
 import { untilInterrupt } from "./interrupt.ts";
-import { claimed, trackedJob, trackJob } from "./jobs.ts";
+import { onCompletion, trackedJob, trackJob } from "./jobs.ts";
 import { appendLine, ASK_ENV, CHILD_ENV, eventsFile, follow, inboxFile, LINK_ENV } from "./link.ts";
 import { agentModel, agentOff, parseModelSpec, resetOverrides, restoreOverrides, setAgent, THINKING_LEVELS } from "./overrides.ts";
 import { hostBlock, openPane, type Pane } from "./pane.ts";
@@ -653,17 +653,13 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			const report = (result: ReturnType<typeof run>) => {
 				const job = trackJob(owner, session, "subagent", `${agent.name}: ${task.split("\n")[0]?.slice(0, 80)}`, cwd, result, () => cancel.abort());
 				job.question = asked;
-				void result.then(
-					(done) => wake(done.failed ? `Subagent (session ${session}) ${done.text}` : `Subagent ${agent.name} finished (session ${session}):\n${done.text}`, done.failed, done.usage),
-					(error: Error) => wake(`Subagent ${agent.name} failed (session ${session}): ${error.message}`, true, undefined),
-				);
+				onCompletion(job, () => {
+					if (closed) return;
+					const error = job.status !== "done";
+					const content = `Subagent ${agent.name} ${error ? "failed" : "finished"} (session ${session}):\n${job.result}`;
+					sendWake(pi, "subagent", content, { error, usage: job.usage });
+				});
 			};
-			// The wake waits a moment, so a job wait that returned the result claims it first.
-			const wake = (content: string, error: boolean, usage: Usage | undefined) =>
-				setTimeout(() => {
-					if (closed || claimed(owner, session)) return;
-					sendWake(pi, "subagent", content, { error, usage });
-				}, 200);
 			const answerWith = `Answer with { action: "send", session: "${session}", message }; it waits, and you are woken with its result.`;
 			const wakeToAnswer = (question: string) => {
 				const job = trackedJob(owner, session);

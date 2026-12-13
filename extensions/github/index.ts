@@ -9,7 +9,7 @@ import { formatDuration } from "../turn-time/index.ts";
 import { sessionPath } from "../workspace/cwd.ts";
 import { readableJson } from "../workspace/readable.ts";
 import { registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
-import { claimed, trackJob } from "../workspace/jobs.ts";
+import { onCompletion, trackJob } from "../workspace/jobs.ts";
 import { CHILD_ENV } from "../workspace/link.ts";
 import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
 import { GITHUB_OPS, GITHUB_READS, type GithubOp } from "./ops.ts";
@@ -346,17 +346,11 @@ export default function (pi: ExtensionAPI) {
 			? { background: work(watching, () => false) }
 			: await untilInterrupt(id, signal, (own, attached) => work(AbortSignal.any([own, watching]), attached));
 		if ("value" in outcome) return outcome.value;
-		// The wake waits a moment, so a job wait that returned the result claims it first.
-		const wake = (content: string, error: boolean) =>
-			setTimeout(() => {
-				if (!claimed(owner, id) && !shutdown.signal.aborted) sendWake(pi, "github", content, { error });
-			}, 200);
 		const textOf = (result: Result) => result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
-		trackJob(owner, id, "github watch", label, cwd, outcome.background.then((result) => ({ text: textOf(result), failed: Boolean(result.isError), value: result.structuredContent })), () => cancel.abort());
-		void outcome.background.then(
-			(result) => wake(`${label} finished:\n${textOf(result)}`, Boolean(result.isError)),
-			(error: Error) => wake(`${label} failed: ${error.message}`, true),
-		);
+		const job = trackJob(owner, id, "github watch", label, cwd, outcome.background.then((result) => ({ text: textOf(result), failed: Boolean(result.isError), value: result.structuredContent })), () => cancel.abort());
+		onCompletion(job, () => {
+			if (!shutdown.signal.aborted) sendWake(pi, "github", `${label} ${job.status === "done" ? "finished" : "failed"}:\n${job.result}`, { error: job.status !== "done" });
+		});
 		return reply(input.op, `${label} is running in the background. You are woken with the outcome, or job waits on it as ${id}.`, { conclusion: "background", job: id, status: "running" });
 	};
 

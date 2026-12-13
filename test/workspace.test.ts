@@ -8,11 +8,26 @@ import { Type } from "typebox";
 import { cacheUsable, fromNulEnv } from "../extensions/workspace/devshell.ts";
 import codemode from "../extensions/codemode/index.ts";
 import workspace from "../extensions/workspace/index.ts";
+import { releaseJobs, trackedJob, trackJob } from "../extensions/workspace/jobs.ts";
 import { launchScript } from "../extensions/workspace/pane.ts";
 import { brokenMux, closestId, jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound, withDevshellNotice } from "../extensions/workspace/shell.ts";
 import { childArgs, loadAgents, registerSubagent, sessionDigest, sessionExists, sessionTail } from "../extensions/workspace/subagent.ts";
 import { carryChanges, createWorktree, fastForwardBranch, pruneWorktrees, remapPath, removeWorktree } from "../extensions/workspace/worktree.ts";
 import { type Call, createTestSession, type Reply, scriptedProviders } from "./harness.ts";
+
+test("a long watch stays readable when it finishes after a full history of short jobs", async () => {
+	const owner = "retention";
+	const watch = Promise.withResolvers<{ text: string }>();
+	const late = trackJob(owner, "late", "github watch", "watch", ".", watch.promise);
+	for (let i = 0; i < 100; i++) {
+		await trackJob(owner, String(i), "script", "script", ".", Promise.resolve({ text: "ok" })).done;
+	}
+	watch.resolve({ text: "finished" });
+	await late.done;
+	assert.equal(trackedJob(owner, "late"), late);
+	assert.equal(trackedJob(owner, "0"), undefined);
+	releaseJobs(owner);
+});
 
 function repo(): string {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "ws-repo-")));
