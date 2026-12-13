@@ -22,7 +22,7 @@ export function failureHint(error: string, code: string, rejected: string[], too
 		return undefined;
 	}
 	if (/^TypeError: /.test(error) && rejected.length > 0 && /\bsettle\(/.test(code))
-		return `${rejected[0]}. settle() returned that failure as the string "Error: ...", and reading a field of the string threw this TypeError: test typeof item === "string" before using an item.`;
+		return `${rejected[0]}. settle() returns {ok:false, error} for a rejection. Check item?.ok === false before using its fields.`;
 	// "at parse (native)" is JSON.parse on a command's output, not the script's own syntax.
 	if (/^SyntaxError: /.test(error) && code.includes("`") && !/\bat parse \(native\)/.test(error))
 		return "If a template literal in the script holds shell or file text, a backtick or ${ inside it ends the literal or starts an interpolation: escape them as \\` and \\${, or pass the text as run()'s stdin option or read it with fs.text().";

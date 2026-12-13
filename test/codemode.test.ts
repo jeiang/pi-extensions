@@ -68,10 +68,18 @@ test("the wrapped codemode lists the helpers and runs them after an options line
 	const ok = await script('// @options: {"timeout_ms": 30000}\nconst out = await run("echo hi", { check: true }).text();\nconst r = await run("exit 3");\nreturn [out.trim(), r.exit_code, (await settle([Promise.reject(new Error("no"))]))[0]];');
 	assert.match(ok.description, /Helpers defined in every script/);
 	assert.match(ok.result, /Script completed/);
-	assert.match(ok.result, /"hi",\s*3,\s*"Error: no"/);
+	assert.match(ok.result, /"hi",\s*3,\s*\{"ok":false,"error":"no"\}/);
 
 	const shadowed = await script("const run = 1;\nreturn run;");
 	assert.match(shadowed.result, /Script completed[\s\S]*\n1\b/);
+});
+
+test("settle distinguishes a rejected call from ordinary text and a failed command", async () => {
+	const ok = await script(`const [value, bad, status] = await settle([
+		Promise.resolve("Error: literal"), run("exit 1", {check:true}), run("exit 3")
+	]);
+return [value,bad.ok,bad.error.includes("exit 1"),status.exit_code];`);
+	assert.match(ok.result, /\["Error: literal",false,true,3\]/);
 });
 
 test("a tool that takes an action gets a method per action", async () => {
