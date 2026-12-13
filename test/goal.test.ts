@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TranscriptContext } from "@earendil-works/pi-ai/compat";
+import plan from "../extensions/plan/index.ts";
+import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import goal from "../extensions/goal/index.ts";
 import { type Call, createTestSession, scriptedProviders } from "./harness.ts";
 
@@ -30,6 +32,44 @@ async function run(replies: Reply[], prompts: string[]) {
 	session.dispose();
 	return { calls, branch, seen };
 }
+
+test("goal execution waits for review even when proposed outside plan mode", async () => {
+	const order: string[] = [];
+	const done = Promise.withResolvers<void>();
+	const { session } = await createTestSession({
+		model: ["p1", "m"],
+		extensions: [
+			scriptedProviders((_m, _c, i): import("./harness.ts").Reply => {
+				if (i === 0) return { tool: "propose", args: { title: "cache", plan: "# Cache" } };
+				if (i === 1) {
+					order.push("execute");
+					return { tool: "write", args: { path: "cache", content: "x" } };
+				}
+				return { tool: "goal", args: { op: "complete", summary: "done" } };
+			}, []),
+			goal,
+			plan,
+			(pi) => pi.on("agent_settled", () => {
+				if (order.includes("execute")) done.resolve();
+			}),
+		],
+	});
+	await session.bindExtensions({
+		uiContext: {
+			notify() {},
+			setStatus() {},
+			async select() {
+				order.push("review");
+				return "Approve and execute here";
+			},
+		} as unknown as ExtensionUIContext,
+	});
+	await session.prompt("/goal propose a plan first");
+	await done.promise;
+	await session.waitForIdle();
+	session.dispose();
+	assert.deepEqual(order, ["review", "execute"]);
+});
 
 test("a response that only reports does not end the goal", async () => {
 	const { calls, seen } = await run(["report", "complete"], ["/goal add the cache"]);
