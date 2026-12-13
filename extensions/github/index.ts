@@ -591,29 +591,30 @@ export default function (pi: ExtensionAPI) {
 					await sleep(REGISTER_POLL_MS, undefined, { signal: watchSignal }).catch(() => undefined);
 				}
 				let runs: RunView[] = [];
+				let failure: RunView | undefined;
+				let conclusion = "pending";
 				while (!watchSignal.aborted) {
 					runs = await Promise.all([...ids].map((runId) => gh<RunView>(target, ["run", "view", runId, "--json", RUN_FIELDS])));
 					if (attached()) onUpdate?.({ content: [{ type: "text", text: renderRuns(runs) }], details: { runs } });
-					if (runs.some((r) => failed(r) || r.jobs.some(failed))) break;
+					// An invalid workflow file can fail a run without creating any jobs.
+					failure = runs.find((r) => failed(r) || r.jobs.some(failed));
+					if (failure) break;
 					if (runs.every((r) => r.status === "completed")) {
 						if (await discover()) continue;
+						if (!watchSignal.aborted) conclusion = "success";
 						break;
 					}
 					await sleep(POLL_MS, undefined, { signal: watchSignal }).catch(() => undefined);
 					if (!watchSignal.aborted) await discover();
 				}
 				let text = renderRuns(runs, undefined, false);
-				// A run can fail with no failed job, for example an invalid workflow file.
-				const failure = runs.find((r) => failed(r) || r.jobs.some(failed));
 				let failedLog: string | undefined;
 				if (failure) {
+					conclusion = "failure";
 					const log = await ghText(target, ["run", "view", String(failure.databaseId), "--log-failed"]).catch((error: Error) => error.message);
 					failedLog = log.trimEnd().split("\n").slice(-LOG_LINES).join("\n");
 					text += `\n\nFailed log tail (${failure.workflowName}):\n${failedLog}`;
 				}
-				const finished = runs.length > 0 && runs.every((r) => r.status === "completed");
-				let conclusion = finished ? "success" : "pending";
-				if (failure) conclusion = "failure";
 				return { ...reply(op, text, { conclusion, runs: runsOf(runs), ...(failedLog ? { failed_log: failedLog } : {}) }, runs), isError: Boolean(failure) };
 			}, signal);
 		},
