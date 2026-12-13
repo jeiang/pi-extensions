@@ -134,6 +134,13 @@ return [grouped[0][0], grouped.length, median([1, 2, 3, 4]), (await get("small")
 	assert.match(ok.result, /\["a",\s*2,\s*2\.5,\s*2,\s*true\]/);
 });
 
+test("waiting for a command returns stdout separately from its stderr", async () => {
+	const result = await script(`const job = await run("echo 41; echo 17 >&2", {background: true});
+const done = await job.wait();
+return [done.output.trim(), done.stderr.trim()];`);
+	assert.match(result.result, /\["41","17"\]/);
+});
+
 test("stdout and stderr stay apart, so .json() parses and .jsonErr() sees the other stream", async () => {
 	const ok = await script(
 		`await fs.write("a.json", '{"a":1}'); await fs.write("b.json", '{"b":2}');

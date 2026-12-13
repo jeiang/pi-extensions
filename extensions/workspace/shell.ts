@@ -189,8 +189,7 @@ export function closestId(id: string, known: string[]): string | undefined {
 	return sharing.length === 1 ? sharing[0] : undefined;
 }
 
-/** ssh exits 255 for its own failures, so a host command that ends so may still run on the host. */
-const LOST = " (ssh's own failure code: the connection may have dropped while the remote command runs on)";
+const LOST = "Remote command outcome unknown. Check the host before retrying.";
 
 /** A shared ssh master that broke mid-session: ssh prints this and still exits 0, so the exit code alone looks like success. */
 export const brokenMux = (stderr: string) => /mux_client_request_session|read from master failed/.test(stderr);
@@ -283,7 +282,6 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	};
 	/** The last `lines` lines of `output`, or pi's default tail truncation. */
 	const view = (output: string, lines?: number) => (lines === undefined ? truncateTail(output).content : lastLines(output, lines).content);
-	const lost = (job: Job) => job.remoteStop !== undefined && job.exitCode === 255;
 	// A finished job is not reachable by id, so its result does not name one.
 	const shape = (job: Job, output: string): ShellResult => ({
 		...(job.status === "running" ? { job: job.id } : {}),
@@ -297,9 +295,17 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	const finished = (job: Job, lines?: number) => {
 		jobs.delete(job.id);
 		const output = view(readLog(job), lines);
-		const status = job.status === "exited" ? (job.exitCode === 0 ? "" : `\nCommand exited with code ${job.exitCode}${lost(job) ? LOST : ""}`) : `\n[${job.status}]`;
+		const status = job.status === "exited" ? (job.exitCode === 0 ? "" : `\nCommand exited with code ${job.exitCode}`) : `\n[${job.status}]`;
 		const body = `${output}${status}`.trim() || "(no output)";
-		const structuredContent = shape(job, output);
+		const stdout = job.stdout ?? readLog(job);
+		// `tail` is the agent's own cut; truncated says whether this output left out any of stdout.
+		const shown = lines === undefined ? truncateTail(stdout, { maxBytes: STRUCTURED_MAX_BYTES, maxLines: Number.MAX_SAFE_INTEGER }) : lastLines(stdout, lines, STRUCTURED_MAX_BYTES);
+		const structuredContent: ShellResult = {
+			...shape(job, shown.content),
+			stderr: (job.stderr ?? "").slice(-STDERR_MAX_BYTES),
+			truncated: shown.truncated,
+			wall_time_seconds: Math.round(((job.ended ?? Date.now()) - job.started) / 100) / 10,
+		};
 		recent.set(job.id, { summary: summary(job), text: body, structuredContent });
 		if (recent.size > RECENT) recent.delete(recent.keys().next().value as string);
 		return {
@@ -314,7 +320,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		sendWake(pi, "shell-job", content, { error });
 
 	const summary = (job: Job) => {
-		const state = job.status === "exited" ? `exit ${job.exitCode}${lost(job) ? LOST : ""}` : job.status;
+		const state = job.status === "exited" ? `exit ${job.exitCode}` : job.status;
 		return `${job.id} [${state}, ${duration((job.ended ?? Date.now()) - job.started)}] ${job.command}\nlog: ${job.log}`;
 	};
 
@@ -387,6 +393,12 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			// The log holds both streams for reading later; the two fields keep them apart for parsing.
 			job.stdout = existsSync(log) ? readFileSync(log, "utf8") : "";
 			job.stderr = withDevshellNotice(existsSync(errFile) ? readFileSync(errFile, "utf8") : "", devshellError);
+			if (job.remoteStop && (job.exitCode === 255 || brokenMux(job.stderr))) {
+				job.status = "failed";
+				job.reason = LOST;
+				if (job.exitCode === 0) job.exitCode = null;
+				job.stderr += `\n${LOST}\n`;
+			}
 			if (job.stderr.trim()) appendFileSync(log, `\n[stderr]\n${job.stderr}`);
 			if (partial) emit(partial.replace(/\r$/, ""));
 			if (job.stdin !== undefined) closeSync(job.stdin);
@@ -462,7 +474,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		);
 
 	const progress = (job: Job, why: string, lines?: number) => {
-		const output = readLog(job, job.cursor);
+		const output = job.stdout === undefined ? readLog(job, job.cursor) : Buffer.from(job.stdout).subarray(job.cursor).toString("utf8");
 		job.cursor += Buffer.byteLength(output);
 		const shown = view(output, lines);
 		return { ...text(`${why}\n${summary(job)}\n${shown}`), structuredContent: shape(job, shown) };
@@ -527,20 +539,12 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	/** The exit result with stdout and stderr apart, for a script to parse. */
 	const result = (job: Job, input: { command: string; tail?: number; check?: boolean }) => {
 		const base = finished(job, input.tail);
-		const stdout = job.stdout ?? readLog(job);
-		// `tail` is the agent's own cut; truncated says whether this output left out any of stdout.
-		const shown = input.tail === undefined ? truncateTail(stdout, { maxBytes: STRUCTURED_MAX_BYTES, maxLines: Number.MAX_SAFE_INTEGER }) : lastLines(stdout, input.tail, STRUCTURED_MAX_BYTES);
-		const structuredContent: ShellResult = {
-			...shape(job, shown.content),
-			stderr: (job.stderr ?? "").slice(-STDERR_MAX_BYTES),
-			truncated: shown.truncated,
-			wall_time_seconds: Math.round(((job.ended ?? Date.now()) - job.started) / 100) / 10,
-		};
+		const { structuredContent } = base;
 		if (input.check && (job.status !== "exited" || job.exitCode !== 0)) {
 			const why = job.status === "exited" ? `exit ${job.exitCode}` : (job.reason ?? job.status);
-			throw new Error(`${why}: ${input.command}\n${`${shown.content}\n${job.stderr ?? ""}`.trim().slice(-2000)}\nlog: ${job.log}`);
+			throw new Error(`${why}: ${input.command}\n${`${structuredContent.output}\n${job.stderr ?? ""}`.trim().slice(-2000)}\nlog: ${job.log}`);
 		}
-		return { ...base, structuredContent };
+		return base;
 	};
 
 	/** A job still running: what it printed so far and how to reach it. */
@@ -565,44 +569,31 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			// A run on a host records its remote pid in a file named for this job, so stop can end it there.
 			const remotePid = input.host ? `/tmp/pi-run-${randomBytes(8).toString("hex")}` : undefined;
 			const ssh = (command: string, cwd?: string, tty?: boolean, stdin?: boolean) => options.sshCommand({ host: input.host as string, command, cwd, tty, stdin, ssh: input.ssh });
-			const hostCommand = (): Promise<string> => (remotePid ? ssh(remoteJob(input.command, remotePid), input.cwd, input.tty, input.stdin !== undefined || input.interactive) : Promise.resolve(input.command));
-			const command = await hostCommand();
+			const command = remotePid ? await ssh(remoteJob(input.command, remotePid), input.cwd, input.tty, input.stdin !== undefined || input.interactive) : input.command;
 			const label = input.host ? `${input.host}${input.cwd ? ` (in ${input.cwd})` : ""}: ${input.command}` : input.command;
 			const remoteStop = remotePid ? await ssh(remoteKill(remotePid)) : undefined;
-			const launch = async (cmd: string) => {
-				const started = await start(cmd, input.host ? dirOf() : dirOf(input.cwd), {
-					label,
-					tty: input.tty,
-					stdin: input.stdin,
-					interactive: input.interactive,
-					devshell: input.devshell,
-					remote: Boolean(input.host),
-					...(remoteStop ? { remoteStop } : {}),
-				});
-				if (input.timeout !== undefined) {
-					const timer = setTimeout(() => void stop(started, `killed after the ${input.timeout}s timeout`), input.timeout * 1000);
-					void started.done.then(() => clearTimeout(timer));
-				}
-				return started;
-			};
-			let job = await launch(command);
+			const job = await start(command, input.host ? dirOf() : dirOf(input.cwd), {
+				label,
+				tty: input.tty,
+				stdin: input.stdin,
+				interactive: input.interactive,
+				devshell: input.devshell,
+				remote: Boolean(input.host),
+				...(remoteStop ? { remoteStop } : {}),
+			});
+			if (input.timeout !== undefined) {
+				const timer = setTimeout(() => void stop(job, `killed after the ${input.timeout}s timeout`), input.timeout * 1000);
+				void job.done.then(() => clearTimeout(timer));
+			}
 			const pattern = regex(input.wait_on);
 			if (input.background && !pattern && input.wait_seconds === undefined) {
 				reportExit(job);
 				return handle(job, "Started in the background; you are woken when it exits.", input.tail);
 			}
 			const seconds = input.wait_seconds ?? (input.background ? undefined : DEFAULT_WAIT_S);
-			let unfollow = follow(job, onUpdate);
-			let why = await waitFor(job, pattern, seconds, signal);
+			const unfollow = follow(job, onUpdate);
+			const why = await waitFor(job, pattern, seconds, signal);
 			unfollow();
-			// A shared master that broke mid-command reports the session failure and still exits 0; one fresh attempt.
-			if (why === "exit" && input.host && job.exitCode === 0 && brokenMux(job.stderr ?? "")) {
-				await new Promise((done) => setTimeout(done, 1000));
-				job = await launch(await hostCommand());
-				unfollow = follow(job, onUpdate);
-				why = await waitFor(job, pattern, seconds, signal);
-				unfollow();
-			}
 			if (why === "abort") {
 				await stop(job, "killed: the call was cancelled");
 				return progress(job, "Cancelled.", input.tail);
@@ -684,7 +675,10 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			// An unbounded wait is a turn that never returns; without a selector, bound it and let the job run on.
 			const seconds = waitBound(input);
 			const why = await waitFor(job, regex(input.wait_on), seconds, signal);
-			if (why === "exit") job.claimed = true;
+			if (why === "exit") {
+				job.claimed = true;
+				return finished(job, input.tail);
+			}
 			const note = why === "time" ? `Still running after ${seconds}s; wait again or keep working.` : `Wait ended: ${why}.`;
 			return progress(job, note, input.tail);
 		},
