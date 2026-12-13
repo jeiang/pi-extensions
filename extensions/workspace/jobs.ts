@@ -5,6 +5,7 @@ const KEY = Symbol.for("pi-extensions.workspace.jobs.v1");
 export interface TrackedJob {
 	id: string;
 	kind: string;
+	cwd: string;
 	label: string;
 	started: number;
 	ended?: number;
@@ -18,11 +19,11 @@ export interface TrackedJob {
 }
 
 const store = globalThis as typeof globalThis & { [KEY]?: Map<string, TrackedJob> };
-const tracked = (store[KEY] ??= new Map());
+const tracked = (store[KEY] ??= new Map<string, TrackedJob>());
 
 /** Tracks `work` under `id` so the job tool can list, wait on, or kill it. */
-export function trackJob(id: string, kind: string, label: string, work: Promise<{ text: string; failed?: boolean }>, kill?: () => void): TrackedJob {
-	const job: TrackedJob = { id, kind, label, started: Date.now(), status: "running", done: Promise.resolve(), kill };
+export function trackJob(id: string, kind: string, label: string, cwd: string, work: Promise<{ text: string; failed?: boolean }>, kill?: () => void): TrackedJob {
+	const job: TrackedJob = { id, kind, label, cwd, started: Date.now(), status: "running", done: Promise.resolve(), kill };
 	job.done = work.then(
 		(value) => {
 			job.status = value.failed ? "failed" : "done";

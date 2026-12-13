@@ -17,7 +17,7 @@ import { applyEnv, type Devshell, devshellStamp, findRoot, resolveDevshell } fro
 import { structuredGrep } from "./grep.ts";
 import { hashlineTools } from "./hashline.ts";
 import { registerInterrupt } from "./interrupt.ts";
-import { trackedJobs } from "./jobs.ts";
+import { trackedJob, trackedJobs } from "./jobs.ts";
 import { shareEditStore } from "./mutation.ts";
 import { readTextTool, structuredFind, structuredLs } from "./listing.ts";
 import { registerShell } from "./shell.ts";
@@ -255,7 +255,22 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", (_event, ctx) => setSessionDir(ctx, undefined));
 
+	const usingCheckout = new Set<string>();
+	let transitioning: string | undefined;
+	pi.on("tool_execution_end", ({ toolCallId }) => {
+		usingCheckout.delete(toolCallId);
+		if (transitioning === toolCallId) transitioning = undefined;
+	});
 	pi.on("tool_call", (event, ctx) => {
+		const { toolCallId, toolName, parentToolCallId } = event;
+		if (["read", "read_text", "grep", "find", "ls", "edit", "write", "replace", "substitute", "run", "transfer", "worktree", "lsp", "nix", "github", "subagent"].includes(toolName)) {
+			const changes = toolName === "worktree" && event.input.action !== "list";
+			if (transitioning || (changes && usingCheckout.size)) return { block: true, reason: "Await the worktree operation separately from commands and file tools." };
+			const parent = parentToolCallId && trackedJob(parentToolCallId);
+			if (parent && parent.cwd !== cwd()) return { block: true, reason: "The background script's checkout changed. Restart it in the intended checkout." };
+			if (changes) transitioning = toolCallId;
+			else usingCheckout.add(toolCallId);
+		}
 		if (worktree && !existsSync(worktree.path)) switchTo(ctx, undefined);
 		const input: Record<string, unknown> = event.input;
 		if (!needsWorktree()) return;
@@ -310,7 +325,7 @@ const worktreeParams = Type.Object({
 	const removeNamed = async (root: string, branch: string, force: boolean) => {
 		const target = (await ownWorktrees(root)).find((w) => w.branch === branch);
 		if (!target) throw new Error(`No worktree of branch ${branch} under ${root}/.worktrees/.`);
-		const refusal = await removeWorktree(root, target.path, force);
+		const refusal = busyWith(target.path) ?? await removeWorktree(root, target.path, force);
 		if (refusal) throw new Error(refusal);
 		await fastForwardMain(root, await baseRef(root));
 		return text(`Removed ${target.path}; branch ${branch} is kept.`);
@@ -352,6 +367,7 @@ const worktreeParams = Type.Object({
 	pi.registerTool({
 		name: "worktree",
 		label: "Worktree",
+		executionMode: "sequential",
 		description:
 			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree, or with name that branch's worktree, and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged, the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch unless origin already merged it, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. Writes in the main checkout are blocked until create or enter.",
 		promptSnippet: "Create, enter, exit, remove, list, or prune .worktrees/ worktrees; carry main-checkout changes in; fast-forward main. Create one before writing",
@@ -386,7 +402,7 @@ const worktreeParams = Type.Object({
 				case "remove": {
 					if (input.name && input.name !== worktree?.branch) return removeNamed(root, input.name, input.force ?? false);
 					if (!worktree) return text("No current worktree to remove.");
-					const refusal = await removeWorktree(root, worktree.path, input.force ?? false);
+					const refusal = busyWith(worktree.path) ?? await removeWorktree(root, worktree.path, input.force ?? false);
 					if (refusal) throw new Error(refusal);
 					const gone = worktree;
 					switchTo(ctx, undefined);
@@ -399,7 +415,7 @@ const worktreeParams = Type.Object({
 					const listed = await ownWorktrees(mainRoot);
 					const target = listed.find((w) => w.path === path) ?? (worktree?.path === path ? worktree : undefined);
 					if (!target) return text("No current worktree to exit.");
-					const refusal = await removeWorktree(mainRoot, target.path, input.force ?? false);
+					const refusal = busyWith(target.path) ?? await removeWorktree(mainRoot, target.path, input.force ?? false);
 					if (refusal) throw new Error(refusal);
 					sessionCwd = mainRoot;
 					const previous = repo;

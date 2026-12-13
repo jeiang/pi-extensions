@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { cacheUsable, fromNulEnv } from "../extensions/workspace/devshell.ts";
+import codemode from "../extensions/codemode/index.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { launchScript } from "../extensions/workspace/pane.ts";
 import { brokenMux, closestId, jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound, withDevshellNotice } from "../extensions/workspace/shell.ts";
@@ -313,6 +314,55 @@ test("prune accepts work merged into either base, and keeps a worktree a running
 	const gone = await pruneWorktrees(dir, ["origin/main", "main"]);
 	assert.equal(gone.removed.length, 1);
 	assert.equal(existsSync(merged.path), false);
+});
+
+test("worktree changes order sibling writes and refuse nested overlaps", async () => {
+	const dir = repo();
+	const calls: Reply[] = [
+		{ tool: "worktree", args: { action: "create", name: "first" } },
+		{ tool: "worktree", args: { action: "create", name: "second" } },
+		{ tool: "codemode", args: { code: 'return await settle([tools.worktree.create({name:"third"}), tools.write({path:"nested",content:"x"})])' } },
+	];
+	const { session: s } = await createTestSession({
+		cwd: dir,
+		model: ["p1", "m"],
+		settings: { defaultTools: ["+codemode"] },
+		extensions: [
+			scriptedProviders((_m, _c, i) => calls[i] ?? { text: "done" }, []),
+			workspace,
+			codemode,
+			(pi) => pi.on("message_end", ({ message }) => {
+				if (message.role !== "assistant" || message.content[0]?.type !== "toolCall" || message.content[0].arguments.name !== "second") return;
+				const sibling = { type: "toolCall" as const, id: "paired", name: "write", arguments: { path: "relative", content: "ok" } };
+				return { message: { ...message, content: [...message.content, sibling] } };
+			}),
+		],
+	});
+	await s.prompt("change checkout");
+	s.dispose();
+	assert.equal(existsSync(join(dir, ".worktrees/first/relative")), false);
+	assert.equal(readFileSync(join(dir, ".worktrees/second/relative"), "utf8"), "ok");
+	assert.equal(existsSync(join(dir, ".worktrees/second/nested")), false);
+	assert.match(toolResults(s).at(-1) ?? "", /await.*worktree/i);
+});
+
+test("a background script keeps its checkout through prune and exit", async () => {
+	const dir = repo();
+	const replies: Reply[] = [
+		{ tool: "worktree", args: { action: "create", name: "busy" } },
+		{ tool: "codemode", args: { code: "// @background\nawait sleep(60)" } },
+		{ tool: "worktree", args: { action: "prune" } },
+		{ tool: "worktree", args: { action: "exit" } },
+		{ tool: "codemode", args: { code: 'await tools.job.kill({job:"call2"}); return await tools.job.wait({job:"call2"})' } },
+	];
+	const { session: s } = await createTestSession({
+		cwd: dir, model: ["p1", "m"], settings: { defaultTools: ["+codemode"] },
+		extensions: [scriptedProviders((_m, _c, i) => replies[i] ?? { text: "done" }, []), workspace, codemode],
+	});
+	await s.prompt("try cleanup");
+	s.dispose();
+	assert.equal(existsSync(join(dir, ".worktrees/busy")), true);
+	for (const result of toolResults(s).slice(2, 4)) assert.match(result, /running job/);
 });
 
 test("prune leaves the worktree the session is in before removing it", async () => {

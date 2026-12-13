@@ -281,6 +281,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		hooks: RunHooks = {},
 		timeout = timeoutSeconds,
 	): Promise<{ text: string; failed: boolean; usage?: Usage }> => {
+		const cwd = options.cwd();
 		const waiting: { agent: string; messages: string[]; inbox?: string } = { agent: agent.name, messages: [] };
 		queued.set(session, waiting);
 		try {
@@ -296,7 +297,6 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		let pane: Pane | undefined;
 		try {
 			if (signal?.aborted) throw new Error("Cancelled before the child started.");
-			const cwd = options.cwd();
 			const link = sessionDir ? join(sessionDir, `${session}.link`) : undefined;
 			if (link) {
 				mkdirSync(link, { recursive: true });
@@ -604,9 +604,10 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			if (input.resume && !(sessionDir && sessionExists(sessionDir, input.resume)))
 				throw new Error(`No child session ${input.resume} to resume; children live in ${sessionDir ?? "no directory, because this session is unsaved"}.`);
 			const session = input.resume ?? randomUUID();
+			const cwd = options.cwd();
 			const report = (result: ReturnType<typeof run>) => {
 				const kill = () => [...children.values()].find((child) => child.session === session)?.kill();
-				trackJob(session, "subagent", `${agent.name}: ${task.split("\n")[0]?.slice(0, 80)}`, result, kill);
+				trackJob(session, "subagent", `${agent.name}: ${task.split("\n")[0]?.slice(0, 80)}`, cwd, result, kill);
 				void result.then(
 					(done) => wake(done.failed ? `Subagent (session ${session}) ${done.text}` : `Subagent ${agent.name} finished (session ${session}):\n${done.text}`, done.failed, done.usage),
 					(error: Error) => wake(`Subagent ${agent.name} failed (session ${session}): ${error.message}`, true, undefined),

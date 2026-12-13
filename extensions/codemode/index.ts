@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { readableArgs, readableJson } from "../workspace/readable.ts";
 import { inBackground, registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
+import { sessionDir } from "../workspace/cwd.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
 import { HELPER_NAMES } from "./names.ts";
 import { registerWakeRenderer } from "../workspace/wake.ts";
@@ -204,8 +205,9 @@ export default function (pi: ExtensionAPI) {
 				}, 200);
 			// A script that returns a read image part would inline its base64 into the result; the note keeps the tokens for the work.
 			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? elideImages(part.text) : "")).join("");
+			const cwd = sessionDir(ctx);
 			const report = (script: ReturnType<typeof original.execute>, kill?: () => void) => {
-				trackJob(id, "script", "codemode script", script.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
+				trackJob(id, "script", "codemode script", cwd, script.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
 				void script.then(
 					(result) => wake(`Background script ${id} finished:\n${outputOf(result)}`, Boolean(result.isError)),
 					(error: Error) => wake(`Background script ${id} failed: ${error.message}`, true),
