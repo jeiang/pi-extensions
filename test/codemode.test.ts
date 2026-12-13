@@ -157,6 +157,42 @@ return [grouped[0][0], grouped.length, median([1, 2, 3, 4]), (await get("small")
 	assert.match(ok.result, /\["a",\s*2,\s*2\.5,\s*2,\s*true\]/);
 });
 
+test("job status exposes command identity; read is incremental and wait returns the final output", async () => {
+	const r = await script(`const h = await run("echo ready; sleep 0.2; echo end", {wait_on:"ready"});
+const {jobs,workers} = await tools.job.status({job:h.job});
+const final = await h.wait();
+const delta = await h.read();
+const empty = await h.read();
+return [jobs[0].id === h.job, jobs[0].kind, !!jobs[0].cwd, jobs[0].cancellable,
+ workers.active > 0, final.output_kind, final.output.trim(), delta.output_kind, delta.output.trim(), empty.output];`);
+	assert.match(r.result, /\[true,"command",true,true,true,"final","ready\\nend","incremental","end",""\]/);
+});
+
+test("excess background scripts leave the last worker free for a foreground request", async () => {
+	const old = process.env.PI_CODEMODE_MAX_WORKERS;
+	process.env.PI_CODEMODE_MAX_WORKERS = "2";
+	try {
+		const calls = [
+			"// @background\nawait sleep(30)",
+			"// @background\nreturn 'unexpected'",
+			'const {workers, jobs} = await tools.job.status(); await tools.job.kill({job:"call1"}); await tools.job.wait({job:"call1"}); return [workers.limit, workers.background, jobs[0].kind]',
+		];
+		const { session } = await createTestSession({
+			model: ["p1", "m"], settings: { defaultTools: ["+codemode"] },
+			extensions: [scriptedProviders((_m, _c, i) => calls[i] ? { tool: "codemode", args: { code: calls[i]! } } : { text: "done" }, []), workspace, codemode],
+		});
+		await session.prompt("start");
+		session.dispose();
+		const results = session.messages.filter((m) => m.role === "toolResult");
+		assert.ok(results[1]?.isError);
+		assert.match(JSON.stringify(results[1]?.content), /foreground/);
+		assert.match(JSON.stringify(results[2]?.content), /\[2,1,\\"script\\"\]/);
+	} finally {
+		if (old === undefined) delete process.env.PI_CODEMODE_MAX_WORKERS;
+		else process.env.PI_CODEMODE_MAX_WORKERS = old;
+	}
+});
+
 test("waiting for a command returns stdout separately from its stderr", async () => {
 	const result = await script(`const job = await run("echo 41; echo 17 >&2", {background: true});
 const done = await job.wait();

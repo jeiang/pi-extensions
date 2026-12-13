@@ -16,7 +16,9 @@ Pull requests, CI runs, workflow dispatch, and repository content on GitHub, in 
 ## Examples
 ```js
 await tools.github.pr_create({ title: "fix: x", body: "…", push: true });
-await tools.github.pr_watch({ pr: "42", until: "checks" });
+const watch = await tools.github.pr_watch({ pr: "42", until: "checks", background: true });
+// A watch runs outside the script worker. Wait when you need the result, or let the completion wake you.
+const { result } = await tools.job.wait({ job: watch.job });
 await tools.github.pr_ready({ pr: "42" });
 await tools.github.pr_merge({ pr: "42", expect_head: "a1b2c3d", delete_branch: true });
 await tools.github.repo_file({ repo: "cli/cli", path: "README.md", ref: "v2.0.0" });

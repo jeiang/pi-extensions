@@ -1,48 +1,113 @@
-// pi loads each extension separately, so module-level state would not be shared between them.
-const KEY = Symbol.for("pi-extensions.workspace.jobs.v1");
+import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
+import type { Job as Command } from "./shell.ts";
 
-/** Work running past its tool call that is not a shell job: a background subagent, script, or CI watch. */
-export interface TrackedJob {
-	id: string;
+export interface JobState {
 	owner: string;
-	kind: string;
-	cwd: string;
+	id: string;
 	label: string;
+	cwd: string;
 	started: number;
 	ended?: number;
-	status: "running" | "done" | "failed";
-	/** What the work returned, once it settles. */
-	result?: string;
 	done: Promise<void>;
-	kill?: () => void;
-	/** Set once the job tool returned the result, so the work's own wake-up is not sent too. */
+	kill?: () => void | Promise<void>;
+	/** A result delivered by the job tool must not also wake the session. */
 	claimed?: boolean;
 }
 
-const store = globalThis as typeof globalThis & { [KEY]?: Map<string, TrackedJob> };
-const tracked = (store[KEY] ??= new Map<string, TrackedJob>());
+export interface Task extends JobState {
+	kind: "script" | "subagent" | "github watch";
+	status: "running" | "done" | "failed" | "killed";
+	question?: string;
+	result?: string;
+	value?: AgentToolResult<unknown>["structuredContent"];
+	read?: boolean;
+}
 
-/** Tracks `work` under `id` so the job tool can list, wait on, or kill it. */
-export function trackJob(owner: string, id: string, kind: string, label: string, cwd: string, work: Promise<{ text: string; failed?: boolean }>, kill?: () => void): TrackedJob {
-	const job: TrackedJob = { owner, id, kind, label, cwd, started: Date.now(), status: "running", done: Promise.resolve(), kill };
+export type TrackedJob = Command | Task;
+
+// pi loads extensions separately, but the sandbox worker pool is process-wide.
+const KEY = Symbol.for("pi-extensions.workspace.jobs.v2");
+const store = globalThis as typeof globalThis & { [KEY]?: { jobs: Map<string, TrackedJob>; active: number } };
+const pool = (store[KEY] ??= { jobs: new Map<string, TrackedJob>(), active: 0 });
+export const trackedJob = (owner: string, id: string) => pool.jobs.get(`${owner}:${id}`);
+export const trackedJobs = (owner?: string) => [...pool.jobs.values()].filter((job) => owner === undefined || job.owner === owner);
+
+export function workerStatus() {
+	const max = Number(process.env.PI_CODEMODE_MAX_WORKERS);
+	const limit = Number.isInteger(max) && max > 0 ? max : 2;
+	const background = trackedJobs().filter((job) => job.kind === "script" && job.status === "running").length;
+	return { limit, active: pool.active, background };
+}
+
+export function runScript<T>(background: boolean, start: () => Promise<T>): Promise<T> {
+	const usage = workerStatus();
+	if (background && usage.background >= usage.limit - 1)
+		throw new Error("Background script capacity reached; one worker is reserved for foreground work. Use job.status or start a GitHub watch with background: true.");
+	pool.active++;
+	try {
+		return start().finally(() => pool.active--);
+	} catch (error) {
+		pool.active--;
+		throw error;
+	}
+}
+
+export function registerJob(job: TrackedJob) {
+	const key = `${job.owner}:${job.id}`;
+	pool.jobs.set(key, job);
+	void job.done.then(() => {
+		job.ended ??= Date.now();
+		const finished = trackedJobs(job.owner).filter((j) => j.ended !== undefined);
+		for (const old of finished.slice(0, -100)) pool.jobs.delete(`${old.owner}:${old.id}`);
+	});
+}
+
+export function releaseJobs(owner: string) {
+	for (const job of trackedJobs(owner)) {
+		void job.done.then(() => {
+			if (trackedJob(owner, job.id) === job) pool.jobs.delete(`${owner}:${job.id}`);
+		});
+	}
+}
+
+export function jobInfo(job: TrackedJob) {
+	const { id, kind, cwd, started, ended } = job;
+	const status = job.kind === "command" && job.status === "exited" ? (job.exitCode === 0 ? "done" : "failed")
+		: job.kind === "subagent" && job.question ? "asking" : job.status;
+	return {
+		id, kind, cwd, started, ended, status,
+		cancellable: job.status === "running" && !!job.kill,
+		...(job.kind === "command" ? { exit_code: job.exitCode } : {}),
+	};
+}
+
+/** A task publishes one final reply. Commands additionally stream output and accept input. */
+export function trackJob(owner: string, id: string, kind: Task["kind"], label: string, cwd: string, work: Promise<{ text: string; failed?: boolean; value?: Task["value"] }>, kill?: () => void): Task {
+	const job: Task = { owner, id, kind, label, cwd, started: Date.now(), status: "running", done: Promise.resolve() };
+	let stopped = false;
+	if (kill) job.kill = () => {
+		stopped = true;
+		kill();
+	};
 	job.done = work.then(
 		(value) => {
-			job.status = value.failed ? "failed" : "done";
+			job.status = stopped ? "killed" : value.failed ? "failed" : "done";
 			job.result = value.text;
+			job.value = value.value;
 		},
 		(error: Error) => {
-			job.status = "failed";
+			job.status = stopped ? "killed" : "failed";
 			job.result = error.message;
 		},
 	).finally(() => {
+		job.question = undefined;
 		job.ended = Date.now();
 	});
-	tracked.set(`${owner}:${id}`, job);
+	registerJob(job);
 	return job;
 }
 
-export const trackedJob = (owner: string, id: string) => tracked.get(`${owner}:${id}`);
-export const trackedJobs = (owner?: string) => [...tracked.values()].filter((job) => owner === undefined || job.owner === owner);
-
-/** Whether the job tool already handed this job's result to the agent. */
-export const claimed = (owner: string, id: string) => trackedJob(owner, id)?.claimed === true;
+export function claimed(owner: string, id: string): boolean {
+	const job = trackedJob(owner, id);
+	return !job || job.claimed === true;
+}

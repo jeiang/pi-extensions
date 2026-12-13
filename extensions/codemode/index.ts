@@ -4,7 +4,7 @@ import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition } from 
 import { readableArgs, readableJson } from "../workspace/readable.ts";
 import { inBackground, registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { sessionDir } from "../workspace/cwd.ts";
-import { claimed, trackJob } from "../workspace/jobs.ts";
+import { claimed, runScript, trackJob, workerStatus } from "../workspace/jobs.ts";
 import { HELPER_NAMES } from "./names.ts";
 import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
 
@@ -14,7 +14,6 @@ const DEFAULT_TIMEOUT_MS = 15 * 60_000;
 const WAIT_TIMEOUT_MS = 65 * 60_000;
 /** pi's default of two workers lets background scripts that wait on long jobs starve the foreground. */
 const WORKERS = "4";
-const workers = () => process.env.PI_CODEMODE_MAX_WORKERS ?? WORKERS;
 /** A call that waits on CI, a job, or a child. */
 const WAITS = /\b(pr_watch|run_watch)\b|\.wait\(|["']wait["']|\btools\.subagent\b/;
 
@@ -58,7 +57,7 @@ function helpers(callable: string[]): string {
 - settle(promises) → each value, or "Error: …". mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 - The sandbox declares ${HELPER_NAMES.slice(0, -1).join(", ")}, and ${HELPER_NAMES.at(-1)}: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
 A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it calls pr_watch, run_watch, a job wait, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
-A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. It holds one of ${workers()} script workers until it ends.
+A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. One of ${workerStatus().limit} workers is reserved for foreground work; excess background scripts are refused. For CI use the watch’s background: true instead.
 
 The script is the program; a command runs one external program:
 - One program per run(). Independent commands go in separate calls under settle(), so each keeps its own exit code and output and one failure does not hide the rest.
@@ -203,7 +202,7 @@ export default function (pi: ExtensionAPI) {
 			// The wake waits a moment, so a job wait that returned the result claims it first.
 			const wake = (content: string, error: boolean) =>
 				setTimeout(() => {
-					if (!claimed(owner, id)) sendWake(pi, "codemode-background", content, { error });
+					if (!shutdown.signal.aborted && !claimed(owner, id)) sendWake(pi, "codemode-background", content, { error });
 				}, 200);
 			// A script that returns a read image part would inline its base64 into the result; the note keeps the tokens for the work.
 			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? elideImages(part.text) : "")).join("");
@@ -221,9 +220,9 @@ export default function (pi: ExtensionAPI) {
 				const code = withPrelude(params.code, spill, methods);
 				// A script moved to the background outlives its tool call, so only session shutdown cancels it then.
 				const outcome = await untilInterrupt(id, signal, (own, attached) =>
-					original.execute(id, { code }, AbortSignal.any([own, shutdown.signal]), (update) => {
+					runScript(false, async () => original.execute(id, { code }, AbortSignal.any([own, shutdown.signal]), (update) => {
 						if (attached()) onUpdate?.(update);
-					}, ctx),
+					}, ctx)),
 				);
 				if ("value" in outcome) return { ...outcome.value, content: outcome.value.content.map((part) => (part.type === "text" ? { ...part, text: elideImages(part.text) } : part)) };
 				report(outcome.background);
@@ -231,7 +230,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			// A background script outlives its tool call, so only session shutdown or a job kill cancels it.
 			const own = new AbortController();
-			const script = original.execute(id, { code: withPrelude(params.code.slice(background[0].length), spill, methods) }, AbortSignal.any([own.signal, shutdown.signal]), undefined, ctx);
+			const script = runScript(true, async () => original.execute(id, { code: withPrelude(params.code.slice(background[0].length), spill, methods) }, AbortSignal.any([own.signal, shutdown.signal]), undefined, ctx));
 			inBackground(id, script);
 			report(script, () => own.abort());
 			return { content: [{ type: "text", text: `Started script ${id} in the background; you are woken with its result, or job waits on it as ${id}.` }], details: undefined };

@@ -186,11 +186,11 @@ export default function (pi: ExtensionAPI) {
 	// pi's own bash would run commands past the guards and outside the devshell; run replaces it.
 	pi.registerTool({ ...createBashToolDefinition(sessionCwd), exposure: "hidden" });
 	const ssh = registerSsh(pi, () => env(cwd()), (path) => cwd(path));
-	const shell = registerShell(pi, { cwd, env, devshellError: (dir, name) => devshellErrors.get(name ? `${dir}#${name}` : dir), sshCommand: ssh.command });
+	registerShell(pi, { cwd, env, devshellError: (dir, name) => devshellErrors.get(name ? `${dir}#${name}` : dir), sshCommand: ssh.command });
 	registerSubagent(pi, { cwd: () => cwd(), env });
 	/** Why prune must keep a worktree: a running job has its directory. */
 	const busyWith = (path: string) => {
-		const dirs = [...shell.running(), ...trackedJobs().filter((job) => job.status === "running").map((job) => job.cwd)];
+		const dirs = trackedJobs().filter((job) => job.status === "running").map((job) => job.cwd);
 		const dir = dirs.find((entry): entry is string => typeof entry === "string" && (entry === path || entry.startsWith(`${path}/`)));
 		return dir ? `a running job uses ${dir}` : undefined;
 	};

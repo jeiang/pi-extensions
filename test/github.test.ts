@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createTestSession, scriptedProviders } from "./harness.ts";
+import workspace from "../extensions/workspace/index.ts";
+import codemode from "../extensions/codemode/index.ts";
 import github from "../extensions/github/index.ts";
 import { GITHUB_OPS, GITHUB_READS } from "../extensions/github/ops.ts";
 
@@ -60,6 +62,19 @@ esac
 		const result = session.messages.find((m) => m.role === "toolResult");
 		assert.ok(result?.isError);
 		assert.match(JSON.stringify(result.content), /late failure/);
+
+		const code = `const h = await tools.github.run_watch({ run: "1", background: true });
+const {jobs, workers} = await tools.job.status({job: h.job});
+const done = await tools.job.wait({job: h.job});
+return [h.status, jobs[0].kind, workers.background, done.result.conclusion, done.result.runs[0].id];`;
+		const next = await createTestSession({
+			cwd: dir, model: ["p1", "m"], settings: { defaultTools: ["+codemode"] },
+			extensions: [scriptedProviders((_m, _c, i) => i ? { text: "done" } : { tool: "codemode", args: { code } }, []), workspace, codemode, github],
+		});
+		await next.session.prompt("detach");
+		next.session.dispose();
+		const watch = next.session.messages.find((m) => m.role === "toolResult");
+		assert.match(watch?.content.map((part) => part.type === "text" ? part.text : "").join("") ?? "", /\["running","github watch",0,"success",1\]/);
 	} finally {
 		process.env.PATH = path;
 	}
