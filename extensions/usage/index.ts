@@ -157,7 +157,8 @@ function acquire(lock: string): boolean {
 	try {
 		mkdirSync(lock);
 		return true;
-	} catch {
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 		return false;
 	}
 }
@@ -168,24 +169,13 @@ async function locked<T>(work: () => Promise<T>): Promise<T | undefined> {
 	mkdirSync(dirname(lock), { recursive: true });
 	const deadline = Date.now() + LOCK_WAIT_MS;
 	while (!acquire(lock)) {
-		let held: number;
-		try {
-			held = Date.now() - statSync(lock).mtimeMs;
-		} catch {
-			continue;
-		}
-		if (held >= LOCK_STALE_MS) {
-			// A process that died mid-fetch leaves its lock behind; another session may clear it first.
-			try {
-				rmdirSync(lock);
-			} catch (error) {
-				// Another session cleared it first.
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-			}
-			continue;
-		}
-		// Another session is fetching; its report lands in the state file.
 		if (Date.now() >= deadline) return undefined;
+		try {
+			if (Date.now() - statSync(lock).mtimeMs >= LOCK_STALE_MS) rmdirSync(lock);
+		} catch (error) {
+			// Another session can release the lock between mkdir, stat and rmdir.
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
 		await new Promise((resolve) => setTimeout(resolve, 100));
 	}
 	try {

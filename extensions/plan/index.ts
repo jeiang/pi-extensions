@@ -21,6 +21,7 @@ const HANDOFF = Symbol.for("pi-extensions.plan.handoff");
 
 interface PlanState {
 	enabled: boolean;
+	awaitingApproval?: boolean;
 	/** The last proposed plan file. */
 	file?: string;
 }
@@ -136,7 +137,7 @@ export default function (pi: ExtensionAPI) {
 
 	const exit = (ctx: ExtensionContext) => {
 		reviewPending = false;
-		save({ ...state, enabled: false }, ctx);
+		save({ ...state, enabled: false, awaitingApproval: false }, ctx);
 	};
 
 	const pickModel = async (ctx: ExtensionCommandContext): Promise<Handoff | undefined> => {
@@ -234,7 +235,7 @@ export default function (pi: ExtensionAPI) {
 				return { content: [{ type: "text", text }], details: { file }, usage: advice.usage };
 			}
 			notes = advice && !advice.answered ? "The checker did not answer; this plan is unreviewed." : (advice?.nits ?? "");
-			save({ ...state, file }, ctx);
+			save({ ...state, file, awaitingApproval: true }, ctx);
 			reviewPending = true;
 			const verdict = !advice ? "" : !advice.answered ? " The checker did not answer." : notes ? " The checker left nits for the user." : " The checker found no problems.";
 			return { content: [{ type: "text", text: `Plan ready for review: ${file}.${verdict} Plan directory: ${dir}.` }], details: { file, dir }, usage: advice?.usage, terminate: true };

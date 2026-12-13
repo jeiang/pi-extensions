@@ -161,8 +161,26 @@ test("a script reads /etc freely, but a write there and a read of ~/.ssh are blo
 	assert.match(results[0] ?? "", /empty host: No user is attached to approve it\. ~\/\.ssh is restricted/);
 });
 
+test("a restricted hashline source or destination blocks the entire edit", async () => {
+	const patches = ["[/etc/blocked#ABCD]\nREM", "[safe#ABCD]\nMV \"/etc/blocked file\"", "[safe#ABCD]\nREM\n[~/.ssh/config#FFFF]\nREM"];
+	const { session } = await createTestSession({
+		model: ["p1", "m"],
+		extensions: [
+			scriptedProviders((_m, _c, i) => i < patches.length ? { tool: "edit", args: { input: patches[i]! } } : { text: "done" }, []),
+			guards,
+			workspace,
+			(pi) => pi.on("tool_call", (event) => event.toolName === "edit" ? { block: true, reason: "unexpected dispatch" } : undefined),
+		],
+	});
+	await session.prompt("guard");
+	session.dispose();
+	const results = session.messages.filter((m) => m.role === "toolResult");
+	assert.equal(results.length, patches.length);
+	for (const m of results) assert.match(JSON.stringify(m.content), /is restricted/);
+});
+
 test("an lsp apply that writes into a restricted folder is blocked without a user to ask", async () => {
-	const preview = storePreview("test", [{ path: "/etc/pi-guard-test", before: undefined, after: "x\n", edits: 1 }]);
+	const preview = storePreview("test", [{ path: "/etc/pi-guard-test", before: undefined, after: "x\n", edits: 1 }], { sessionId: "test", cwd: "/project" });
 	const results: string[] = [];
 	const { session } = await createTestSession({
 		extensions: [

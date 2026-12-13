@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, relative, resolve } from "node:path";
 import {
@@ -6,6 +6,7 @@ import {
 	createWriteToolDefinition,
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
+	type ExtensionContext,
 	type ExtensionToolContext,
 	type ReadToolDetails,
 	renderDiff,
@@ -21,6 +22,7 @@ import {
 	hashlineFormatNumberedLines,
 } from "@oh-my-pi/pi-natives";
 import { symbolLines } from "../lsp/bridge.ts";
+import { sessionPath } from "./cwd.ts";
 import { parsedArrays } from "./arguments.ts";
 import { withFileLocks } from "./mutation.ts";
 import { type Static, Type } from "typebox";
@@ -153,8 +155,22 @@ async function writeRequest(request: EditWriteRequest): Promise<{ written: strin
 	const target = request.op === "move" && request.moveTo ? request.moveTo : request.path;
 	const content = request.content ?? "";
 	await mkdir(dirname(target), { recursive: true });
-	await writeFile(target, content);
-	if (request.op === "move" && request.moveTo) await unlink(request.path);
+	if (request.op === "move" && request.moveTo) {
+		const mode = (await stat(request.path)).mode & 0o777;
+		const file = await open(target, "wx", mode);
+		try {
+			try {
+				await file.writeFile(content);
+				await file.chmod(mode);
+			} finally {
+				await file.close();
+			}
+			await unlink(request.path);
+		} catch (error) {
+			await unlink(target).catch(() => undefined);
+			throw error;
+		}
+	} else await writeFile(target, content);
 	return { written: content };
 }
 
@@ -165,17 +181,31 @@ const replaceParams = Type.Object({
 	replace_all: Type.Optional(Type.Boolean({ description: "Replace every occurrence instead of requiring exactly one." })),
 });
 
-/** The files a patch writes, resolved against `cwd`: the ones it names, a rename's destination, or a replace's one path. */
+/** Only headers and move directives name files; a body row may itself contain a header. */
+function mapPatchPaths(patch: string, map: (path: string) => string): string {
+	return patch.replace(/^[ \t]*(?:\[([^\r\n]+)#([\da-fA-F]+)\]|MV[ \t]+(?:"([^"\r\n]+)"|([^\r\n]+?)))[ \t]*$/gm,
+		(_row, source, tag, quoted, bare) => {
+			const path = (source ?? quoted ?? bare).replace(/^@/, "");
+			const mapped = map(path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : path);
+			return source ? `[${mapped}#${tag}]` : `MV "${mapped}"`;
+		});
+}
+
+export function sessionPatch(ctx: ExtensionContext, patch: string): string {
+	return mapPatchPaths(patch, (path) => sessionPath(ctx, path));
+}
+
 export function patchTargets(cwd: string, mode: "hashline" | "replace", input: Record<string, unknown>): string[] {
 	if (mode === "replace") return [String(input.path ?? "")].filter(Boolean).map((path) => resolve(cwd, path.replace(/^@/, "")));
-	const patch = String(input.input ?? "");
-	const paths = [...patch.matchAll(/\[([^\]#\n]+)#/g)].map((match) => match[1] ?? "");
-	// A rename writes a file no header names; the destination must be locked with the rest.
-	for (const match of patch.matchAll(/^MV\s+(.+)$/gm)) paths.push((match[1] ?? "").replace(/^"(.*)"$/, "$1"));
-	return paths.filter(Boolean).map((path) => resolve(cwd, path.replace(/^@/, "")));
+	const paths: string[] = [];
+	mapPatchPaths(String(input.input ?? ""), (path) => {
+		paths.push(resolve(cwd, path));
+		return path;
+	});
+	return paths;
 }
 /** Runs one native edit session; matching is always exact. */
-async function applyEditNow(store: EditStore, cwd: string, mode: "hashline" | "replace", input: Record<string, unknown>) {
+async function applyEditNow(store: EditStore, cwd: string, mode: "hashline" | "replace", input: Record<string, unknown>, targets: string[]) {
 	const session = new EditSession(store, {
 		cwd,
 		mode,
@@ -196,6 +226,7 @@ async function applyEditNow(store: EditStore, cwd: string, mode: "hashline" | "r
 		session.finish();
 		const outcome = await session.apply({ lspFlush: false }, (error, request) => {
 			if (error) throw error;
+			if (!targets.includes(request.path) || (request.moveTo && !targets.includes(request.moveTo))) throw new Error("Edit target was not checked. Use a file header or MV directive on its own line.");
 			return writeRequest(request);
 		});
 		const first = outcome.files[0];
@@ -216,7 +247,7 @@ type EditDetails = { diff: string; firstChangedLine?: number };
 
 /** A patch's `[path#TAG]` headers, resolved against `cwd`. */
 const patchHeaders = (cwd: string, patch: string) =>
-	[...patch.matchAll(/\[([^\]#\n]+)#([0-9A-Fa-f]{4})\]/g)].map((match) => ({ absolute: resolve(cwd, (match[1] ?? "").replace(/^@/, "")), tag: (match[2] ?? "").toUpperCase() }));
+	[...patch.matchAll(/^\[([^\r\n]+)#([0-9A-Fa-f]{4})\]$/gm)].map((match) => ({ absolute: resolve(cwd, (match[1] ?? "").replace(/^@/, "")), tag: (match[2] ?? "").toUpperCase() }));
 
 /**
  * Lines another checkout showed of the same content count for this one: the model saw them, only under another path.
@@ -275,7 +306,7 @@ async function applyEdit(
 	const work = async () => {
 		const headers = mode === "hashline" ? await lendSeen(store, copies, cwd, String(input.input ?? "")) : [];
 		try {
-			const result = await applyEditNow(store, cwd, mode, input);
+			const result = await applyEditNow(store, cwd, mode, input, targets);
 			if (!result.isError) for (const header of headers) carrySeen(store, header);
 			return result;
 		} catch (error) {

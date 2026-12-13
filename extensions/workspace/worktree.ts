@@ -57,6 +57,15 @@ export function slug(text: string): string {
 	);
 }
 
+/** A PR URL identifies its base repository even when gh used a different remote. */
+export async function matchesOrigin(root: string, prUrl: string): Promise<boolean> {
+	const origin = await tryGit(root, "remote", "get-url", "origin");
+	if (!origin) return false;
+	const repo = /^(?:https?:\/\/|ssh:\/\/git@|git@)([^/:]+)[:/]([^/]+\/[^/]+?)\/?$/i.exec(origin);
+	const pull = /^https:\/\/([^/]+)\/([^/]+\/[^/]+)\/pull\/\d+\/?$/i.exec(prUrl);
+	return !!repo && !!pull && repo[1]?.toLowerCase() === pull[1]?.toLowerCase() && repo[2]?.replace(/\.git$/i, "").toLowerCase() === pull[2]?.toLowerCase();
+}
+
 export async function baseRef(root: string): Promise<string> {
 	const remote = await tryGit(root, "remote");
 	if (remote?.split("\n").includes("origin")) {
@@ -163,38 +172,29 @@ export async function removeWorktree(root: string, path: string, force: boolean)
 /** True when `tip` is already in `base`, by a merge or fast-forward, or its work is there by a squash or rebase. */
 async function mergedInto(root: string, base: string, tip: string): Promise<boolean> {
 	if ((await tryGit(root, "merge-base", "--is-ancestor", tip, base)) !== undefined) return true;
-	// A squash or rebase merge leaves the tip off base. A squash commit whose change to the branch's files equals the
-	// branch's own change holds its work, even when base edited those files before the squash; one that holds the files
-	// as the tip has them covers a rebase. A later commit that reverts part of the branch matches neither.
-	// Commits after the squash that change no content pass too, so prune reports each removed tip.
 	const fork = await tryGit(root, "merge-base", base, tip);
 	if (!fork) return false;
-	// Every file a branch commit touched, so a file the branch added and later deleted still counts.
-	const files = [...new Set((await git(root, "log", "--name-only", "--no-renames", "--format=", `${fork}..${tip}`)).split("\n").filter(Boolean))];
-	if (files.length === 0) return false;
-	const candidates = (await git(root, "rev-list", "--first-parent", `${fork}..${base}`, "--", ...files)).split("\n").filter(Boolean);
-	const change = async (from: string, to: string) =>
-		(await git(root, "diff", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", from, to, "--", ...files))
-			.split("\n")
-			.filter((row) => /^(diff |[+-])/.test(row))
-			.join("\n");
-	const own = await change(fork, tip);
-	for (const commit of candidates) {
-		if ((await tryGit(root, "diff", "--quiet", commit, tip, "--", ...files)) !== undefined) return true;
-		if ((await change(`${commit}^`, commit)) === own) return true;
+	// A squash must produce the entire candidate tree, including hunk locations, modes and binary blobs.
+	const files = (await git(root, "diff", "--name-only", "-z", "--no-renames", fork, tip)).split("\0").filter(Boolean);
+	if (!files.length) return false;
+	const candidates = await git(root, "--literal-pathspecs", "log", "--first-parent", "--format=%H %T", `${fork}..${base}`, "--", ...files);
+	for (const row of candidates.split("\n")) {
+		const [commit, tree] = row.split(" ");
+		if (commit && tree && (await tryGit(root, "merge-tree", "--write-tree", `${commit}^`, tip)) === tree) return true;
 	}
 	return false;
 }
 
-/** True when `branch`'s work is already in `base`, by merge, fast-forward, squash, or rebase. */
-export async function mergedBranch(root: string, base: string, branch: string): Promise<boolean> {
-	const tip = await tryGit(root, "rev-parse", branch);
-	return tip !== undefined && mergedInto(root, base, tip);
+/** The exact branch tip whose changes were verified against the base. */
+export async function mergedBranch(root: string, base: string, branch: string): Promise<string | undefined> {
+	const tip = await tryGit(root, "rev-parse", "--verify", `refs/heads/${branch}`);
+	return tip && (await mergedInto(root, base, tip)) ? tip : undefined;
 }
 
 /** Deletes `branch`; returns false when git refuses. Call it only for work already merged. */
-export async function deleteBranch(root: string, branch: string): Promise<boolean> {
-	return (await tryGit(root, "branch", "-D", branch)) !== undefined;
+export async function deleteBranch(root: string, branch: string, tip: string): Promise<boolean> {
+	if ((await listWorktrees(root)).some((w) => w.branch === branch)) return false;
+	return (await tryGit(root, "update-ref", "-d", `refs/heads/${branch}`, tip)) !== undefined;
 }
 
 /**
@@ -210,7 +210,7 @@ export async function pruneWorktrees(
 	const removed: string[] = [];
 	const kept: string[] = [];
 	for (const w of await ownWorktrees(root)) {
-		const tip = await tryGit(w.path, "rev-parse", w.branch ?? "HEAD");
+		const tip = await tryGit(w.path, "rev-parse", "--verify", "HEAD");
 		if (tip === undefined) continue;
 		const merged = (await Promise.all(bases.map((base) => mergedInto(root, base, tip)))).some(Boolean);
 		if (!merged) continue;
@@ -221,8 +221,9 @@ export async function pruneWorktrees(
 			continue;
 		}
 		options.before?.(w.path);
+		if ((await tryGit(w.path, "rev-parse", "--verify", "HEAD")) !== tip) continue;
 		await git(root, "worktree", "remove", w.path);
-		if (w.branch) await tryGit(root, "branch", "-D", w.branch);
+		if (w.branch) await deleteBranch(root, w.branch, tip);
 		removed.push(`${w.path} (${w.branch ?? "detached"} at ${tip.slice(0, 12)})`);
 	}
 	await tryGit(root, "worktree", "prune");

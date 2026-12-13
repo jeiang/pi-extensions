@@ -1,9 +1,43 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
+import { registerShell } from "../extensions/workspace/shell.ts";
+import { createTestSession, scriptedProviders } from "./harness.ts";
 import { connectionFlags, quote, remoteCommand, sessionFlags, sshOptions } from "../extensions/workspace/ssh.ts";
 
 const bash = (script: string) => execFileSync("bash", ["-c", script], { encoding: "utf8" });
+
+test("a lost ssh acknowledgement never dispatches a second remote command", async () => {
+	let launches = 0;
+	const { session } = await createTestSession({
+		model: ["p1", "m"],
+		settings: { defaultTools: ["+run"] },
+		extensions: [
+			scriptedProviders((_m, _c, i) => i < 2 ? { tool: "run", args: { host: "fixture", command: "deploy", check: i === 1 } } : { text: "done" }, []),
+			(pi) => {
+				registerShell(pi, {
+					cwd: () => process.cwd(),
+					env: async () => process.env,
+					devshellError: () => undefined,
+					sshCommand: async ({ command }) => {
+						if (!command.includes("deploy")) return "true";
+						launches++;
+						return "echo mux_client_request_session >&2";
+					},
+				});
+			},
+		],
+	});
+	await session.prompt("go");
+	session.dispose();
+	const results = session.messages.filter((m) => m.role === "toolResult");
+	assert.equal(launches, 2);
+	assert.equal(results.length, 2);
+	for (const r of results) {
+		assert.ok(r.isError);
+		assert.match(JSON.stringify(r.content), /outcome.*unknown/i);
+	}
+});
 
 test("option values and commands reach ssh as single arguments, never as local shell code", () => {
 	const hostile = ["x'; touch /tmp/pwned; '", "$(id)", "a\\b \"c\"", "`id`"];

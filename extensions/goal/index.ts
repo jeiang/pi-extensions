@@ -10,6 +10,12 @@ const TOOL = "goal";
 /** The plan extension's session entry, whose last one on the branch says whether plan mode is on. */
 const PLAN_ENTRY = "plan";
 
+function planning(ctx: ExtensionContext): boolean {
+	const entry = ctx.sessionManager.getBranch().findLast((e) => e.type === "custom" && e.customType === PLAN_ENTRY);
+	const plan = entry?.type === "custom" ? entry.data as { enabled?: boolean; awaitingApproval?: boolean } : undefined;
+	return Boolean(plan?.enabled || plan?.awaitingApproval);
+}
+
 type Status = "active" | "paused" | "complete";
 
 interface GoalState {
@@ -165,11 +171,7 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			// Plan mode blocks the edits a goal needs, so the pair would spin.
-			const plan = ctx.sessionManager
-				.getBranch()
-				.filter((entry) => entry.type === "custom" && entry.customType === PLAN_ENTRY)
-				.at(-1) as { data?: { enabled?: boolean } } | undefined;
-			if (plan?.data?.enabled) {
+			if (planning(ctx)) {
 				ctx.ui.notify("Plan mode is on and blocks the edits a goal needs. Approve the plan or leave plan mode with /plan, then /goal.", "warning");
 				return;
 			}
@@ -180,15 +182,15 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// The goal stays in view at the start of every run, and after a compaction or a restart.
-	pi.on("before_agent_start", (event) => {
-		if (state?.status !== "active" || event.messageType !== "user") return;
+	pi.on("before_agent_start", (event, ctx) => {
+		if (state?.status !== "active" || event.messageType !== "user" || planning(ctx)) return;
 		return { message: { customType: CONTEXT, content: goalPrompt(state, false), display: false } };
 	});
 
 	// Every completed run that has not finished the goal gets one more request, so a response that
 	// only reports or offers options cannot end the work.
 	pi.on("agent_before_settle", (event, ctx) => {
-		if (event.outcome !== "completed" || state?.status !== "active") return;
+		if (event.outcome !== "completed" || state?.status !== "active" || planning(ctx)) return;
 		// The boundary persists this turn's state itself; appendEntry would land outside the validated proposal.
 		const usage = ctx.getContextUsage();
 		const budget =
@@ -215,8 +217,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// A paused or finished goal's instructions would mislead the next run, so they leave the context.
-	pi.on("context", (event) => {
-		if (state?.status === "active") return;
+	pi.on("context", (event, ctx) => {
+		if (state?.status === "active" && !planning(ctx)) return;
 		const drop = (type: string | undefined) => type === CONTEXT || type === CONTINUATION;
 		const messages = event.messages.filter((message) => !drop((message as { customType?: string }).customType));
 		if (messages.length !== event.messages.length) return { messages };

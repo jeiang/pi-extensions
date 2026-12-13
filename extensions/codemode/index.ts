@@ -1,10 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { readableArgs, readableJson } from "../workspace/readable.ts";
 import { inBackground, registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
+import { sessionDir } from "../workspace/cwd.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
 import { HELPER_NAMES } from "./names.ts";
-import { registerWakeRenderer } from "../workspace/wake.ts";
+import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
 
 /** A script with no `timeout_ms` gets this deadline; the runner kills it, so a stuck script cannot hold a worker. */
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
@@ -38,7 +40,7 @@ function prelude(spill: string): string {
 		"const sum = (items, key = (x) => x) => items.reduce((a, x) => a + Number(key(x) ?? 0), 0);",
 		"const median = (items) => { const s = [...items].map(Number).sort((a, b) => a - b); return s.length ? (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2 : NaN; };",
 		"const p95 = (items) => { const s = [...items].map(Number).sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * 0.95))] : NaN; };",
-		"const put = async (key, value) => { const text = JSON.stringify(value); if (text.length <= 65536) { try { store(key, value); return key; } catch (error) { if (!SPILL || !String(error?.message).startsWith('store is full')) throw error; } } if (!SPILL) throw new Error(`${key} is ${text.length} characters and this session is unsaved, so put() has nowhere to spill it. Keep it under 65536 characters or save the session.`); const path = `${SPILL}/${String(key).replace(/[^\\w.-]/g, '_')}.json`; await tools.write({ path, content: text }); store(key, { spill: path }); return path; };",
+		"const put = ((next) => async (key, value) => { const text = JSON.stringify(value); if (text.length <= 65536) { try { store(key, value); return key; } catch (error) { if (!SPILL || !String(error?.message).startsWith('store is full')) throw error; } } if (!SPILL) throw new Error(`${key} is ${text.length} characters and this session is unsaved, so put() has nowhere to spill it. Keep it under 65536 characters or save the session.`); const path = `${SPILL}/" + randomUUID() + "-${next++}.json`; await tools.write({ path, content: text }); store(key, { spill: path }); return path; })(0);",
 		"const get = async (key) => { const v = load(key); return v && typeof v === 'object' && typeof v.spill === 'string' ? JSON.parse(await fs.text(v.spill)) : v; };",
 	].join(" ");
 }
@@ -196,16 +198,18 @@ export default function (pi: ExtensionAPI) {
 				}
 			: undefined,
 		execute: async (id, params: { code: string }, signal, onUpdate, ctx) => {
+			const owner = ctx.sessionManager.getSessionId();
 			const background = /^\/\/ @background[^\n]*\n/.exec(params.code);
 			// The wake waits a moment, so a job wait that returned the result claims it first.
 			const wake = (content: string, error: boolean) =>
 				setTimeout(() => {
-					if (!claimed(id)) pi.sendMessage({ customType: "codemode-background", content, display: true, details: { error } }, { triggerTurn: true, deliverAs: "steer" });
+					if (!claimed(owner, id)) sendWake(pi, "codemode-background", content, { error });
 				}, 200);
 			// A script that returns a read image part would inline its base64 into the result; the note keeps the tokens for the work.
 			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? elideImages(part.text) : "")).join("");
+			const cwd = sessionDir(ctx);
 			const report = (script: ReturnType<typeof original.execute>, kill?: () => void) => {
-				trackJob(id, "script", "codemode script", script.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
+				trackJob(owner, id, "script", "codemode script", cwd, script.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
 				void script.then(
 					(result) => wake(`Background script ${id} finished:\n${outputOf(result)}`, Boolean(result.isError)),
 					(error: Error) => wake(`Background script ${id} failed: ${error.message}`, true),

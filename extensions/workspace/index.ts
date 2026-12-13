@@ -11,13 +11,13 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Static, type TObject, Type } from "typebox";
 import { readableFolder, restrictedFolder } from "../guards/index.ts";
-import { setSessionDir } from "./cwd.ts";
+import { sessionPath, setSessionDir } from "./cwd.ts";
 import { effectsOf } from "./effects.ts";
 import { applyEnv, type Devshell, devshellStamp, findRoot, resolveDevshell } from "./devshell.ts";
 import { structuredGrep } from "./grep.ts";
-import { hashlineTools } from "./hashline.ts";
+import { hashlineTools, sessionPatch } from "./hashline.ts";
 import { registerInterrupt } from "./interrupt.ts";
-import { trackedJobs } from "./jobs.ts";
+import { trackedJob, trackedJobs } from "./jobs.ts";
 import { shareEditStore } from "./mutation.ts";
 import { readTextTool, structuredFind, structuredLs } from "./listing.ts";
 import { registerShell } from "./shell.ts";
@@ -36,6 +36,7 @@ import {
 	enterWorktree,
 	fastForwardBranch,
 	fastForwardMain,
+	matchesOrigin,
 	mergedBranch,
 	ownWorktrees,
 	pruneWorktrees,
@@ -143,11 +144,7 @@ export default function (pi: ExtensionAPI) {
 				const input = { ...params };
 				if ("path" in input && typeof input.path === "string") Object.assign(input, { path: remapRead(template.name, input.path) });
 				if ("paths" in input && Array.isArray(input.paths)) Object.assign(input, { paths: input.paths.map(remap) });
-				if ("input" in input && typeof input.input === "string" && repo && worktree) {
-					const { root } = repo;
-					const target = worktree.path;
-					Object.assign(input, { input: input.input.replace(/\[([^\]#\n]+)#/g, (_m, path: string) => `[${remapPath(path, root, target)}#`) });
-				}
+				if ("input" in input && typeof input.input === "string") Object.assign(input, { input: sessionPatch(ctx, input.input) });
 				const dir = cwd();
 				try {
 					return await factory(dir).execute(id, input, signal, onUpdate, inCwd(ctx, dir));
@@ -255,7 +252,22 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", (_event, ctx) => setSessionDir(ctx, undefined));
 
+	const usingCheckout = new Set<string>();
+	let transitioning: string | undefined;
+	pi.on("tool_execution_end", ({ toolCallId }) => {
+		usingCheckout.delete(toolCallId);
+		if (transitioning === toolCallId) transitioning = undefined;
+	});
 	pi.on("tool_call", (event, ctx) => {
+		const { toolCallId, toolName, parentToolCallId } = event;
+		if (["read", "read_text", "grep", "find", "ls", "edit", "write", "replace", "substitute", "run", "transfer", "worktree", "lsp", "nix", "github", "subagent"].includes(toolName)) {
+			const changes = toolName === "worktree" && event.input.action !== "list";
+			if (transitioning || (changes && usingCheckout.size)) return { block: true, reason: "Await the worktree operation separately from commands and file tools." };
+			const parent = parentToolCallId && trackedJob(ctx.sessionManager.getSessionId(), parentToolCallId);
+			if (parent && parent.status === "running" && parent.cwd !== cwd()) return { block: true, reason: "The background script's checkout changed. Restart it in the intended checkout." };
+			if (changes) transitioning = toolCallId;
+			else usingCheckout.add(toolCallId);
+		}
 		if (worktree && !existsSync(worktree.path)) switchTo(ctx, undefined);
 		const input: Record<string, unknown> = event.input;
 		if (!needsWorktree()) return;
@@ -263,11 +275,15 @@ export default function (pi: ExtensionAPI) {
 		if (effect.kind === "write" && effect.paths.some(inMainCheckout)) return { block: true, reason: NEEDS_WORKTREE };
 	});
 
-	pi.on("tool_result", async (event) => {
+	pi.on("tool_result", async (event, ctx) => {
 		if (event.toolName !== "github" || event.isError || !repo || repo.linked) return;
-		// The structured result says the merge happened; the rendered JSON is prose that may be reworded.
-		const pr = (event.structuredContent as { pr?: { mergedAt?: string | null } } | undefined)?.pr;
-		if (pr?.mergedAt) await fastForwardMain(repo.root, await baseRef(repo.root));
+		const { op, cwd: dir, until } = event.input;
+		const result = event.structuredContent as { pr?: { mergedAt?: string | null; url?: string }; conclusion?: string } | undefined;
+		if (op !== "pr_merge" && !(op === "pr_watch" && until !== "checks" && result?.conclusion === "merged")) return;
+		if (!result?.pr?.mergedAt || !result.pr.url) return;
+		const target = await detectRepo(sessionPath(ctx, typeof dir === "string" ? dir : "."));
+		if (target?.mainRoot !== repo.root || !(await matchesOrigin(repo.root, result.pr.url))) return;
+		await fastForwardMain(repo.root, await baseRef(repo.root));
 	});
 
 const worktreeParams = Type.Object({
@@ -310,7 +326,7 @@ const worktreeParams = Type.Object({
 	const removeNamed = async (root: string, branch: string, force: boolean) => {
 		const target = (await ownWorktrees(root)).find((w) => w.branch === branch);
 		if (!target) throw new Error(`No worktree of branch ${branch} under ${root}/.worktrees/.`);
-		const refusal = await removeWorktree(root, target.path, force);
+		const refusal = busyWith(target.path) ?? await removeWorktree(root, target.path, force);
 		if (refusal) throw new Error(refusal);
 		await fastForwardMain(root, await baseRef(root));
 		return text(`Removed ${target.path}; branch ${branch} is kept.`);
@@ -352,6 +368,7 @@ const worktreeParams = Type.Object({
 	pi.registerTool({
 		name: "worktree",
 		label: "Worktree",
+		executionMode: "sequential",
 		description:
 			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree, or with name that branch's worktree, and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged, the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch unless origin already merged it, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. Writes in the main checkout are blocked until create or enter.",
 		promptSnippet: "Create, enter, exit, remove, list, or prune .worktrees/ worktrees; carry main-checkout changes in; fast-forward main. Create one before writing",
@@ -386,7 +403,7 @@ const worktreeParams = Type.Object({
 				case "remove": {
 					if (input.name && input.name !== worktree?.branch) return removeNamed(root, input.name, input.force ?? false);
 					if (!worktree) return text("No current worktree to remove.");
-					const refusal = await removeWorktree(root, worktree.path, input.force ?? false);
+					const refusal = busyWith(worktree.path) ?? await removeWorktree(root, worktree.path, input.force ?? false);
 					if (refusal) throw new Error(refusal);
 					const gone = worktree;
 					switchTo(ctx, undefined);
@@ -399,7 +416,7 @@ const worktreeParams = Type.Object({
 					const listed = await ownWorktrees(mainRoot);
 					const target = listed.find((w) => w.path === path) ?? (worktree?.path === path ? worktree : undefined);
 					if (!target) return text("No current worktree to exit.");
-					const refusal = await removeWorktree(mainRoot, target.path, input.force ?? false);
+					const refusal = busyWith(target.path) ?? await removeWorktree(mainRoot, target.path, input.force ?? false);
 					if (refusal) throw new Error(refusal);
 					sessionCwd = mainRoot;
 					const previous = repo;
@@ -410,8 +427,9 @@ const worktreeParams = Type.Object({
 					if (previous.linked) guarded = Boolean(repo && repo.hasCommits);
 					const base = await baseRef(mainRoot);
 					let branch = target.branch ? `; branch ${target.branch} kept` : "";
-					if (target.branch && (await mergedBranch(mainRoot, base, target.branch))) {
-						const deleted = await deleteBranch(mainRoot, target.branch);
+					const tip = target.branch && (await mergedBranch(mainRoot, base, target.branch));
+					if (target.branch && tip) {
+						const deleted = await deleteBranch(mainRoot, target.branch, tip);
 						branch = deleted ? `; branch ${target.branch} deleted (merged)` : `; branch ${target.branch} kept`;
 					}
 					await fastForwardMain(mainRoot, base);

@@ -11,7 +11,7 @@ import { readableJson } from "../workspace/readable.ts";
 import { registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
 import { CHILD_ENV } from "../workspace/link.ts";
-import { registerWakeRenderer } from "../workspace/wake.ts";
+import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
 import { GITHUB_OPS, GITHUB_READS, type GithubOp } from "./ops.ts";
 
 const run = promisify(execFile);
@@ -335,16 +335,16 @@ export default function (pi: ExtensionAPI) {
 	registerWakeRenderer(pi, "github");
 
 	/** Runs a long watch until it ends or the user interrupts; then it keeps going as a job that wakes the session. */
-	const detachable = async (id: string, label: string, op: string, work: (signal: AbortSignal, attached: () => boolean) => Promise<Result>, signal: AbortSignal | undefined): Promise<Result> => {
+	const detachable = async (owner: string, id: string, cwd: string, label: string, op: string, work: (signal: AbortSignal, attached: () => boolean) => Promise<Result>, signal: AbortSignal | undefined): Promise<Result> => {
 		const outcome = await untilInterrupt(id, signal, (own, attached) => work(AbortSignal.any([own, shutdown.signal]), attached));
 		if ("value" in outcome) return outcome.value;
 		// The wake waits a moment, so a job wait that returned the result claims it first.
 		const wake = (content: string, error: boolean) =>
 			setTimeout(() => {
-				if (!claimed(id) && !shutdown.signal.aborted) pi.sendMessage({ customType: "github", content, display: true, details: { error } }, { triggerTurn: true, deliverAs: "steer" });
+				if (!claimed(owner, id) && !shutdown.signal.aborted) sendWake(pi, "github", content, { error });
 			}, 200);
 		const textOf = (result: Result) => result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
-		trackJob(id, "github watch", label, outcome.background.then((result) => ({ text: textOf(result), failed: Boolean(result.isError) })));
+		trackJob(owner, id, "github watch", label, cwd, outcome.background.then((result) => ({ text: textOf(result), failed: Boolean(result.isError) })));
 		void outcome.background.then(
 			(result) => wake(`${label} finished:\n${textOf(result)}`, Boolean(result.isError)),
 			(error: Error) => wake(`${label} failed: ${error.message}`, true),
@@ -441,7 +441,7 @@ export default function (pi: ExtensionAPI) {
 					const until = input.until ?? "merged";
 					const deadline = Date.now() + (input.timeout ?? 3600) * 1000;
 					const started = Date.now();
-					return detachable(id, `pr_watch ${input.pr ?? "current branch"}`, op, async (watchSignal, attached) => {
+					return detachable(ctx.sessionManager.getSessionId(), id, cwd, `pr_watch ${input.pr ?? "current branch"}`, op, async (watchSignal, attached) => {
 						for (;;) {
 							const found = await fetchPr(input.pr);
 							const pr = prOf(found);
@@ -557,11 +557,11 @@ export default function (pi: ExtensionAPI) {
 					break;
 			}
 
-			let ids: string[] = [];
+			const ids = new Set<string>();
 			let sha: string | undefined;
 			let label: string;
 			if (input.run) {
-				ids = [input.run];
+				ids.add(input.run);
 				label = `run_watch ${input.run}`;
 			} else {
 				// A PR's runs are its head commit's; a named ref resolves on GitHub, so a stale local branch cannot stand in for it.
@@ -576,36 +576,45 @@ export default function (pi: ExtensionAPI) {
 							: await local("HEAD");
 				label = `run_watch ${input.pr ? `PR ${input.pr}` : (input.ref ?? "HEAD")}`;
 			}
-			return detachable(id, label, op, async (watchSignal, attached) => {
-				// A just-pushed commit's runs take a moment to register, so wait a while for the first one.
+			return detachable(ctx.sessionManager.getSessionId(), id, cwd, label, op, async (watchSignal, attached) => {
+				const discover = async () => {
+					if (!sha) return false;
+					const path = `repos/{owner}/{repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`;
+					const listed = await ghText(target, ["api", path, "--paginate", "--jq", ".workflow_runs[].id"]);
+					const before = ids.size;
+					for (const id of listed.trim().split(/\s+/)) if (id) ids.add(id);
+					return ids.size > before;
+				};
 				const registerBy = Date.now() + REGISTER_MS;
-				while (sha && ids.length === 0 && !watchSignal.aborted) {
-					const listed = await gh<{ databaseId: number }[]>(target, ["run", "list", "--commit", sha, "--json", "databaseId"]);
-					ids = listed.map((r) => String(r.databaseId));
-					if (ids.length > 0) break;
+				while (sha && !watchSignal.aborted && !(await discover())) {
 					if (Date.now() >= registerBy) return reply(op, `No runs for ${sha} after ${REGISTER_MS / 1000}s.`, { conclusion: "none", runs: [] });
 					await sleep(REGISTER_POLL_MS, undefined, { signal: watchSignal }).catch(() => undefined);
 				}
 				let runs: RunView[] = [];
+				let failure: RunView | undefined;
+				let conclusion = "pending";
 				while (!watchSignal.aborted) {
-					runs = await Promise.all(ids.map((runId) => gh<RunView>(target, ["run", "view", runId, "--json", RUN_FIELDS])));
+					runs = await Promise.all([...ids].map((runId) => gh<RunView>(target, ["run", "view", runId, "--json", RUN_FIELDS])));
 					if (attached()) onUpdate?.({ content: [{ type: "text", text: renderRuns(runs) }], details: { runs } });
-					const failure = runs.find((r) => r.jobs.some(failed));
-					if (failure || runs.every((r) => r.status === "completed")) break;
+					// An invalid workflow file can fail a run without creating any jobs.
+					failure = runs.find((r) => failed(r) || r.jobs.some(failed));
+					if (failure) break;
+					if (runs.every((r) => r.status === "completed")) {
+						if (await discover()) continue;
+						if (!watchSignal.aborted) conclusion = "success";
+						break;
+					}
 					await sleep(POLL_MS, undefined, { signal: watchSignal }).catch(() => undefined);
+					if (!watchSignal.aborted) await discover();
 				}
 				let text = renderRuns(runs, undefined, false);
-				// A run can fail with no failed job, for example an invalid workflow file.
-				const failure = runs.find((r) => failed(r) || r.jobs.some(failed));
 				let failedLog: string | undefined;
 				if (failure) {
+					conclusion = "failure";
 					const log = await ghText(target, ["run", "view", String(failure.databaseId), "--log-failed"]).catch((error: Error) => error.message);
 					failedLog = log.trimEnd().split("\n").slice(-LOG_LINES).join("\n");
 					text += `\n\nFailed log tail (${failure.workflowName}):\n${failedLog}`;
 				}
-				const finished = runs.length > 0 && runs.every((r) => r.status === "completed");
-				let conclusion = finished ? "success" : "pending";
-				if (failure) conclusion = "failure";
 				return { ...reply(op, text, { conclusion, runs: runsOf(runs), ...(failedLog ? { failed_log: failedLog } : {}) }, runs), isError: Boolean(failure) };
 			}, signal);
 		},

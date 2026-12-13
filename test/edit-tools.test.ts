@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -60,6 +60,22 @@ test("two replaces on one file at once both land", async () => {
 		tool.execute(id, { path: "f.txt", old_string, new_string }, undefined, undefined, undefined as never);
 	await Promise.all([replace("1", "a = 1;", "A"), replace("2", "b = 2;", "B")]);
 	assert.equal(readFileSync(file, "utf8"), "A\nB\n");
+});
+
+test("a move refuses collisions without losing either file and preserves executable mode", async () => {
+	const dir = temp();
+	writeFileSync(join(dir, "script"), "original\n", { mode: 0o755 });
+	writeFileSync(join(dir, "occupied"), "keep\n");
+	const move = (dest: string) => run(dir, (r): Reply | undefined => {
+		if (!r.length) return { tool: "read", args: { path: "script" } };
+		if (r.length === 1) return { tool: "edit", args: { input: `${r[0]?.split("\n")[0]}\nMV ${dest}\n` } };
+	});
+	await move("occupied");
+	assert.equal(readFileSync(join(dir, "occupied"), "utf8"), "keep\n");
+	assert.equal(readFileSync(join(dir, "script"), "utf8"), "original\n");
+	await move("moved");
+	assert.equal(readFileSync(join(dir, "moved"), "utf8"), "original\n");
+	assert.equal(statSync(join(dir, "moved")).mode & 0o111, 0o111);
 });
 
 test("a patch locks every file it writes, a rename's destination included", () => {

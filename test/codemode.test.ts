@@ -126,12 +126,42 @@ return [names.length, (await fs.glob("*.txt")).length];`);
 	assert.match(ok.result, /\[3,\s*1\]/);
 });
 
+test("spills keep colliding keys separate and failed scripts cannot replace committed data", async () => {
+	const scripts = [
+		'await put("a/b", "one".repeat(24000)); await put("a_b", "two".repeat(24000))',
+		'await put("a/b", "bad".repeat(24000)); throw new Error("stop")',
+		'return [(await get("a/b")).slice(0,3), (await get("a_b")).slice(0,3)]',
+	];
+	const { session, dir } = await createTestSession({
+		extensions: [
+			scriptedProviders((_m, _c, i) => scripts[i] ? { tool: "codemode", args: { code: scripts[i]! } } : { text: "done" }, []),
+			workspace,
+			codemode,
+		],
+		model: ["p1", "m"],
+		settings: { defaultTools: ["+codemode"] },
+	});
+	session.sessionManager.getSessionFile = () => join(dir, "saved.jsonl");
+	await session.prompt("go");
+	session.dispose();
+	const calls = session.messages.filter((m) => m.role === "toolResult");
+	assert.deepEqual(calls.map((m) => m.isError), [false, true, false]);
+	assert.match(calls[2]!.content.map((part) => part.type === "text" ? part.text : "").join(""), /\["one",\s*"two"\]/);
+});
+
 test("the text helpers count, and put() refuses a large value in an unsaved session", async () => {
 	const ok = await script(`await put("small", { n: 2 });
 const grouped = count(lines("a\\nb\\na"));
 const blob = await put("big", { text: "a".repeat(70000) }).then(() => "stored", (e) => e.message.includes("nowhere to spill"));
 return [grouped[0][0], grouped.length, median([1, 2, 3, 4]), (await get("small")).n, blob];`);
 	assert.match(ok.result, /\["a",\s*2,\s*2\.5,\s*2,\s*true\]/);
+});
+
+test("waiting for a command returns stdout separately from its stderr", async () => {
+	const result = await script(`const job = await run("echo 41; echo 17 >&2", {background: true});
+const done = await job.wait();
+return [done.output.trim(), done.stderr.trim()];`);
+	assert.match(result.result, /\["41","17"\]/);
 });
 
 test("stdout and stderr stay apart, so .json() parses and .jsonErr() sees the other stream", async () => {
@@ -143,10 +173,19 @@ return [r.json().a, r.jsonErr().b, r.output.includes("a"), r.stderr.includes("b"
 	assert.match(ok.result, /\[1,2,true,true\]/);
 });
 
+test("background completions redact secrets before reaching the transcript", async () => {
+	const run = await script('// @background\nreturn "ghp_" + "a".repeat(36)', { tool: "codemode", args: { code: "await sleep(1)" } });
+	const wake = run.woken.join("\n");
+	assert.ok(wake.includes("[redacted secret]"));
+	assert.ok(!wake.includes("ghp_"));
+});
+
 test("a // @background script returns at once and wakes the session with its output", async () => {
 	const run = await script('// @background\nawait sleep(1);\nreturn (await run("echo late").text()).trim();', { tool: "codemode", args: { code: "await sleep(2);" } });
 	assert.match(run.result, /in the background/);
 	assert.match(run.woken.join("\n"), /finished:[\s\S]*late/);
+	const other = await script('return await tools.job.read({ job: "call1" });');
+	assert.match(other.result, /No job call1/);
 });
 
 test("a command does not inherit the marks of the subagent that runs it", async () => {

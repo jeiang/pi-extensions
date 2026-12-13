@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { sessionDir, sessionPath } from "../workspace/cwd.ts";
-import { patchTargets } from "../workspace/hashline.ts";
+import { patchTargets, sessionPatch } from "../workspace/hashline.ts";
 import { provideSymbolLines } from "./bridge.ts";
 import { type LspSettings, parseSettings, routesFor } from "./config.ts";
 import { dependentErrors, type FileReport, makeService, newFindings, renderFinding, reports, type Service, visible } from "./diagnostics.ts";
@@ -35,7 +35,7 @@ export default function (pi: ExtensionAPI) {
 	const enabled = (id: string) => sessionChoice.get(id) ?? settings.enablement.get(id) ?? true;
 	const serviceFor = (ctx: ExtensionContext): Service => {
 		const cwd = sessionDir(ctx);
-		return makeService(settings, cwd, enabled, (path) => routesFor(settings.servers.values(), path, cwd));
+		return makeService(settings, cwd, ctx.sessionManager.getSessionId(), enabled, (path) => routesFor(settings.servers.values(), path, cwd));
 	};
 	/** Files a substitute preview would change, by its token, so its apply can be checked against them. */
 	const substitutePreviews = new Map<string, string[]>();
@@ -82,7 +82,7 @@ export default function (pi: ExtensionAPI) {
 				return typeof input.path === "string" ? [sessionPath(ctx, input.path)] : [];
 			case "edit":
 				return typeof input.input === "string"
-					? patchTargets(dir, "hashline", input).map((path) => sessionPath(ctx, path))
+					? patchTargets(dir, "hashline", { input: sessionPatch(ctx, input.input) })
 					: typeof input.path === "string"
 						? [sessionPath(ctx, input.path)]
 						: [];

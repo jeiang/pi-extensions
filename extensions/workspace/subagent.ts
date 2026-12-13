@@ -13,7 +13,7 @@ import { claimed, trackJob } from "./jobs.ts";
 import { appendLine, ASK_ENV, CHILD_ENV, eventsFile, follow, inboxFile, LINK_ENV } from "./link.ts";
 import { agentModel, agentOff, parseModelSpec, resetOverrides, restoreOverrides, setAgent, THINKING_LEVELS } from "./overrides.ts";
 import { hostBlock, openPane, type Pane } from "./pane.ts";
-import { registerWakeRenderer } from "./wake.ts";
+import { registerWakeRenderer, sendWake } from "./wake.ts";
 
 const DEFAULT_MAX_CONCURRENT = 3;
 const DEFAULT_TIMEOUT_S = 30 * 60;
@@ -281,6 +281,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		hooks: RunHooks = {},
 		timeout = timeoutSeconds,
 	): Promise<{ text: string; failed: boolean; usage?: Usage }> => {
+		const cwd = options.cwd();
 		const waiting: { agent: string; messages: string[]; inbox?: string } = { agent: agent.name, messages: [] };
 		queued.set(session, waiting);
 		try {
@@ -296,7 +297,6 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		let pane: Pane | undefined;
 		try {
 			if (signal?.aborted) throw new Error("Cancelled before the child started.");
-			const cwd = options.cwd();
 			const link = sessionDir ? join(sessionDir, `${session}.link`) : undefined;
 			if (link) {
 				mkdirSync(link, { recursive: true });
@@ -517,7 +517,8 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		outputSchema,
 		async execute(id, input: Static<typeof params>, signal, onUpdate, ctx) {
 			const sessionFile = ctx.sessionManager.getSessionFile();
-			const sessionDir = sessionFile ? join(ctx.sessionManager.getSessionDir(), "subagents", ctx.sessionManager.getSessionId()) : undefined;
+			const owner = ctx.sessionManager.getSessionId();
+			const sessionDir = sessionFile ? join(ctx.sessionManager.getSessionDir(), "subagents", owner) : undefined;
 			const running = [...children.values()];
 			if (ctx.hasUI) ui = ctx.ui;
 			const pane = { trusted: ctx.isProjectTrusted() };
@@ -604,9 +605,10 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			if (input.resume && !(sessionDir && sessionExists(sessionDir, input.resume)))
 				throw new Error(`No child session ${input.resume} to resume; children live in ${sessionDir ?? "no directory, because this session is unsaved"}.`);
 			const session = input.resume ?? randomUUID();
+			const cwd = options.cwd();
 			const report = (result: ReturnType<typeof run>) => {
 				const kill = () => [...children.values()].find((child) => child.session === session)?.kill();
-				trackJob(session, "subagent", `${agent.name}: ${task.split("\n")[0]?.slice(0, 80)}`, result, kill);
+				trackJob(owner, session, "subagent", `${agent.name}: ${task.split("\n")[0]?.slice(0, 80)}`, cwd, result, kill);
 				void result.then(
 					(done) => wake(done.failed ? `Subagent (session ${session}) ${done.text}` : `Subagent ${agent.name} finished (session ${session}):\n${done.text}`, done.failed, done.usage),
 					(error: Error) => wake(`Subagent ${agent.name} failed (session ${session}): ${error.message}`, true, undefined),
@@ -615,12 +617,12 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			// The wake waits a moment, so a job wait that returned the result claims it first.
 			const wake = (content: string, error: boolean, usage: Usage | undefined) =>
 				setTimeout(() => {
-					if (closed || claimed(session)) return;
-					pi.sendMessage({ customType: "subagent", content, display: true, details: { error, usage } }, { triggerTurn: true, deliverAs: "steer" });
+					if (closed || claimed(owner, session)) return;
+					sendWake(pi, "subagent", content, { error, usage });
 				}, 200);
 			const answerWith = `Answer with { action: "send", session: "${session}", message }; it waits, and you are woken with its result.`;
 			const wakeToAnswer = (question: string) => {
-				if (!closed) pi.sendMessage({ customType: "subagent", content: `Subagent ${agent.name} asks (session ${session}):\n${question}\n${answerWith}`, display: true, details: {} }, { triggerTurn: true, deliverAs: "steer" });
+				if (!closed) sendWake(pi, "subagent", `Subagent ${agent.name} asks (session ${session}):\n${question}\n${answerWith}`, {});
 			};
 			if (input.background) {
 				// A background child outlives the tool call, so the call's signal does not cancel it.

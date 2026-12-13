@@ -4,7 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlink
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { Type } from "typebox";
 import { cacheUsable, fromNulEnv } from "../extensions/workspace/devshell.ts";
+import codemode from "../extensions/codemode/index.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { launchScript } from "../extensions/workspace/pane.ts";
 import { brokenMux, closestId, jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound, withDevshellNotice } from "../extensions/workspace/shell.ts";
@@ -297,6 +299,32 @@ test("prune spots a squash merge after main changed the branch's file, and keeps
 	assert.equal(existsSync(differs.path), true);
 });
 
+test("prune retains changes to a different section, binary payload, or advancing branch", async () => {
+	const dir = repo();
+	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+	const save = (cwd: string, file: string, content: string) => {
+		writeFileSync(join(cwd, file), content);
+		git(cwd, "add", file);
+		git(cwd, "commit", "-qm", file);
+	};
+	save(dir, "flags", "first\nno\nsecond\nno\n");
+	save(dir, "data", "\0initial");
+	const section = await createWorktree(dir, "section");
+	const binary = await createWorktree(dir, "binary");
+	const advancing = await createWorktree(dir, "advancing");
+	save(section.path, "flags", "first\nyes\nsecond\nno\n");
+	save(binary.path, "data", "\0branch");
+	save(dir, "flags", "first\nno\nsecond\nyes\n");
+	save(dir, "data", "\0main");
+	await pruneWorktrees(dir, ["main"], {
+		before: (path) => {
+			if (path === advancing.path) save(path, "unique", "late");
+		},
+	});
+	for (const wt of [section, binary, advancing]) assert.ok(existsSync(wt.path), wt.branch);
+	assert.equal(git(dir, "show", "advancing:unique"), "late");
+});
+
 test("prune accepts work merged into either base, and keeps a worktree a running job uses", async () => {
 	const dir = repo();
 	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
@@ -313,6 +341,112 @@ test("prune accepts work merged into either base, and keeps a worktree a running
 	const gone = await pruneWorktrees(dir, ["origin/main", "main"]);
 	assert.equal(gone.removed.length, 1);
 	assert.equal(existsSync(merged.path), false);
+});
+
+test("a move maps both absolute paths without rewriting patch body text", async () => {
+	const dir = repo();
+	const body = `[${dir}/literal#FACE]`;
+	const { session: s } = await createTestSession({
+		cwd: dir, model: ["p1", "m"],
+		extensions: [scriptedProviders((_m, ctx, i): Reply => {
+			if (i === 0) return { tool: "worktree", args: { action: "create", name: "move" } };
+			if (i === 1) return { tool: "read", args: { path: "README" } };
+			const last = ctx.messages.at(-1);
+			if (i !== 2 || last?.role !== "toolResult" || last.content[0]?.type !== "text") return { text: "done" };
+			const tag = last.content[0].text.match(/#(\w+)\]/)?.[1];
+			return { tool: "edit", args: { input: `[${dir}/README#${tag}]\nPUT 1.=1:\n+${body}\nMV "${dir}/moved file"\n` } };
+		}, []), workspace],
+	});
+	await s.prompt("move");
+	s.dispose();
+	assert.equal(existsSync(join(dir, "moved file")), false);
+	assert.equal(readFileSync(join(dir, ".worktrees/move/moved file"), "utf8"), body + "\n");
+	assert.equal(existsSync(join(dir, ".worktrees/move/README")), false);
+	assert.equal(readFileSync(join(dir, "README"), "utf8"), "hi\n");
+});
+
+test("only a confirmed merge in the checkout's repository fast-forwards main", async () => {
+	const dir = repo();
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+	const initial = git("rev-parse", "HEAD");
+	const ahead = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "merged");
+	git("remote", "add", "origin", "https://github.com/owner/project.git");
+	git("config", "protocol.https.allow", "never");
+	git("update-ref", "refs/remotes/origin/main", ahead);
+	const seen: string[] = [];
+	const ops = ["pr_view", "pr_watch", "pr_merge"];
+	const { session: s } = await createTestSession({
+		cwd: dir,
+		model: ["p1", "m"],
+		extensions: [
+			scriptedProviders((_m, _c, i) => {
+				seen.push(git("rev-parse", "HEAD"));
+				return ops[i] ? { tool: "github", args: { op: ops[i]! } } : { text: "done" };
+			}, []),
+			workspace,
+			(pi) => pi.registerTool({
+				name: "github", label: "GitHub", description: "Local fixture",
+				parameters: Type.Object({ op: Type.String() }),
+				async execute(_id, { op }) {
+					const repo = op === "pr_watch" ? "other" : "project";
+					const pr = { state: "MERGED", mergedAt: "now", url: `https://github.com/owner/${repo}/pull/1` };
+					return { content: [], details: undefined, structuredContent: { op, pr, conclusion: "merged" } };
+				},
+			}),
+		],
+	});
+	await s.prompt("merge");
+	s.dispose();
+	assert.deepEqual(seen, [initial, initial, initial, ahead]);
+});
+
+test("worktree changes order sibling writes and refuse nested overlaps", async () => {
+	const dir = repo();
+	const calls: Reply[] = [
+		{ tool: "worktree", args: { action: "create", name: "first" } },
+		{ tool: "worktree", args: { action: "create", name: "second" } },
+		{ tool: "codemode", args: { code: 'return await settle([tools.worktree.create({name:"third"}), tools.write({path:"nested",content:"x"})])' } },
+	];
+	const { session: s } = await createTestSession({
+		cwd: dir,
+		model: ["p1", "m"],
+		settings: { defaultTools: ["+codemode"] },
+		extensions: [
+			scriptedProviders((_m, _c, i) => calls[i] ?? { text: "done" }, []),
+			workspace,
+			codemode,
+			(pi) => pi.on("message_end", ({ message }) => {
+				if (message.role !== "assistant" || message.content[0]?.type !== "toolCall" || message.content[0].arguments.name !== "second") return;
+				const sibling = { type: "toolCall" as const, id: "paired", name: "write", arguments: { path: "relative", content: "ok" } };
+				return { message: { ...message, content: [...message.content, sibling] } };
+			}),
+		],
+	});
+	await s.prompt("change checkout");
+	s.dispose();
+	assert.equal(existsSync(join(dir, ".worktrees/first/relative")), false);
+	assert.equal(readFileSync(join(dir, ".worktrees/second/relative"), "utf8"), "ok");
+	assert.equal(existsSync(join(dir, ".worktrees/second/nested")), false);
+	assert.match(toolResults(s).at(-1) ?? "", /await.*worktree/i);
+});
+
+test("a background script keeps its checkout through prune and exit", async () => {
+	const dir = repo();
+	const replies: Reply[] = [
+		{ tool: "worktree", args: { action: "create", name: "busy" } },
+		{ tool: "codemode", args: { code: "// @background\nawait sleep(60)" } },
+		{ tool: "worktree", args: { action: "prune" } },
+		{ tool: "worktree", args: { action: "exit" } },
+		{ tool: "codemode", args: { code: 'await tools.job.kill({job:"call2"}); return await tools.job.wait({job:"call2"})' } },
+	];
+	const { session: s } = await createTestSession({
+		cwd: dir, model: ["p1", "m"], settings: { defaultTools: ["+codemode"] },
+		extensions: [scriptedProviders((_m, _c, i) => replies[i] ?? { text: "done" }, []), workspace, codemode],
+	});
+	await s.prompt("try cleanup");
+	s.dispose();
+	assert.equal(existsSync(join(dir, ".worktrees/busy")), true);
+	for (const result of toolResults(s).slice(2, 4)) assert.match(result, /running job/);
 });
 
 test("prune leaves the worktree the session is in before removing it", async () => {
