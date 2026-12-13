@@ -128,20 +128,24 @@ export async function createWorktree(root: string, name: string): Promise<Worktr
 interface Listed {
 	path: string;
 	branch?: string;
+	commit?: string;
+	managed: boolean;
 }
 
-async function listWorktrees(root: string): Promise<Listed[]> {
+export async function listWorktrees(root: string): Promise<Listed[]> {
 	return (await git(root, "worktree", "list", "--porcelain")).split("\n\n").map((block) => {
 		const lines = block.split("\n");
 		const path = lines.find((line) => line.startsWith("worktree "))?.slice("worktree ".length) ?? "";
 		const branch = lines.find((line) => line.startsWith("branch "))?.slice("branch refs/heads/".length);
-		return { path, branch };
+		const head = lines.find((line) => line.startsWith("HEAD "))?.slice(5, 17);
+		const commit = head && !/^0+$/.test(head) ? head : undefined;
+		return { path, branch, commit, managed: dirname(path) === join(root, ".worktrees") };
 	});
 }
 
 /** Worktrees this extension manages: direct children of `.worktrees/`; pi-subagents nests its own one level deeper. */
 export async function ownWorktrees(root: string): Promise<Listed[]> {
-	return (await listWorktrees(root)).filter((w) => dirname(w.path) === join(root, ".worktrees"));
+	return (await listWorktrees(root)).filter((w) => w.managed);
 }
 
 /** Returns the worktree of an existing local or `origin` branch, adding one under `.worktrees/` if none exists. */

@@ -400,6 +400,24 @@ test("only a confirmed merge in the checkout's repository fast-forwards main", a
 	assert.deepEqual(seen, [initial, initial, initial, ahead]);
 });
 
+test("worktree results distinguish this session from operations on another repository", async () => {
+	const dir = repo();
+	const other = repo();
+	const code = `const here = await tools.worktree.create({name:"feature"});
+const away = await tools.worktree.create({name:"side",repo:${JSON.stringify(other)}});
+const list = await tools.worktree.list();
+return [here.active, here.branch, here.path === here.cwd, !!here.commit, here.base,
+ away.active, away.branch, away.cwd === here.path, away.path !== here.path,
+ list.path === here.path, list.worktrees[0].active, list.output.includes("feature")];`;
+	const { session } = await createTestSession({
+		cwd: dir, model: ["p1", "m"], settings: { defaultTools: ["+codemode"] },
+		extensions: [scriptedProviders((_m, _c, i) => i ? { text: "done" } : { tool: "codemode", args: { code } }, []), workspace, codemode],
+	});
+	await session.prompt("checkout");
+	session.dispose();
+	assert.match(toolResults(session)[0] ?? "", /\[true,"feature",true,true,"main",false,"side",true,true,true,true,true\]/);
+});
+
 test("worktree changes order sibling writes and refuse nested overlaps", async () => {
 	const dir = repo();
 	const calls: Reply[] = [
