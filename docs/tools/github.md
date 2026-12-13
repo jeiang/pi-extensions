@@ -10,6 +10,7 @@ Pull requests, CI runs, workflow dispatch, and repository content on GitHub, in 
 - `gh run rerun`, `gh run cancel` → github run_rerun, run_cancel
 - `gh repo create` → github repo_create
 - `gh issue create`, `gh api --method POST …/issues` → github issue_create
+- GitHub blob page fails extraction → github repo_file with repo, ref and path
 - `curl raw.githubusercontent.com`, `gh api …/contents` → github repo_file, repo_tree
 - `gh workflow run` → github workflow_run
 

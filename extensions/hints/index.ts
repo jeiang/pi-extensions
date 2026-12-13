@@ -29,6 +29,26 @@ export function failureHint(error: string, code: string, rejected: string[], too
 	return undefined;
 }
 
+/** Only fixed guidance enters the transcript, never the URL's credentials or query. */
+export function retrievalHint(input: Record<string, unknown>, result: string, failed: boolean, tools: ReadonlySet<string>, interactive: boolean): string | undefined {
+	const js = /(?:requires?|enable|turn on|needs?) (?:you to enable )?javascript|javascript (?:is )?(?:disabled|required)/i.test(result.slice(0, 800));
+	if (!failed && !js && !/^Extraction failed:/m.test(result)) return;
+	const urls = Array.isArray(input.urls) ? input.urls : [input.url];
+	for (const raw of urls) {
+		if (typeof raw !== "string" || !URL.canParse(raw)) continue;
+		const url = new URL(raw);
+		if (!/^https?:$/.test(url.protocol)) continue;
+		if (url.hostname === "developer.apple.com" && url.pathname.startsWith("/documentation/"))
+			return 'For public Apple documentation, use fetch_content in mode: "raw" on https://developer.apple.com/tutorials/data/documentation/<topic>.json (the same documentation path, lowercase, without query or fragment).';
+		if (tools.has("github") && (url.hostname === "raw.githubusercontent.com" || (url.hostname === "github.com" && /^\/[^/]+\/[^/]+\/(blob|raw)\//.test(url.pathname))))
+			return "For GitHub source use tools.github.repo_file({ repo, ref, path }) instead of extracting the page.";
+	}
+	if (js && interactive && tools.has("browser")) return "This page needs JavaScript. Use tools.browser.open({ url }) and a fresh snapshot.";
+	if (input.mode !== "raw" && !input.auth && /extract|no (?:readable )?(?:text|content)|empty (?:page|body)|readability/i.test(result))
+		return 'Try fetch_content({ url, mode: "raw" }) for the response body before using a paid extractor.';
+	return undefined;
+}
+
 /** Files a skill covers, and the skill to read before editing them. */
 const SKILLS: [RegExp, string][] = [
 	[/\.zig$|(^|\/)build\.zig\.zon$/, "zig"],
@@ -103,6 +123,21 @@ export default function (pi: ExtensionAPI) {
 		const hints: Hint[] = [];
 		const notes: string[] = [];
 		const input = event.input;
+		if (event.toolName === "fetch_content") {
+			const hint = retrievalHint(input, text(event.content), event.isError, script?.tools ?? callable(), ctx.mode === "tui");
+			if (hint) notes.push(hint);
+		}
+		if (event.isError && (event.toolName === "edit" || event.toolName === "replace")) {
+			const tools = script?.tools ?? callable();
+			const error = text(event.content);
+			if (event.toolName === "edit" && /unseen|not (?:yet )?read|stale|snapshot|tag mismatch/i.test(error))
+				notes.push("Read the exact affected range and use its current tag and line numbers. Do not reuse the failed anchors.");
+			else if (event.toolName === "edit" && /patch|syntax|directive|PUT|CUT/.test(error) && tools.has("replace"))
+				notes.push("For one exact passage use tools.replace({ path, old_string, new_string }); keep edit for structural changes.");
+			else if (event.toolName === "replace" && /multiple|ambiguous|more than once/i.test(error) && tools.has("edit"))
+				notes.push("Include unique surrounding text, or read the intended range and use edit for that occurrence.");
+		}
+
 		if (event.toolName === "run" && typeof input.command === "string") {
 			hints.push(...commandHints(input.command, { host: typeof input.host === "string" ? input.host : undefined, tools: script?.tools ?? callable() }));
 			if (script && /\bgh\s+(pr\s+(view|checks)|run\s+(list|view))\b/.test(input.command)) script.polled = true;

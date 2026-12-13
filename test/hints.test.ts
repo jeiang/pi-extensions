@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import codemode from "../extensions/codemode/index.ts";
-import hints, { failureHint } from "../extensions/hints/index.ts";
+import hints, { failureHint, retrievalHint } from "../extensions/hints/index.ts";
 import { commandHints, type Rule, split } from "../extensions/hints/rules.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
@@ -64,6 +64,19 @@ test("a rule stays silent without its replacement, and a rebase merge is named",
 	assert.deepEqual(rules("cat package.json; echo hi > x; nix eval .#a", undefined, new Set(["run"])), ["multi"]);
 	assert.match(commandHints("gh pr merge 5 --rebase", { tools: TOOLS })[0]?.text ?? "", /pr_merge\(.*cannot sign/);
 	assert.match(commandHints("npm test | tail -20", { tools: TOOLS })[0]?.text ?? "", /run\(cmd, \{ tail: N \}\)/);
+});
+
+test("retrieval hints choose available fallbacks without echoing private URLs", () => {
+	const hint = (url: string, error: string, available = TOOLS) => retrievalHint({ url }, error, true, available, true);
+	const apple = hint("https://developer.apple.com/documentation/swift/test?token=private", "no text");
+	assert.match(apple ?? "", /tutorials\/data\/documentation/);
+	assert.doesNotMatch(apple ?? "", /private/);
+	assert.match(hint("https://github.com/org/repo/blob/main/file", "no text") ?? "", /repo_file/);
+	assert.match(hint("https://example.invalid", "Enable JavaScript") ?? "", /browser/);
+	assert.equal(hint("https://example.invalid", "Enable JavaScript", new Set()), undefined);
+	assert.match(hint("https://example.invalid", "Extraction failed") ?? "", /raw/);
+	assert.equal(retrievalHint({ mode: "raw" }, "Extraction failed", true, TOOLS, true), undefined);
+	assert.equal(retrievalHint({ url: "https://developer.apple.com/documentation/swift" }, "Swift", false, TOOLS, true), undefined);
 });
 
 test("a failed script learns what its error does not say", () => {
