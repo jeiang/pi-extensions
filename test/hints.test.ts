@@ -76,6 +76,7 @@ test("retrieval hints choose available fallbacks without echoing private URLs", 
 	assert.equal(hint("https://example.invalid", "Enable JavaScript", new Set()), undefined);
 	assert.match(hint("https://example.invalid", "Extraction failed") ?? "", /raw/);
 	assert.equal(retrievalHint({ mode: "raw" }, "Extraction failed", true, TOOLS, true), undefined);
+	assert.equal(retrievalHint({ auth: "fixture" }, "Enable JavaScript", true, TOOLS, true), undefined);
 	assert.equal(retrievalHint({ url: "https://developer.apple.com/documentation/swift" }, "Swift", false, TOOLS, true), undefined);
 });
 

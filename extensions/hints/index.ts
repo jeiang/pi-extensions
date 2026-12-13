@@ -31,6 +31,7 @@ export function failureHint(error: string, code: string, rejected: string[], too
 
 /** Only fixed guidance enters the transcript, never the URL's credentials or query. */
 export function retrievalHint(input: Record<string, unknown>, result: string, failed: boolean, tools: ReadonlySet<string>, interactive: boolean): string | undefined {
+	if (input.auth) return;
 	const js = /(?:requires?|enable|turn on|needs?) (?:you to enable )?javascript|javascript (?:is )?(?:disabled|required)/i.test(result.slice(0, 800));
 	if (!failed && !js && !/^Extraction failed:/m.test(result)) return;
 	const urls = Array.isArray(input.urls) ? input.urls : [input.url];
@@ -44,7 +45,7 @@ export function retrievalHint(input: Record<string, unknown>, result: string, fa
 			return "For GitHub source use tools.github.repo_file({ repo, ref, path }) instead of extracting the page.";
 	}
 	if (js && interactive && tools.has("browser")) return "This page needs JavaScript. Use tools.browser.open({ url }) and a fresh snapshot.";
-	if (input.mode !== "raw" && !input.auth && /extract|no (?:readable )?(?:text|content)|empty (?:page|body)|readability/i.test(result))
+	if (input.mode !== "raw" && /extract|no (?:readable )?(?:text|content)|empty (?:page|body)|readability/i.test(result))
 		return 'Try fetch_content({ url, mode: "raw" }) for the response body before using a paid extractor.';
 	return undefined;
 }
@@ -124,8 +125,21 @@ export default function (pi: ExtensionAPI) {
 		const notes: string[] = [];
 		const input = event.input;
 		if (event.toolName === "fetch_content") {
-			const hint = retrievalHint(input, text(event.content), event.isError, script?.tools ?? callable(), ctx.mode === "tui");
-			if (hint) notes.push(hint);
+			const tools = script?.tools ?? callable();
+			const data = event.structuredContent;
+			const urls = data && typeof data === "object" && "urls" in data ? data.urls : undefined;
+			if (Array.isArray(urls)) {
+				for (const page of urls) {
+					if (!page || typeof page !== "object" || !("url" in page)) continue;
+					const error = "error" in page && typeof page.error === "string" ? page.error : "";
+					const body = "content" in page && typeof page.content === "string" ? page.content : "";
+					const hint = retrievalHint({ ...input, urls: [page.url] }, error || body, !!error, tools, ctx.mode === "tui");
+					if (hint && !notes.includes(hint)) notes.push(hint);
+				}
+			} else {
+				const hint = retrievalHint(input, text(event.content), event.isError, tools, ctx.mode === "tui");
+				if (hint) notes.push(hint);
+			}
 		}
 		if (event.isError && (event.toolName === "edit" || event.toolName === "replace")) {
 			const tools = script?.tools ?? callable();
