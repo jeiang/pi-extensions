@@ -298,6 +298,32 @@ test("prune spots a squash merge after main changed the branch's file, and keeps
 	assert.equal(existsSync(differs.path), true);
 });
 
+test("prune retains changes to a different section, binary payload, or advancing branch", async () => {
+	const dir = repo();
+	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+	const save = (cwd: string, file: string, content: string) => {
+		writeFileSync(join(cwd, file), content);
+		git(cwd, "add", file);
+		git(cwd, "commit", "-qm", file);
+	};
+	save(dir, "flags", "first\nno\nsecond\nno\n");
+	save(dir, "data", "\0initial");
+	const section = await createWorktree(dir, "section");
+	const binary = await createWorktree(dir, "binary");
+	const advancing = await createWorktree(dir, "advancing");
+	save(section.path, "flags", "first\nyes\nsecond\nno\n");
+	save(binary.path, "data", "\0branch");
+	save(dir, "flags", "first\nno\nsecond\nyes\n");
+	save(dir, "data", "\0main");
+	await pruneWorktrees(dir, ["main"], {
+		before: (path) => {
+			if (path === advancing.path) save(path, "unique", "late");
+		},
+	});
+	for (const wt of [section, binary, advancing]) assert.ok(existsSync(wt.path), wt.branch);
+	assert.equal(git(dir, "show", "advancing:unique"), "late");
+});
+
 test("prune accepts work merged into either base, and keeps a worktree a running job uses", async () => {
 	const dir = repo();
 	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });

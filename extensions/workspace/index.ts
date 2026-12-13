@@ -426,8 +426,9 @@ const worktreeParams = Type.Object({
 					if (previous.linked) guarded = Boolean(repo && repo.hasCommits);
 					const base = await baseRef(mainRoot);
 					let branch = target.branch ? `; branch ${target.branch} kept` : "";
-					if (target.branch && (await mergedBranch(mainRoot, base, target.branch))) {
-						const deleted = await deleteBranch(mainRoot, target.branch);
+					const tip = target.branch && (await mergedBranch(mainRoot, base, target.branch));
+					if (target.branch && tip) {
+						const deleted = await deleteBranch(mainRoot, target.branch, tip);
 						branch = deleted ? `; branch ${target.branch} deleted (merged)` : `; branch ${target.branch} kept`;
 					}
 					await fastForwardMain(mainRoot, base);
