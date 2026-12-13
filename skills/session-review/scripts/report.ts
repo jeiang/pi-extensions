@@ -9,10 +9,14 @@ if (!file || file.startsWith("--")) {
 	process.exit(2);
 }
 const splitAt = args.includes("--split") ? Date.parse(args[args.indexOf("--split") + 1] ?? "") : Number.NaN;
+if (args.includes("--split") && Number.isNaN(splitAt)) {
+	console.error("--split needs an ISO deployment date");
+	process.exit(2);
+}
 const sessions = loadCorpus(file).filter((session) => session.start);
 
 /** Every tool the rules know a replacement for, so a rate means the same in every session. */
-const TOOLS = new Set(["run", "sleep", "job", "read", "read_text", "grep", "find", "ls", "write", "replace", "substitute", "github", "nix", "transfer", "browser"]);
+const TOOLS = new Set(["run", "sleep", "job", "read", "read_text", "grep", "find", "ls", "write", "replace", "substitute", "github", "nix", "transfer", "browser", "lsp"]);
 const RULES: Rule[] = ["multi", "cwd", "pipe", "stderr", "exit", "wait", "fs", "gh", "covered"];
 
 const count = <T>(items: T[], key: (item: T) => string) => {
@@ -147,6 +151,75 @@ section(
 			}),
 	]),
 );
+
+// Match a retry only across model turns: siblings may have been launched in parallel.
+const attempts = sessions.flatMap((session) => {
+	let previous = new Set<string>();
+	let current = new Set<string>();
+	let stamp = "";
+	return session.calls.flatMap((call) => {
+		if (call.ts !== stamp) {
+			previous = current;
+			current = new Set();
+			stamp = call.ts;
+		}
+		const model = modelLabel(session, call.model);
+		const record = (tool: string, args: string | undefined, failed: boolean, error: string, hinted?: boolean) => {
+			const key = args && !/…\[\d+\]$/.test(args) ? `${tool}\0${args}` : undefined;
+			const retry = key !== undefined && previous.delete(key);
+			if (failed && key) current.add(key);
+			const signature = failed && error ? shape(error) : undefined;
+			return { session, model, tool, at: Date.parse(call.ts), failed, retry, signature, hinted };
+		};
+		const error = /Script error:\s*([\s\S]*)/.exec(call.out)?.[1] ?? call.out;
+		return [
+			...(call.completed === false ? [] : [record(`model:${call.name}`, call.code ?? call.args, call.failed, error, call.hinted)]),
+			...call.nested.filter((made) => made.status !== "running" && made.status !== "?")
+				.map((made) => record(`script:${made.name}`, made.args, made.status !== "ok", made.error ?? "")),
+		];
+	});
+});
+
+const perThousand = (failed: number, total: number) => total ? (1000 * failed / total).toFixed(1) : "-";
+const rates: (string | number)[][] = [["caller:tool", "when", "calls", "failed", "/1k", "sessions", "projects", "retries", "recovered", "recurring"]];
+for (const [tool, group] of [...Map.groupBy(attempts, (a) => a.tool)].sort(([a], [b]) => a.localeCompare(b))) {
+	const before = group.filter((a) => a.at < splitAt);
+	const seen = new Set(before.flatMap((a) => a.signature ? [a.signature] : []));
+	const row = (when: string, rows: typeof group) => {
+		const errors = rows.filter((a) => a.failed);
+		const retries = rows.filter((a) => a.retry);
+		rates.push([tool, when, rows.length, errors.length, perThousand(errors.length, rows.length),
+			new Set(errors.map((a) => a.session.file)).size, new Set(errors.map((a) => a.session.project)).size,
+			retries.length, retries.filter((a) => !a.failed).length,
+			when === "after" ? errors.filter((a) => a.signature && seen.has(a.signature)).length : "-"]);
+	};
+	if (Number.isNaN(splitAt)) row("all", group);
+	else {
+		row("before", before);
+		row("after", group.filter((a) => a.at >= splitAt));
+	}
+}
+section("Tool failures per 1,000 calls, affected sessions/projects and exact next-turn retries", table(rates));
+
+section("Tool usage and observed hint rates by model", table([
+	["model", "calls", "failed/1k", "hinted", "of", "rate", "most used (caller:tool calls)"],
+	...[...Map.groupBy(attempts, (a) => a.model)].map(([model, own]) => {
+		const observed = own.filter((a) => a.hinted !== undefined);
+		const hinted = observed.filter((a) => a.hinted).length;
+		const popular = count(own, (a) => a.tool).slice(0, 10).map(([tool, n]) => `${tool} ${n}`).join(", ");
+		return [model, own.length, perThousand(own.filter((a) => a.failed).length, own.length), hinted, observed.length, percent(hinted, observed.length), popular];
+	}),
+]));
+
+section("Codemode worker contention", table([
+	["request", "scripts", "timed out waiting", "capacity refusals", "sessions", "projects"],
+	...["foreground", "background"].map((name) => {
+		const own = scripts.filter(({ call }) => /^\/\/ @background\b/.test(call.code ?? "") === (name === "background"));
+		const blocked = own.filter(({ call }) => call.failed && /No codemode worker became free|waiting for a free codemode worker|Background script capacity reached/.test(call.out));
+		const refused = blocked.filter(({ call }) => call.out.includes("Background script capacity reached")).length;
+		return [name, own.length, blocked.length - refused, refused, new Set(blocked.map((a) => a.session.file)).size, new Set(blocked.map((a) => a.session.project)).size];
+	}),
+]));
 
 // Waits: where the wall time of scripts went.
 const waitOf = (made: Nested): string | undefined => {

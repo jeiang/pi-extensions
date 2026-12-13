@@ -126,7 +126,7 @@ for (const path of transcripts(root)) {
 			for (const part of typeof message.content === "string" ? [] : (message.content ?? [])) {
 				if (part.type !== "toolCall") continue;
 				const input = part.arguments ?? {};
-				const call: Call = { ts, name: part.name ?? "?", model, failed: false, ms: 0, out: "", nested: [] };
+				const call: Call = { ts, name: part.name ?? "?", model, failed: false, completed: false, ms: 0, out: "", nested: [] };
 				if (call.name === "codemode" && typeof input.code === "string") call.code = input.code;
 				else call.args = clip(JSON.stringify(input), 2500);
 				session.calls.push(call);
@@ -143,6 +143,8 @@ for (const path of transcripts(root)) {
 			if (!call) continue;
 			const text = textOf(message.content);
 			call.failed = message.isError === true;
+			call.completed = true;
+			call.hinted = /(?:^|\n)Hints:\n- /.test(text);
 			call.ms = ms;
 			call.out = clip(text, call.failed ? 2500 : 700);
 			call.nested = nested.map((made) => {
