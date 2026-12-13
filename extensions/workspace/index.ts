@@ -263,7 +263,7 @@ export default function (pi: ExtensionAPI) {
 			const changes = toolName === "worktree" && event.input.action !== "list";
 			if (transitioning || (changes && usingCheckout.size)) return { block: true, reason: "Await the worktree operation separately from commands and file tools." };
 			const parent = parentToolCallId && trackedJob(parentToolCallId);
-			if (parent && parent.cwd !== cwd()) return { block: true, reason: "The background script's checkout changed. Restart it in the intended checkout." };
+			if (parent && parent.status === "running" && parent.cwd !== cwd()) return { block: true, reason: "The background script's checkout changed. Restart it in the intended checkout." };
 			if (changes) transitioning = toolCallId;
 			else usingCheckout.add(toolCallId);
 		}
