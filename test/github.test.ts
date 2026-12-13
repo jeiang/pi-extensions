@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { createTestSession, scriptedProviders } from "./harness.ts";
 import github from "../extensions/github/index.ts";
 import { GITHUB_OPS, GITHUB_READS } from "../extensions/github/ops.ts";
 
@@ -26,6 +30,40 @@ function registered(child: boolean): Tool {
 }
 
 const opsOf = (tool: Tool) => tool.parameters.properties.op.anyOf.map((option) => option.const);
+
+test("a commit watch discovers a late failing workflow before returning success", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "github-watch-"));
+	writeFileSync(join(dir, "gh"), `#!/bin/sh
+case "$1 $2" in
+  "pr view") echo '{"headRefOid":"abc123"}';;
+  "run list") echo '[{"databaseId":1}]';;
+  "api "*) echo 1; if test -f seen; then echo 2; fi;;
+  "run view")
+    if test "$4" = --log-failed; then echo "late failure"; exit; fi
+    touch seen
+    result=success
+    if test "$3" = 2; then result=failure; fi
+    echo '{"databaseId":'"$3"',"workflowName":"test","status":"completed","conclusion":"'"$result"'","jobs":[],"url":"fixture"}';;
+  *) exit 1;;
+esac
+`, { mode: 0o755 });
+	const path = process.env.PATH;
+	process.env.PATH = `${dir}:${path}`;
+	try {
+		const { session } = await createTestSession({
+			cwd: dir,
+			model: ["p1", "m"],
+			extensions: [scriptedProviders((_m, _c, i) => i ? { text: "done" } : { tool: "github", args: { op: "run_watch", pr: "1" } }, []), github],
+		});
+		await session.prompt("watch");
+		session.dispose();
+		const result = session.messages.find((m) => m.role === "toolResult");
+		assert.ok(result?.isError);
+		assert.match(JSON.stringify(result.content), /late failure/);
+	} finally {
+		process.env.PATH = path;
+	}
+});
 
 test("a subagent's github tool offers and runs only the ops that read", async () => {
 	const child = registered(true);

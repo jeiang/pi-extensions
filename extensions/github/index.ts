@@ -557,11 +557,11 @@ export default function (pi: ExtensionAPI) {
 					break;
 			}
 
-			let ids: string[] = [];
+			const ids = new Set<string>();
 			let sha: string | undefined;
 			let label: string;
 			if (input.run) {
-				ids = [input.run];
+				ids.add(input.run);
 				label = `run_watch ${input.run}`;
 			} else {
 				// A PR's runs are its head commit's; a named ref resolves on GitHub, so a stale local branch cannot stand in for it.
@@ -577,22 +577,30 @@ export default function (pi: ExtensionAPI) {
 				label = `run_watch ${input.pr ? `PR ${input.pr}` : (input.ref ?? "HEAD")}`;
 			}
 			return detachable(id, cwd, label, op, async (watchSignal, attached) => {
-				// A just-pushed commit's runs take a moment to register, so wait a while for the first one.
+				const discover = async () => {
+					if (!sha) return false;
+					const path = `repos/{owner}/{repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`;
+					const listed = await ghText(target, ["api", path, "--paginate", "--jq", ".workflow_runs[].id"]);
+					const before = ids.size;
+					for (const id of listed.trim().split(/\s+/)) if (id) ids.add(id);
+					return ids.size > before;
+				};
 				const registerBy = Date.now() + REGISTER_MS;
-				while (sha && ids.length === 0 && !watchSignal.aborted) {
-					const listed = await gh<{ databaseId: number }[]>(target, ["run", "list", "--commit", sha, "--json", "databaseId"]);
-					ids = listed.map((r) => String(r.databaseId));
-					if (ids.length > 0) break;
+				while (sha && !watchSignal.aborted && !(await discover())) {
 					if (Date.now() >= registerBy) return reply(op, `No runs for ${sha} after ${REGISTER_MS / 1000}s.`, { conclusion: "none", runs: [] });
 					await sleep(REGISTER_POLL_MS, undefined, { signal: watchSignal }).catch(() => undefined);
 				}
 				let runs: RunView[] = [];
 				while (!watchSignal.aborted) {
-					runs = await Promise.all(ids.map((runId) => gh<RunView>(target, ["run", "view", runId, "--json", RUN_FIELDS])));
+					runs = await Promise.all([...ids].map((runId) => gh<RunView>(target, ["run", "view", runId, "--json", RUN_FIELDS])));
 					if (attached()) onUpdate?.({ content: [{ type: "text", text: renderRuns(runs) }], details: { runs } });
-					const failure = runs.find((r) => r.jobs.some(failed));
-					if (failure || runs.every((r) => r.status === "completed")) break;
+					if (runs.some((r) => failed(r) || r.jobs.some(failed))) break;
+					if (runs.every((r) => r.status === "completed")) {
+						if (await discover()) continue;
+						break;
+					}
 					await sleep(POLL_MS, undefined, { signal: watchSignal }).catch(() => undefined);
+					if (!watchSignal.aborted) await discover();
 				}
 				let text = renderRuns(runs, undefined, false);
 				// A run can fail with no failed job, for example an invalid workflow file.
