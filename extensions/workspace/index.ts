@@ -321,7 +321,7 @@ const worktreeParams = Type.Object({
 	const reply = async (message?: string, root = repo?.root, made?: Worktree) => {
 		const current = worktree?.path ?? repo?.root ?? cwd();
 		const path = made?.path ?? (root && root !== repo?.root ? root : current);
-		const entries = !made && root ? await listWorktrees(root) : [];
+		const entries = !made && root ? await listWorktrees(root === repo?.root ? repo.mainRoot : root) : [];
 		const identity = (path: string, branch?: string, commit?: string) => ({
 			path, branch: branch ?? null, commit: commit ?? null, active: path === current,
 			base: made?.base ?? (path === worktree?.path ? worktree.base : null),
