@@ -11,7 +11,7 @@ import { readableJson } from "../workspace/readable.ts";
 import { registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
 import { CHILD_ENV } from "../workspace/link.ts";
-import { registerWakeRenderer } from "../workspace/wake.ts";
+import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
 import { GITHUB_OPS, GITHUB_READS, type GithubOp } from "./ops.ts";
 
 const run = promisify(execFile);
@@ -341,7 +341,7 @@ export default function (pi: ExtensionAPI) {
 		// The wake waits a moment, so a job wait that returned the result claims it first.
 		const wake = (content: string, error: boolean) =>
 			setTimeout(() => {
-				if (!claimed(id) && !shutdown.signal.aborted) pi.sendMessage({ customType: "github", content, display: true, details: { error } }, { triggerTurn: true, deliverAs: "steer" });
+				if (!claimed(id) && !shutdown.signal.aborted) sendWake(pi, "github", content, { error });
 			}, 200);
 		const textOf = (result: Result) => result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 		trackJob(id, "github watch", label, cwd, outcome.background.then((result) => ({ text: textOf(result), failed: Boolean(result.isError) })));

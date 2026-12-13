@@ -5,7 +5,7 @@ import { inBackground, registerInterrupt, untilInterrupt } from "../workspace/in
 import { sessionDir } from "../workspace/cwd.ts";
 import { claimed, trackJob } from "../workspace/jobs.ts";
 import { HELPER_NAMES } from "./names.ts";
-import { registerWakeRenderer } from "../workspace/wake.ts";
+import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
 
 /** A script with no `timeout_ms` gets this deadline; the runner kills it, so a stuck script cannot hold a worker. */
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
@@ -201,7 +201,7 @@ export default function (pi: ExtensionAPI) {
 			// The wake waits a moment, so a job wait that returned the result claims it first.
 			const wake = (content: string, error: boolean) =>
 				setTimeout(() => {
-					if (!claimed(id)) pi.sendMessage({ customType: "codemode-background", content, display: true, details: { error } }, { triggerTurn: true, deliverAs: "steer" });
+					if (!claimed(id)) sendWake(pi, "codemode-background", content, { error });
 				}, 200);
 			// A script that returns a read image part would inline its base64 into the result; the note keeps the tokens for the work.
 			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? elideImages(part.text) : "")).join("");

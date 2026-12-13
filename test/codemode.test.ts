@@ -143,6 +143,13 @@ return [r.json().a, r.jsonErr().b, r.output.includes("a"), r.stderr.includes("b"
 	assert.match(ok.result, /\[1,2,true,true\]/);
 });
 
+test("background completions redact secrets before reaching the transcript", async () => {
+	const run = await script('// @background\nreturn "ghp_" + "a".repeat(36)', { tool: "codemode", args: { code: "await sleep(1)" } });
+	const wake = run.woken.join("\n");
+	assert.ok(wake.includes("[redacted secret]"));
+	assert.ok(!wake.includes("ghp_"));
+});
+
 test("a // @background script returns at once and wakes the session with its output", async () => {
 	const run = await script('// @background\nawait sleep(1);\nreturn (await run("echo late").text()).trim();', { tool: "codemode", args: { code: "await sleep(2);" } });
 	assert.match(run.result, /in the background/);

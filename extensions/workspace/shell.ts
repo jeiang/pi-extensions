@@ -14,7 +14,7 @@ import { promisify } from "node:util";
 import { type Static, Type } from "typebox";
 import { editDistance } from "./distance.ts";
 import { type TrackedJob, trackedJob, trackedJobs } from "./jobs.ts";
-import { registerWakeRenderer } from "./wake.ts";
+import { registerWakeRenderer, sendWake } from "./wake.ts";
 
 /** A wait with no bound of its own returns after this many seconds; the job keeps running. */
 const DEFAULT_WAIT_S = 120;
@@ -311,7 +311,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	};
 
 	const wake = (content: string, error = false) =>
-		pi.sendMessage({ customType: "shell-job", content, display: true, details: { error } }, { triggerTurn: true, deliverAs: "steer" });
+		sendWake(pi, "shell-job", content, { error });
 
 	const summary = (job: Job) => {
 		const state = job.status === "exited" ? `exit ${job.exitCode}${lost(job) ? LOST : ""}` : job.status;

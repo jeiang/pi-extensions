@@ -13,7 +13,7 @@ import { claimed, trackJob } from "./jobs.ts";
 import { appendLine, ASK_ENV, CHILD_ENV, eventsFile, follow, inboxFile, LINK_ENV } from "./link.ts";
 import { agentModel, agentOff, parseModelSpec, resetOverrides, restoreOverrides, setAgent, THINKING_LEVELS } from "./overrides.ts";
 import { hostBlock, openPane, type Pane } from "./pane.ts";
-import { registerWakeRenderer } from "./wake.ts";
+import { registerWakeRenderer, sendWake } from "./wake.ts";
 
 const DEFAULT_MAX_CONCURRENT = 3;
 const DEFAULT_TIMEOUT_S = 30 * 60;
@@ -617,11 +617,11 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			const wake = (content: string, error: boolean, usage: Usage | undefined) =>
 				setTimeout(() => {
 					if (closed || claimed(session)) return;
-					pi.sendMessage({ customType: "subagent", content, display: true, details: { error, usage } }, { triggerTurn: true, deliverAs: "steer" });
+					sendWake(pi, "subagent", content, { error, usage });
 				}, 200);
 			const answerWith = `Answer with { action: "send", session: "${session}", message }; it waits, and you are woken with its result.`;
 			const wakeToAnswer = (question: string) => {
-				if (!closed) pi.sendMessage({ customType: "subagent", content: `Subagent ${agent.name} asks (session ${session}):\n${question}\n${answerWith}`, display: true, details: {} }, { triggerTurn: true, deliverAs: "steer" });
+				if (!closed) sendWake(pi, "subagent", `Subagent ${agent.name} asks (session ${session}):\n${question}\n${answerWith}`, {});
 			};
 			if (input.background) {
 				// A background child outlives the tool call, so the call's signal does not cancel it.
