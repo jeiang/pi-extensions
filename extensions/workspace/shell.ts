@@ -482,10 +482,10 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 
 	const regex = (source: string | undefined) => (source ? new RegExp(source.replace(/^\(\?i\)/, ""), source.startsWith("(?i)") ? "i" : "") : undefined);
 
-	const findJob = (id: string | undefined): Job => {
+	const findJob = (owner: string, id: string | undefined): Job => {
 		const job = id ? jobs.get(id) : undefined;
 		if (!job) {
-			const known = [...jobs.keys(), ...recent.keys(), ...trackedJobs().map((entry) => entry.id)];
+			const known = [...jobs.keys(), ...recent.keys(), ...trackedJobs(owner).map((entry) => entry.id)];
 			const near = id ? closestId(id, known) : undefined;
 			const listed = known.length > 20 ? `last 20 of ${known.length}: ${known.slice(-20).join(", ")}` : known.join(", ") || "none";
 			throw new Error(`No job ${id ?? "(none given)"}; known: ${listed}${near ? `. Did you mean ${near}?` : ""}`);
@@ -605,7 +605,6 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		},
 	});
 
-	const external = (id: string | undefined) => (id ? trackedJob(id) : undefined);
 	const externalSummary = (job: TrackedJob) => `${job.id} [${job.kind} ${job.status}, ${duration((job.ended ?? Date.now()) - job.started)}] ${job.label}`;
 	const externalResult = (job: TrackedJob, note: string) => {
 		if (job.status !== "running") job.claimed = true;
@@ -621,12 +620,13 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		promptSnippet: "Wait on, read, write to, or kill background jobs",
 		parameters: jobParams,
 		outputSchema: shellOutputSchema,
-		async execute(_id, input: JobParams, signal) {
+		async execute(_id, input: JobParams, signal, _onUpdate, ctx) {
+			const owner = ctx.sessionManager.getSessionId();
 			if (input.action === "status") {
-				const rows = [...[...jobs.values()].map(summary), ...trackedJobs().map(externalSummary)];
+				const rows = [...[...jobs.values()].map(summary), ...trackedJobs(owner).map(externalSummary)];
 				return text(rows.join("\n") || "No jobs.");
 			}
-			const other = external(input.job);
+			const other = input.job && trackedJob(owner, input.job);
 			// An id from an earlier result: the job is gone, but its output is still worth returning.
 			const past = input.job ? recent.get(input.job) : undefined;
 			if (past) {
@@ -653,7 +653,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 				}
 				return externalResult(other, other.status === "running" ? "Still running." : "Finished.");
 			}
-			const job = findJob(input.job);
+			const job = findJob(owner, input.job);
 			if (input.action === "kill") {
 				job.claimed = true;
 				await stop(job, "killed by job kill");

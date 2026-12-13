@@ -517,7 +517,8 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		outputSchema,
 		async execute(id, input: Static<typeof params>, signal, onUpdate, ctx) {
 			const sessionFile = ctx.sessionManager.getSessionFile();
-			const sessionDir = sessionFile ? join(ctx.sessionManager.getSessionDir(), "subagents", ctx.sessionManager.getSessionId()) : undefined;
+			const owner = ctx.sessionManager.getSessionId();
+			const sessionDir = sessionFile ? join(ctx.sessionManager.getSessionDir(), "subagents", owner) : undefined;
 			const running = [...children.values()];
 			if (ctx.hasUI) ui = ctx.ui;
 			const pane = { trusted: ctx.isProjectTrusted() };
@@ -607,7 +608,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			const cwd = options.cwd();
 			const report = (result: ReturnType<typeof run>) => {
 				const kill = () => [...children.values()].find((child) => child.session === session)?.kill();
-				trackJob(session, "subagent", `${agent.name}: ${task.split("\n")[0]?.slice(0, 80)}`, cwd, result, kill);
+				trackJob(owner, session, "subagent", `${agent.name}: ${task.split("\n")[0]?.slice(0, 80)}`, cwd, result, kill);
 				void result.then(
 					(done) => wake(done.failed ? `Subagent (session ${session}) ${done.text}` : `Subagent ${agent.name} finished (session ${session}):\n${done.text}`, done.failed, done.usage),
 					(error: Error) => wake(`Subagent ${agent.name} failed (session ${session}): ${error.message}`, true, undefined),
@@ -616,7 +617,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			// The wake waits a moment, so a job wait that returned the result claims it first.
 			const wake = (content: string, error: boolean, usage: Usage | undefined) =>
 				setTimeout(() => {
-					if (closed || claimed(session)) return;
+					if (closed || claimed(owner, session)) return;
 					sendWake(pi, "subagent", content, { error, usage });
 				}, 200);
 			const answerWith = `Answer with { action: "send", session: "${session}", message }; it waits, and you are woken with its result.`;

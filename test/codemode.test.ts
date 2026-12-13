@@ -184,6 +184,8 @@ test("a // @background script returns at once and wakes the session with its out
 	const run = await script('// @background\nawait sleep(1);\nreturn (await run("echo late").text()).trim();', { tool: "codemode", args: { code: "await sleep(2);" } });
 	assert.match(run.result, /in the background/);
 	assert.match(run.woken.join("\n"), /finished:[\s\S]*late/);
+	const other = await script('return await tools.job.read({ job: "call1" });');
+	assert.match(other.result, /No job call1/);
 });
 
 test("a command does not inherit the marks of the subagent that runs it", async () => {

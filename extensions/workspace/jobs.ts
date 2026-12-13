@@ -4,6 +4,7 @@ const KEY = Symbol.for("pi-extensions.workspace.jobs.v1");
 /** Work running past its tool call that is not a shell job: a background subagent, script, or CI watch. */
 export interface TrackedJob {
 	id: string;
+	owner: string;
 	kind: string;
 	cwd: string;
 	label: string;
@@ -22,8 +23,8 @@ const store = globalThis as typeof globalThis & { [KEY]?: Map<string, TrackedJob
 const tracked = (store[KEY] ??= new Map<string, TrackedJob>());
 
 /** Tracks `work` under `id` so the job tool can list, wait on, or kill it. */
-export function trackJob(id: string, kind: string, label: string, cwd: string, work: Promise<{ text: string; failed?: boolean }>, kill?: () => void): TrackedJob {
-	const job: TrackedJob = { id, kind, label, cwd, started: Date.now(), status: "running", done: Promise.resolve(), kill };
+export function trackJob(owner: string, id: string, kind: string, label: string, cwd: string, work: Promise<{ text: string; failed?: boolean }>, kill?: () => void): TrackedJob {
+	const job: TrackedJob = { owner, id, kind, label, cwd, started: Date.now(), status: "running", done: Promise.resolve(), kill };
 	job.done = work.then(
 		(value) => {
 			job.status = value.failed ? "failed" : "done";
@@ -36,12 +37,12 @@ export function trackJob(id: string, kind: string, label: string, cwd: string, w
 	).finally(() => {
 		job.ended = Date.now();
 	});
-	tracked.set(id, job);
+	tracked.set(`${owner}:${id}`, job);
 	return job;
 }
 
-export const trackedJob = (id: string) => tracked.get(id);
-export const trackedJobs = () => [...tracked.values()];
+export const trackedJob = (owner: string, id: string) => tracked.get(`${owner}:${id}`);
+export const trackedJobs = (owner?: string) => [...tracked.values()].filter((job) => owner === undefined || job.owner === owner);
 
 /** Whether the job tool already handed this job's result to the agent. */
-export const claimed = (id: string) => tracked.get(id)?.claimed === true;
+export const claimed = (owner: string, id: string) => trackedJob(owner, id)?.claimed === true;

@@ -335,16 +335,16 @@ export default function (pi: ExtensionAPI) {
 	registerWakeRenderer(pi, "github");
 
 	/** Runs a long watch until it ends or the user interrupts; then it keeps going as a job that wakes the session. */
-	const detachable = async (id: string, cwd: string, label: string, op: string, work: (signal: AbortSignal, attached: () => boolean) => Promise<Result>, signal: AbortSignal | undefined): Promise<Result> => {
+	const detachable = async (owner: string, id: string, cwd: string, label: string, op: string, work: (signal: AbortSignal, attached: () => boolean) => Promise<Result>, signal: AbortSignal | undefined): Promise<Result> => {
 		const outcome = await untilInterrupt(id, signal, (own, attached) => work(AbortSignal.any([own, shutdown.signal]), attached));
 		if ("value" in outcome) return outcome.value;
 		// The wake waits a moment, so a job wait that returned the result claims it first.
 		const wake = (content: string, error: boolean) =>
 			setTimeout(() => {
-				if (!claimed(id) && !shutdown.signal.aborted) sendWake(pi, "github", content, { error });
+				if (!claimed(owner, id) && !shutdown.signal.aborted) sendWake(pi, "github", content, { error });
 			}, 200);
 		const textOf = (result: Result) => result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
-		trackJob(id, "github watch", label, cwd, outcome.background.then((result) => ({ text: textOf(result), failed: Boolean(result.isError) })));
+		trackJob(owner, id, "github watch", label, cwd, outcome.background.then((result) => ({ text: textOf(result), failed: Boolean(result.isError) })));
 		void outcome.background.then(
 			(result) => wake(`${label} finished:\n${textOf(result)}`, Boolean(result.isError)),
 			(error: Error) => wake(`${label} failed: ${error.message}`, true),
@@ -441,7 +441,7 @@ export default function (pi: ExtensionAPI) {
 					const until = input.until ?? "merged";
 					const deadline = Date.now() + (input.timeout ?? 3600) * 1000;
 					const started = Date.now();
-					return detachable(id, cwd, `pr_watch ${input.pr ?? "current branch"}`, op, async (watchSignal, attached) => {
+					return detachable(ctx.sessionManager.getSessionId(), id, cwd, `pr_watch ${input.pr ?? "current branch"}`, op, async (watchSignal, attached) => {
 						for (;;) {
 							const found = await fetchPr(input.pr);
 							const pr = prOf(found);
@@ -576,7 +576,7 @@ export default function (pi: ExtensionAPI) {
 							: await local("HEAD");
 				label = `run_watch ${input.pr ? `PR ${input.pr}` : (input.ref ?? "HEAD")}`;
 			}
-			return detachable(id, cwd, label, op, async (watchSignal, attached) => {
+			return detachable(ctx.sessionManager.getSessionId(), id, cwd, label, op, async (watchSignal, attached) => {
 				const discover = async () => {
 					if (!sha) return false;
 					const path = `repos/{owner}/{repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`;

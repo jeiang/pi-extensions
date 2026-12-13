@@ -198,17 +198,18 @@ export default function (pi: ExtensionAPI) {
 				}
 			: undefined,
 		execute: async (id, params: { code: string }, signal, onUpdate, ctx) => {
+			const owner = ctx.sessionManager.getSessionId();
 			const background = /^\/\/ @background[^\n]*\n/.exec(params.code);
 			// The wake waits a moment, so a job wait that returned the result claims it first.
 			const wake = (content: string, error: boolean) =>
 				setTimeout(() => {
-					if (!claimed(id)) sendWake(pi, "codemode-background", content, { error });
+					if (!claimed(owner, id)) sendWake(pi, "codemode-background", content, { error });
 				}, 200);
 			// A script that returns a read image part would inline its base64 into the result; the note keeps the tokens for the work.
 			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? elideImages(part.text) : "")).join("");
 			const cwd = sessionDir(ctx);
 			const report = (script: ReturnType<typeof original.execute>, kill?: () => void) => {
-				trackJob(id, "script", "codemode script", cwd, script.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
+				trackJob(owner, id, "script", "codemode script", cwd, script.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
 				void script.then(
 					(result) => wake(`Background script ${id} finished:\n${outputOf(result)}`, Boolean(result.isError)),
 					(error: Error) => wake(`Background script ${id} failed: ${error.message}`, true),
