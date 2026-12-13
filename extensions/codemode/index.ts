@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { readableArgs, readableJson } from "../workspace/readable.ts";
@@ -39,7 +40,7 @@ function prelude(spill: string): string {
 		"const sum = (items, key = (x) => x) => items.reduce((a, x) => a + Number(key(x) ?? 0), 0);",
 		"const median = (items) => { const s = [...items].map(Number).sort((a, b) => a - b); return s.length ? (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2 : NaN; };",
 		"const p95 = (items) => { const s = [...items].map(Number).sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * 0.95))] : NaN; };",
-		"const put = async (key, value) => { const text = JSON.stringify(value); if (text.length <= 65536) { try { store(key, value); return key; } catch (error) { if (!SPILL || !String(error?.message).startsWith('store is full')) throw error; } } if (!SPILL) throw new Error(`${key} is ${text.length} characters and this session is unsaved, so put() has nowhere to spill it. Keep it under 65536 characters or save the session.`); const path = `${SPILL}/${String(key).replace(/[^\\w.-]/g, '_')}.json`; await tools.write({ path, content: text }); store(key, { spill: path }); return path; };",
+		"const put = ((next) => async (key, value) => { const text = JSON.stringify(value); if (text.length <= 65536) { try { store(key, value); return key; } catch (error) { if (!SPILL || !String(error?.message).startsWith('store is full')) throw error; } } if (!SPILL) throw new Error(`${key} is ${text.length} characters and this session is unsaved, so put() has nowhere to spill it. Keep it under 65536 characters or save the session.`); const path = `${SPILL}/" + randomUUID() + "-${next++}.json`; await tools.write({ path, content: text }); store(key, { spill: path }); return path; })(0);",
 		"const get = async (key) => { const v = load(key); return v && typeof v === 'object' && typeof v.spill === 'string' ? JSON.parse(await fs.text(v.spill)) : v; };",
 	].join(" ");
 }

@@ -126,6 +126,29 @@ return [names.length, (await fs.glob("*.txt")).length];`);
 	assert.match(ok.result, /\[3,\s*1\]/);
 });
 
+test("spills keep colliding keys separate and failed scripts cannot replace committed data", async () => {
+	const scripts = [
+		'await put("a/b", "one".repeat(24000)); await put("a_b", "two".repeat(24000))',
+		'await put("a/b", "bad".repeat(24000)); throw new Error("stop")',
+		'return [(await get("a/b")).slice(0,3), (await get("a_b")).slice(0,3)]',
+	];
+	const { session, dir } = await createTestSession({
+		extensions: [
+			scriptedProviders((_m, _c, i) => scripts[i] ? { tool: "codemode", args: { code: scripts[i]! } } : { text: "done" }, []),
+			workspace,
+			codemode,
+		],
+		model: ["p1", "m"],
+		settings: { defaultTools: ["+codemode"] },
+	});
+	session.sessionManager.getSessionFile = () => join(dir, "saved.jsonl");
+	await session.prompt("go");
+	session.dispose();
+	const calls = session.messages.filter((m) => m.role === "toolResult");
+	assert.deepEqual(calls.map((m) => m.isError), [false, true, false]);
+	assert.match(calls[2]!.content.map((part) => part.type === "text" ? part.text : "").join(""), /\["one",\s*"two"\]/);
+});
+
 test("the text helpers count, and put() refuses a large value in an unsaved session", async () => {
 	const ok = await script(`await put("small", { n: 2 });
 const grouped = count(lines("a\\nb\\na"));
