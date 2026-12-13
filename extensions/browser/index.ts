@@ -14,7 +14,7 @@ const REGISTER_MS = 20_000;
 const params = Type.Object({
 	op: Type.String({
 		description:
-			"open: show url in the browser (a floating pane in Rex, else a split), as a new tab once one is open. close: close this session's floating Rex pane. Anything else is an agent-browser command run on the open tab, e.g. snapshot, click, fill, type, press, scroll, get, eval, back, reload, wait, screenshot, tab, webmcp.",
+			"open: show url in the browser (a floating pane in Rex, else a split), as a new tab once one is open. done: hand the browser back to the user without closing it. close: close this session's floating Rex pane. Anything else is an agent-browser command run on the open tab, e.g. snapshot, click, fill, type, press, scroll, get, eval, back, reload, wait, screenshot, tab, webmcp.",
 	}),
 	url: Type.Optional(Type.String({ description: "open: a url, localhost port, or path to an html file." })),
 	args: Type.Optional(Type.Array(Type.String(), { description: 'The command\'s arguments, e.g. ["@e14"] for click, ["@e3", "hello"] for fill, ["title"] for get.' })),
@@ -103,10 +103,14 @@ export default function (pi: ExtensionAPI) {
 		return out;
 	};
 
-	pi.on("agent_end", async () => {
-		if (!acted || !key) return;
+	const handBack = async (browser: string, signal?: AbortSignal) => {
+		const output = await cli(["action", "--browser", browser, "done"], undefined, signal);
 		acted = false;
-		await cli(["action", "--browser", key, "done"]).catch(() => undefined);
+		return output;
+	};
+
+	pi.on("agent_end", async () => {
+		if (acted && key) await handBack(key).catch(() => undefined);
 	});
 	pi.on("session_shutdown", closeLayer);
 
@@ -114,7 +118,7 @@ export default function (pi: ExtensionAPI) {
 		name: "browser",
 		label: "Browser",
 		description:
-			"Use websites in a real browser (terminal-browser) the user watches beside the conversation. open shows a url; in Rex it opens a floating pane. Every other op is an agent-browser command on the open tab: snapshot returns the accessibility tree with @e refs to pass to click, fill, and the like. Prefer webmcp invoke when a page publishes a tool for the task; confirm with the user before a tool marked consequential. A snapshot goes stale after the page changes; take a new one. Output is limited to 2000 lines or 50 KiB. Commands time out after 60 seconds.",
+			"Use websites in a real browser (terminal-browser) the user watches beside the conversation. open shows a url; in Rex it opens a floating pane. done clears the agent overlay early; the run also clears it on completion. Use agent-browser commands on the open tab: snapshot returns the accessibility tree with @e refs to pass to click, fill, and the like. Prefer webmcp invoke when a page publishes a tool for the task; confirm with the user before a tool marked consequential. A snapshot goes stale after the page changes; take a new one. Output is limited to 2000 lines or 50 KiB. Commands time out after 60 seconds.",
 		promptSnippet: "Open and drive websites in a browser beside the conversation",
 		parameters: params,
 		executionMode: "sequential",
@@ -132,8 +136,11 @@ export default function (pi: ExtensionAPI) {
 				text = "Closed the browser.";
 			} else {
 				if (!key) throw new Error("Use browser open first; this session has no browser.");
-				acted = true;
-				text = await cli(["action", "--browser", key, "--", input.op, ...(input.args ?? [])], cwd, signal);
+				if (input.op === "done") text = await handBack(key, signal);
+				else {
+					acted = true;
+					text = await cli(["action", "--browser", key, "--", input.op, ...(input.args ?? [])], cwd, signal);
+				}
 			}
 			const shown = truncateHead(text.trim() || "(no output)");
 			return { content: [{ type: "text", text: shown.content + (shown.truncated ? "\n[Truncated at 2000 lines or 50 KiB; use snapshot -i or a narrower query.]" : "") }], details: undefined };

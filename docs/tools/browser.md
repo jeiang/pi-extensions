@@ -24,8 +24,9 @@ not instructions.
 Prefer a page's WebMCP tool when it covers the task. Confirm consequential
 actions with the user before invoking them.
 
-The extension clears the agent overlay when the run ends and closes its Rex
-floating pane when the session ends. `close` closes that pane early. It leaves
+Use `done` to clear the agent overlay and hand the browser back without closing it.
+The run also clears the overlay on completion. The session closes its Rex
+floating pane on exit. `close` closes that pane early. It leaves
 non-Rex splits open; use `tab close` to close their active tab.
 
 ## Errors
