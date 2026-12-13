@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlink
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { Type } from "typebox";
 import { cacheUsable, fromNulEnv } from "../extensions/workspace/devshell.ts";
 import codemode from "../extensions/codemode/index.ts";
 import workspace from "../extensions/workspace/index.ts";
@@ -362,6 +363,41 @@ test("a move maps both absolute paths without rewriting patch body text", async 
 	assert.equal(readFileSync(join(dir, ".worktrees/move/moved file"), "utf8"), body + "\n");
 	assert.equal(existsSync(join(dir, ".worktrees/move/README")), false);
 	assert.equal(readFileSync(join(dir, "README"), "utf8"), "hi\n");
+});
+
+test("only a confirmed merge in the checkout's repository fast-forwards main", async () => {
+	const dir = repo();
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+	const initial = git("rev-parse", "HEAD");
+	const ahead = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "merged");
+	git("remote", "add", "origin", "https://github.com/owner/project.git");
+	git("config", "protocol.https.allow", "never");
+	git("update-ref", "refs/remotes/origin/main", ahead);
+	const seen: string[] = [];
+	const ops = ["pr_view", "pr_watch", "pr_merge"];
+	const { session: s } = await createTestSession({
+		cwd: dir,
+		model: ["p1", "m"],
+		extensions: [
+			scriptedProviders((_m, _c, i) => {
+				seen.push(git("rev-parse", "HEAD"));
+				return ops[i] ? { tool: "github", args: { op: ops[i]! } } : { text: "done" };
+			}, []),
+			workspace,
+			(pi) => pi.registerTool({
+				name: "github", label: "GitHub", description: "Local fixture",
+				parameters: Type.Object({ op: Type.String() }),
+				async execute(_id, { op }) {
+					const repo = op === "pr_watch" ? "other" : "project";
+					const pr = { state: "MERGED", mergedAt: "now", url: `https://github.com/owner/${repo}/pull/1` };
+					return { content: [], details: undefined, structuredContent: { op, pr, conclusion: "merged" } };
+				},
+			}),
+		],
+	});
+	await s.prompt("merge");
+	s.dispose();
+	assert.deepEqual(seen, [initial, initial, initial, ahead]);
 });
 
 test("worktree changes order sibling writes and refuse nested overlaps", async () => {

@@ -57,6 +57,15 @@ export function slug(text: string): string {
 	);
 }
 
+/** A PR URL identifies its base repository even when gh used a different remote. */
+export async function matchesOrigin(root: string, prUrl: string): Promise<boolean> {
+	const origin = await tryGit(root, "remote", "get-url", "origin");
+	if (!origin) return false;
+	const repo = /^(?:https?:\/\/|ssh:\/\/git@|git@)([^/:]+)[:/]([^/]+\/[^/]+?)\/?$/i.exec(origin);
+	const pull = /^https:\/\/([^/]+)\/([^/]+\/[^/]+)\/pull\/\d+\/?$/i.exec(prUrl);
+	return !!repo && !!pull && repo[1]?.toLowerCase() === pull[1]?.toLowerCase() && repo[2]?.replace(/\.git$/i, "").toLowerCase() === pull[2]?.toLowerCase();
+}
+
 export async function baseRef(root: string): Promise<string> {
 	const remote = await tryGit(root, "remote");
 	if (remote?.split("\n").includes("origin")) {

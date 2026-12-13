@@ -11,7 +11,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Static, type TObject, Type } from "typebox";
 import { readableFolder, restrictedFolder } from "../guards/index.ts";
-import { setSessionDir } from "./cwd.ts";
+import { sessionPath, setSessionDir } from "./cwd.ts";
 import { effectsOf } from "./effects.ts";
 import { applyEnv, type Devshell, devshellStamp, findRoot, resolveDevshell } from "./devshell.ts";
 import { structuredGrep } from "./grep.ts";
@@ -36,6 +36,7 @@ import {
 	enterWorktree,
 	fastForwardBranch,
 	fastForwardMain,
+	matchesOrigin,
 	mergedBranch,
 	ownWorktrees,
 	pruneWorktrees,
@@ -274,11 +275,15 @@ export default function (pi: ExtensionAPI) {
 		if (effect.kind === "write" && effect.paths.some(inMainCheckout)) return { block: true, reason: NEEDS_WORKTREE };
 	});
 
-	pi.on("tool_result", async (event) => {
+	pi.on("tool_result", async (event, ctx) => {
 		if (event.toolName !== "github" || event.isError || !repo || repo.linked) return;
-		// The structured result says the merge happened; the rendered JSON is prose that may be reworded.
-		const pr = (event.structuredContent as { pr?: { mergedAt?: string | null } } | undefined)?.pr;
-		if (pr?.mergedAt) await fastForwardMain(repo.root, await baseRef(repo.root));
+		const { op, cwd: dir, until } = event.input;
+		const result = event.structuredContent as { pr?: { mergedAt?: string | null; url?: string }; conclusion?: string } | undefined;
+		if (op !== "pr_merge" && !(op === "pr_watch" && until !== "checks" && result?.conclusion === "merged")) return;
+		if (!result?.pr?.mergedAt || !result.pr.url) return;
+		const target = await detectRepo(sessionPath(ctx, typeof dir === "string" ? dir : "."));
+		if (target?.mainRoot !== repo.root || !(await matchesOrigin(repo.root, result.pr.url))) return;
+		await fastForwardMain(repo.root, await baseRef(repo.root));
 	});
 
 const worktreeParams = Type.Object({
