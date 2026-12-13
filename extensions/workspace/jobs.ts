@@ -18,6 +18,7 @@ export interface Task extends JobState {
 	kind: "script" | "subagent" | "github watch";
 	status: "running" | "done" | "failed" | "killed";
 	question?: string;
+	attention?: PromiseWithResolvers<void>;
 	result?: string;
 	value?: AgentToolResult<unknown>["structuredContent"];
 	read?: boolean;
@@ -84,6 +85,7 @@ export function jobInfo(job: TrackedJob) {
 /** A task publishes one final reply. Commands additionally stream output and accept input. */
 export function trackJob(owner: string, id: string, kind: Task["kind"], label: string, cwd: string, work: Promise<{ text: string; failed?: boolean; value?: Task["value"] }>, kill?: () => void): Task {
 	const job: Task = { owner, id, kind, label, cwd, started: Date.now(), status: "running", done: Promise.resolve() };
+	if (kind === "subagent") job.attention = Promise.withResolvers<void>();
 	let stopped = false;
 	if (kill) job.kill = () => {
 		stopped = true;

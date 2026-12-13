@@ -646,7 +646,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 					const handle = setTimeout(timer.resolve, (input.wait_seconds ?? DEFAULT_WAIT_S) * 1000);
 					const aborted = () => timer.resolve();
 					signal?.addEventListener("abort", aborted, { once: true });
-					await Promise.race([job.done, timer.promise]);
+					await Promise.race([job.done, timer.promise, job.attention?.promise ?? job.done]);
 					clearTimeout(handle);
 					signal?.removeEventListener("abort", aborted);
 				}
