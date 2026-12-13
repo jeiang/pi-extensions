@@ -143,12 +143,12 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (event.isError && (event.toolName === "edit" || event.toolName === "replace")) {
 			const tools = script?.tools ?? callable();
-			const error = text(event.content);
-			if (event.toolName === "edit" && /unseen|not (?:yet )?read|stale|snapshot|tag mismatch/i.test(error))
-				notes.push("Read the exact affected range and use its current tag and line numbers. Do not reuse the failed anchors.");
+			const error = text(event.content).split("\n", 1)[0] ?? "";
+			if (event.toolName === "edit" && /never displayed|not from this session|file changed between read and edit|unseen|not (?:yet )?read|stale|snapshot|tag mismatch/i.test(error))
+				notes.push("Verify the affected lines against the current tag and line numbers. Use read with ranges for any lines not shown.");
 			else if (event.toolName === "edit" && /patch|syntax|directive|PUT|CUT/.test(error) && tools.has("replace"))
 				notes.push("For one exact passage use tools.replace({ path, old_string, new_string }); keep edit for structural changes.");
-			else if (event.toolName === "replace" && /multiple|ambiguous|more than once/i.test(error) && tools.has("edit"))
+			else if (event.toolName === "replace" && /found \d+ occurrences|multiple matches|ambiguous match|more than once/i.test(error) && tools.has("edit"))
 				notes.push("Include unique surrounding text, or read the intended range and use edit for that occurrence.");
 		}
 
