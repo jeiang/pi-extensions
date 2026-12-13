@@ -330,6 +330,8 @@ export function commandHints(command: string, context: Context): Hint[] {
 		} else if (prog === "ssh" && !host && !/(^|\s)-[A-Za-z]*[NLRDOfWMt]/.test(bare) && operands(args, /^-[pioFlJEcmbeSw]$/).length > 1) covered.add("`ssh host cmd` → run(cmd, { host }), over one shared connection");
 		else if (tools.has("transfer") && (prog === "scp" || (prog === "rsync" && !/--(?!archive|verbose|compress|recursive|progress|partial|human-readable)\w/.test(bare))) && args.some((arg) => /^[\w.@-]+:(?!\/\/)/.test(arg)))
 			covered.add(`\`${prog}\` → tools.transfer({ host, direction, local, remote })`);
+		else if (!host && tools.has("lsp") && prog === "git" && group === "mv" && args.some((arg) => /\.(?:[cm]?[jt]sx?|py|rs|go|zig)$/.test(arg)))
+			covered.add("For a source move that must update imports, preview tools.lsp.rename_file({ path, new_path }) before moving it");
 		else if (prog === "terminal-browser" && tools.has("browser")) covered.add("`terminal-browser` → tools.browser({ op, args }), which drives the same browser");
 		else if (!host && !part.wrappers.includes("sudo") && tools.has("write")) {
 			if (["echo", "printf", "cat"].includes(prog) && /(^|[^>&\d])>(?![>&])\s*(?!\/dev\/)\S/.test(bare)) covered.add("Write a file with fs.write(path, content), not a redirect or heredoc: nothing to quote, and the edit tools see the new content");

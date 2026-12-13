@@ -12,11 +12,12 @@ line in `papercuts.jsonl` in the agent directory: `id`, `time`, `kind`
 `cwd`, `session` (the transcript file, absent for unsaved sessions), and
 `state` (the pi version, the extensions commit and checkout, the active
 tools, and the context use at report time).
-Resolutions are lines `{"resolved": "<id>", "time": "...", "fix": "..."}` in
-`papercuts-resolved.jsonl` beside it.
+Resolutions in `papercuts-resolved.jsonl` are append-only. The latest
+record for a report id gives its disposition. A record without a
+disposition closes the report but does not establish verification.
 
-Volume is the signal: nine reports of one problem outrank one vivid
-report. Each report is a hypothesis written mid-task, not a finding.
+Count independent affected sessions and projects before raw volume. Each
+report is a hypothesis written mid-task, not a finding.
 
 ## 1. Snapshot
 
@@ -28,13 +29,14 @@ const read = async (f) => {
   try { return (await tools.read_text({ path: `${dir}/${f}` })).text.split("\n").filter(Boolean).map((l) => JSON.parse(l)); }
   catch { return []; }
 };
-const resolved = new Set((await read("papercuts-resolved.jsonl")).map((r) => r.resolved));
+const resolved = new Map((await read("papercuts-resolved.jsonl")).map((r) => [r.resolved, r]));
 const open = (await read("papercuts.jsonl")).filter((r) => !resolved.has(r.id));
 const groups = {};
 for (const r of open) (groups[`${r.tool ?? "?"} · ${r.kind}`] ??= []).push(r);
-return Object.entries(groups)
-  .map(([key, rs]) => ({ key, count: rs.length, days: new Set(rs.map((r) => r.time.slice(0, 10))).size, cwds: new Set(rs.map((r) => r.cwd)).size, reports: rs.map(({ id, time, model, session, text }) => ({ id, time, model, session, text })) }))
-  .sort((a, b) => b.count - a.count);
+return { followUp: [...resolved.values()].filter(r => ["fixed", "mitigated"].includes(r.disposition)),
+  open: Object.entries(groups)
+  .map(([key, rs]) => ({ key, count: rs.length, sessions: new Set(rs.map(r => r.state?.session_id ?? r.session).filter(Boolean)).size, days: new Set(rs.map((r) => r.time.slice(0, 10))).size, cwds: new Set(rs.map((r) => r.cwd)).size, reports: rs.map(({ id, time, model, session, text }) => ({ id, time, model, session, text })) }))
+  .sort((a, b) => b.sessions - a.sessions || b.cwds - a.cwds || b.count - a.count) };
 ```
 
 Done when you hold every open report.
@@ -43,8 +45,8 @@ Done when you hold every open report.
 
 The `tool` string is free text, so merge groups by the underlying problem,
 not the label: "codemode run()" and "codemode" may be one problem, and one
-label may hide two. Rank clusters by count, then days spanned, then
-distinct `cwd`s. Within a rank, `broken` and `misleading` come first: a
+label may hide two. Group worktrees by repository. Rank by affected sessions,
+then projects, days and count. Within a rank, `broken` and `misleading` come first: a
 tool that returns a plausible wrong answer costs more than one that fails
 loudly.
 
@@ -69,7 +71,7 @@ Done when every cluster has a verdict backed by evidence you looked at.
 
 ## 4. Report and fix
 
-Show the user a table: cluster, count, days, verdict, proposed fix and
+Show the user a table: cluster, sessions, projects, count, days, verdict, proposed fix and
 where it lands. Fixes land where the harness lives:
 
 - `pi-extensions`: tool code under `extensions/`, tool descriptions,
@@ -84,10 +86,30 @@ in a worktree of the repository it lands in.
 
 ## 5. Resolve
 
-Once a fix is committed, resolve every report its cluster holds, not only
-the newest: read `papercuts-resolved.jsonl` (create it if absent), append
-one line per report id with `fix` naming the commit or pull request, and
-write it back. Leave `papercuts.jsonl` untouched; agents append to it
-concurrently. Mark **noise** clusters resolved with `fix` stating why.
+When authorized, append one JSON line per report in the cluster to
+`papercuts-resolved.jsonl`. Keep the reports and earlier resolutions intact.
+Use `resolved` (report id), `time` (ISO), `fix` (commit, PR or reason), and
+`disposition`:
 
-Done when every report in a fixed or noise cluster has a resolution line.
+- `fixed`: a code or guidance change addresses the cause.
+- `verified`: subsequent usage on the deployed change confirms the behavior.
+- `mitigated`: impact reduced; name the remaining limitation.
+- `upstream`: another project owns the cause; name it.
+- `misuse`: expected behavior; give the correct invocation.
+- `dismissed`: no actionable evidence; say what was checked.
+
+Done when every closed report has a reason and disposition.
+
+## 6. Verify deployed fixes
+
+For the follow-up list, run `../session-review/SKILL.md` with the deployment
+date, not the merge date. Check the running revision and inspect comparable
+calls on both sides of the split. A matching failure shape needs inspection;
+absence of a report is not evidence of success.
+
+Append a `verified` resolution only with `deployedAt` and `evidence` naming
+a successful subsequent session and call, not its raw content. Report a
+recurrence with affected sessions, projects, rate per 1,000 calls and
+recovery attempts. Leave untested fixes unverified.
+
+Done when every follow-up is verified, recurrent or lacks enough usage.

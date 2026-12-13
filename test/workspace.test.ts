@@ -8,11 +8,26 @@ import { Type } from "typebox";
 import { cacheUsable, fromNulEnv } from "../extensions/workspace/devshell.ts";
 import codemode from "../extensions/codemode/index.ts";
 import workspace from "../extensions/workspace/index.ts";
+import { releaseJobs, trackedJob, trackJob } from "../extensions/workspace/jobs.ts";
 import { launchScript } from "../extensions/workspace/pane.ts";
 import { brokenMux, closestId, jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound, withDevshellNotice } from "../extensions/workspace/shell.ts";
-import { childArgs, loadAgents, sessionDigest, sessionExists, sessionTail } from "../extensions/workspace/subagent.ts";
+import { childArgs, loadAgents, registerSubagent, sessionDigest, sessionExists, sessionTail } from "../extensions/workspace/subagent.ts";
 import { carryChanges, createWorktree, fastForwardBranch, pruneWorktrees, remapPath, removeWorktree } from "../extensions/workspace/worktree.ts";
 import { type Call, createTestSession, type Reply, scriptedProviders } from "./harness.ts";
+
+test("a long watch stays readable when it finishes after a full history of short jobs", async () => {
+	const owner = "retention";
+	const watch = Promise.withResolvers<{ text: string }>();
+	const late = trackJob(owner, "late", "github watch", "watch", ".", watch.promise);
+	for (let i = 0; i < 100; i++) {
+		await trackJob(owner, String(i), "script", "script", ".", Promise.resolve({ text: "ok" })).done;
+	}
+	watch.resolve({ text: "finished" });
+	await late.done;
+	assert.equal(trackedJob(owner, "late"), late);
+	assert.equal(trackedJob(owner, "0"), undefined);
+	releaseJobs(owner);
+});
 
 function repo(): string {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "ws-repo-")));
@@ -400,6 +415,24 @@ test("only a confirmed merge in the checkout's repository fast-forwards main", a
 	assert.deepEqual(seen, [initial, initial, initial, ahead]);
 });
 
+test("worktree results distinguish this session from operations on another repository", async () => {
+	const dir = repo();
+	const other = repo();
+	const code = `const here = await tools.worktree.create({name:"feature"});
+const away = await tools.worktree.create({name:"side",repo:${JSON.stringify(other)}});
+const list = await tools.worktree.list();
+return [here.active, here.branch, here.path === here.cwd, !!here.commit, here.base,
+ away.active, away.branch, away.cwd === here.path, away.path !== here.path,
+ list.path === here.path, list.worktrees[0].active, list.output.includes("feature")];`;
+	const { session } = await createTestSession({
+		cwd: dir, model: ["p1", "m"], settings: { defaultTools: ["+codemode"] },
+		extensions: [scriptedProviders((_m, _c, i) => i ? { text: "done" } : { tool: "codemode", args: { code } }, []), workspace, codemode],
+	});
+	await session.prompt("checkout");
+	session.dispose();
+	assert.match(toolResults(session)[0] ?? "", /\[true,"feature",true,true,"main",false,"side",true,true,true,true,true\]/);
+});
+
 test("worktree changes order sibling writes and refuse nested overlaps", async () => {
 	const dir = repo();
 	const calls: Reply[] = [
@@ -428,6 +461,40 @@ test("worktree changes order sibling writes and refuse nested overlaps", async (
 	assert.equal(readFileSync(join(dir, ".worktrees/second/relative"), "utf8"), "ok");
 	assert.equal(existsSync(join(dir, ".worktrees/second/nested")), false);
 	assert.match(toolResults(s).at(-1) ?? "", /await.*worktree/i);
+});
+
+test("a failed child keeps its partial answer and tells the caller whether it can resume", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-child-"));
+	mkdirSync(join(dir, "agents"));
+	writeFileSync(join(dir, "agents", "probe.md"), "---\nname: probe\n---\nInspect the fixture.");
+	writeFileSync(join(dir, "subagent.json"), '{"panes":false}');
+	writeFileSync(join(dir, "pi"), `#!/bin/sh
+echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"partial findings"}],"stopReason":"toolUse"}}'
+echo '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"unavailable"}}'
+exit 1
+`, { mode: 0o755 });
+	const old = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
+	try {
+		const code = `const child = await tools.subagent({ agent:"probe", task:"inspect" });
+const info = await tools.subagent.status({session:child.session});
+const sent = await tools.subagent.send({session:child.session,message:"continue"});
+return [child.status, child.resumable, info.status, info.partial, sent.status, sent.resumable];`;
+		const { session } = await createTestSession({
+			cwd: dir, model: ["p1", "m"], settings: { defaultTools: ["+codemode"] },
+			extensions: [
+				scriptedProviders((_m, _c, i) => i ? { text: "done" } : { tool: "codemode", args: { code } }, []),
+				(pi) => registerSubagent(pi, { cwd: () => dir, env: async () => ({ PATH: dir }) }),
+				codemode,
+			],
+		});
+		await session.prompt("inspect");
+		session.dispose();
+		assert.match(toolResults(session)[0] ?? "", /\["failed",false,"failed","partial findings","failed",false\]/);
+	} finally {
+		if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = old;
+	}
 });
 
 test("a background script keeps its checkout through prune and exit", async () => {

@@ -11,6 +11,12 @@ Run one read-only child agent and get its final answer; background runs wake you
 await tools.subagent({ agent: "scout", task: "Find where tokens are refreshed in src/auth; paths and line ranges." });
 ```
 
+A launch with `background: true` returns `job`; wait for its notification instead
+of polling. `status()` lists live `children`; pass `session` for one child's
+`status`, `answer`, `question`, `partial` and `resumable`. Answer an `asking` child
+with `send`. A queued child reads messages when it starts. A finished child
+cannot receive messages; use `resume` with the same agent only when resumable.
+
 ## Errors
 - A failed child names its session and what it found before it stopped; resume it with resume.
 - status with a finished child's session returns its final answer, not its transcript tail.

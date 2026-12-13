@@ -36,6 +36,7 @@ import {
 	enterWorktree,
 	fastForwardBranch,
 	fastForwardMain,
+	listWorktrees,
 	matchesOrigin,
 	mergedBranch,
 	ownWorktrees,
@@ -186,11 +187,11 @@ export default function (pi: ExtensionAPI) {
 	// pi's own bash would run commands past the guards and outside the devshell; run replaces it.
 	pi.registerTool({ ...createBashToolDefinition(sessionCwd), exposure: "hidden" });
 	const ssh = registerSsh(pi, () => env(cwd()), (path) => cwd(path));
-	const shell = registerShell(pi, { cwd, env, devshellError: (dir, name) => devshellErrors.get(name ? `${dir}#${name}` : dir), sshCommand: ssh.command });
+	registerShell(pi, { cwd, env, devshellError: (dir, name) => devshellErrors.get(name ? `${dir}#${name}` : dir), sshCommand: ssh.command });
 	registerSubagent(pi, { cwd: () => cwd(), env });
 	/** Why prune must keep a worktree: a running job has its directory. */
 	const busyWith = (path: string) => {
-		const dirs = [...shell.running(), ...trackedJobs().filter((job) => job.status === "running").map((job) => job.cwd)];
+		const dirs = trackedJobs().filter((job) => job.status === "running").map((job) => job.cwd);
 		const dir = dirs.find((entry): entry is string => typeof entry === "string" && (entry === path || entry.startsWith(`${path}/`)));
 		return dir ? `a running job uses ${dir}` : undefined;
 	};
@@ -311,7 +312,29 @@ const worktreeParams = Type.Object({
 			}),
 		),
 	});
-	const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
+	const checkout = Type.Object({
+		path: Type.String(), active: Type.Boolean(),
+		branch: Type.Union([Type.String(), Type.Null()]),
+		base: Type.Union([Type.String(), Type.Null()]),
+		commit: Type.Union([Type.String(), Type.Null()]),
+	});
+	const reply = async (message?: string, root = repo?.root, made?: Worktree) => {
+		const current = worktree?.path ?? repo?.root ?? cwd();
+		const path = made?.path ?? (root && root !== repo?.root ? root : current);
+		const entries = !made && root ? await listWorktrees(root === repo?.root ? repo.mainRoot : root) : [];
+		const identity = (path: string, branch?: string, commit?: string) => ({
+			path, branch: branch ?? null, commit: commit ?? null, active: path === current,
+			base: made?.base ?? (path === worktree?.path ? worktree.base : null),
+		});
+		const target = made ?? entries.find((entry) => entry.path === path);
+		const worktrees = entries.filter((entry) => entry.managed).map((w) => identity(w.path, w.branch, w.commit));
+		const output = message ?? (worktrees.map((w) => `${w.active ? "* " : "  "}${w.path} ${w.branch ?? "(detached)"}`).join("\n") || "No worktrees under .worktrees/.");
+		return {
+			content: [{ type: "text" as const, text: output }],
+			details: undefined,
+			structuredContent: { output, cwd: cwd(), ...identity(path, target?.branch, target?.commit), ...(message === undefined ? { worktrees } : {}) },
+		};
+	};
 	/** The branches prune treats as merged: origin's default branch and its local copy. */
 	const mergeBases = (base: string) => (base.startsWith("origin/") ? [base, base.slice("origin/".length)] : [base]);
 	const pruneText = (removed: string[], kept: string[]) =>
@@ -329,7 +352,7 @@ const worktreeParams = Type.Object({
 		const refusal = busyWith(target.path) ?? await removeWorktree(root, target.path, force);
 		if (refusal) throw new Error(refusal);
 		await fastForwardMain(root, await baseRef(root));
-		return text(`Removed ${target.path}; branch ${branch} is kept.`);
+		return reply(`Removed ${target.path}; branch ${branch} is kept.`, root);
 	};
 	/** Worktree actions in a repository other than the session's; the session's directory stays unchanged. */
 	const inOtherRepo = async (root: string, input: Static<typeof worktreeParams>) => {
@@ -340,24 +363,23 @@ const worktreeParams = Type.Object({
 				if (!input.name) throw new Error(`${input.action} needs a name.`);
 				const made = input.action === "create" ? await createWorktree(root, input.name) : await enterWorktree(root, input.name);
 				if (input.action === "create") await fastForwardMain(root, made.base);
-				return text(`Worktree ${made.path} on branch ${made.branch} (from ${made.base} at ${made.commit}). ${hint}`);
+				return reply(`Worktree ${made.path} on branch ${made.branch} (from ${made.base} at ${made.commit}). ${hint}`, root, made);
 			}
 			case "remove": {
 				if (!input.name) throw new Error("remove with repo needs the branch name of the worktree.");
 				return removeNamed(root, input.name, input.force ?? false);
 			}
 			case "list": {
-				const rows = (await ownWorktrees(root)).map((w) => `  ${w.path} ${w.branch ?? "(detached)"}`);
-				return text(rows.join("\n") || `No worktrees under ${root}/.worktrees/.`);
+				return reply(undefined, root);
 			}
 			case "prune": {
 				const base = await baseRef(root);
 				const { removed, kept } = await pruneWorktrees(root, mergeBases(base), { busy: busyWith });
 				await fastForwardMain(root, base);
-				return text(pruneText(removed, kept));
+				return reply(pruneText(removed, kept), root);
 			}
 			case "ff_main":
-				return text(await fastForwardDefault(root, input.name));
+				return reply(await fastForwardDefault(root, input.name), root);
 			case "exit":
 				throw new Error("exit applies to this session's worktree; call it without repo.");
 			case "carry":
@@ -370,9 +392,10 @@ const worktreeParams = Type.Object({
 		label: "Worktree",
 		executionMode: "sequential",
 		description:
-			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree, or with name that branch's worktree, and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged, the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch unless origin already merged it, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. Writes in the main checkout are blocked until create or enter.",
+			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree, or with name that branch's worktree, and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged, the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch unless origin already merged it, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. Writes in the main checkout are blocked until create or enter. Results include path, branch, commit, base, active, session cwd and output. list also returns worktrees.",
 		promptSnippet: "Create, enter, exit, remove, list, or prune .worktrees/ worktrees; carry main-checkout changes in; fast-forward main. Create one before writing",
 		parameters: worktreeParams,
+		outputSchema: Type.Object({ ...checkout.properties, output: Type.String(), cwd: Type.String(), worktrees: Type.Optional(Type.Array(checkout)) }),
 		async execute(_id, input: Static<typeof worktreeParams>, _signal, _onUpdate, ctx) {
 			if (!worktree && !repo?.hasCommits) repo = await detectRepo(sessionCwd);
 			if (input.repo) {
@@ -384,10 +407,10 @@ const worktreeParams = Type.Object({
 					return inOtherRepo(other.root, input);
 				}
 			}
-			if (!repo) return text("Not in a git repository; nothing to do.");
-			if (repo.linked && input.action !== "exit")
-				return text(`The session started in linked worktree ${repo.root}; use exit to return to ${repo.mainRoot}.`);
-			if (!repo.hasCommits) return text("The repository has no commits; work in it directly.");
+			if (!repo) return reply("Not in a git repository; nothing to do.");
+			if (repo.linked && input.action !== "exit" && input.action !== "list")
+				return reply(`The session started in linked worktree ${repo.root}; use exit to return to ${repo.mainRoot}.`);
+			if (!repo.hasCommits) return reply("The repository has no commits; work in it directly.");
 			const { root } = repo;
 			switch (input.action) {
 				case "create":
@@ -398,24 +421,24 @@ const worktreeParams = Type.Object({
 					// A repository that had no commits when the session started is guarded too, once the session works in worktrees.
 					guarded = true;
 					if (input.action === "create") await fastForwardMain(root, next.base);
-					return text(`Now in worktree ${next.path} on branch ${next.branch} (from ${next.base} at ${next.commit}). All paths resolve there; the main checkout stays untouched.`);
+					return reply(`Now in worktree ${next.path} on branch ${next.branch} (from ${next.base} at ${next.commit}). All paths resolve there; the main checkout stays untouched.`, root, next);
 				}
 				case "remove": {
 					if (input.name && input.name !== worktree?.branch) return removeNamed(root, input.name, input.force ?? false);
-					if (!worktree) return text("No current worktree to remove.");
+					if (!worktree) return reply("No current worktree to remove.");
 					const refusal = busyWith(worktree.path) ?? await removeWorktree(root, worktree.path, input.force ?? false);
 					if (refusal) throw new Error(refusal);
 					const gone = worktree;
 					switchTo(ctx, undefined);
 					await fastForwardMain(root, await baseRef(root));
-					return text(`Removed ${gone.path}; branch ${gone.branch} is kept.${guarded ? " Create or enter a worktree before the next write." : ""}`);
+					return reply(`Removed ${gone.path}; branch ${gone.branch} is kept.${guarded ? " Create or enter a worktree before the next write." : ""}`);
 				}
 				case "exit": {
 					const mainRoot = repo.linked ? repo.mainRoot : root;
 					const path = worktree?.path ?? repo.root;
 					const listed = await ownWorktrees(mainRoot);
 					const target = listed.find((w) => w.path === path) ?? (worktree?.path === path ? worktree : undefined);
-					if (!target) return text("No current worktree to exit.");
+					if (!target) return reply("No current worktree to exit.");
 					const refusal = busyWith(target.path) ?? await removeWorktree(mainRoot, target.path, input.force ?? false);
 					if (refusal) throw new Error(refusal);
 					sessionCwd = mainRoot;
@@ -433,11 +456,10 @@ const worktreeParams = Type.Object({
 						branch = deleted ? `; branch ${target.branch} deleted (merged)` : `; branch ${target.branch} kept`;
 					}
 					await fastForwardMain(mainRoot, base);
-					return text(`Left ${target.path}; now in ${mainRoot}${branch}.${guarded ? " Create or enter a worktree before the next write." : ""}`);
+					return reply(`Left ${target.path}; now in ${mainRoot}${branch}.${guarded ? " Create or enter a worktree before the next write." : ""}`);
 				}
 				case "list": {
-					const rows = (await ownWorktrees(root)).map((w) => `${w.path === worktree?.path ? "* " : "  "}${w.path} ${w.branch ?? "(detached)"}`);
-					return text(rows.join("\n") || "No worktrees under .worktrees/.");
+					return reply();
 				}
 				case "prune": {
 					const base = await baseRef(root);
@@ -450,20 +472,20 @@ const worktreeParams = Type.Object({
 					});
 					if (worktree && !existsSync(worktree.path)) switchTo(ctx, undefined);
 					await fastForwardMain(root, base);
-					return text(pruneText(removed, kept));
+					return reply(pruneText(removed, kept), root);
 				}
 				case "carry": {
 					if (!worktree) throw new Error("Create or enter a worktree first.");
 					if (!input.paths?.length) throw new Error("carry needs paths.");
 					const status = await carryChanges(root, worktree.path, input.paths.map((p) => p.replace(/^@/, "")));
-					return text(`Moved into ${worktree.path}:\n${status}`);
+					return reply(`Moved into ${worktree.path}:\n${status}`);
 				}
 				case "ff_main": {
 					const base = await baseRef(root);
 					// A branch origin already merged cannot fast-forward main; origin's default branch holds it.
 					// With repo, only the named target counts: the session's own worktree branch is another checkout.
 					const merged = worktree && (await mergedBranch(root, base, worktree.branch));
-					return text(await fastForwardDefault(root, input.name ?? (input.repo || merged ? undefined : worktree?.branch)));
+					return reply(await fastForwardDefault(root, input.name ?? (input.repo || merged ? undefined : worktree?.branch)));
 				}
 			}
 			throw new Error(`Unknown action ${String(input.action)}.`);

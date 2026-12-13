@@ -53,10 +53,20 @@ output from the command's log; it is longer than a tail.
 | Before and after | The same rates on each side of `--split`, per model and rule. |
 | Script failures | Failed scripts by the first line of their error. |
 | Calls by scripts that failed | Per tool. For `run` this includes every command that exited non-zero, which is the command's failure and not the harness's. |
+| Tool failures per 1,000 | Separate top-level (`model:`) and nested (`script:`) calls. Sessions and projects count distinct affected transcripts and project directories. |
+| Tool usage and observed hint rates | Per model across both layers. Count a displayed Hints block once per top-level result before clipping. Unknown hint history is excluded from the denominator. |
+| Codemode worker contention | Worker acquisition timeouts and explicit capacity refusals, by foreground/background request. |
 | Waits inside scripts | Time in `sleep`, watches, job waits, subagents, and questionnaires. |
 | Cost at list price | pi's price table, not what a subscription paid. A cache re-write is a request that read under a fifth of the previous context from the cache and wrote over three fifths of it again. |
 | Provider errors | What the model providers answered instead of a reply, by model. |
 | Short user messages | Regular expressions over what the user typed. The weakest section: read the messages behind a count. |
+
+A retry is the same tool and exact recorded input on the next model turn in
+the same transcript. Clipped inputs and parallel siblings do not count.
+Recovered means the retry succeeded. Recurring counts post-split failures
+matching a pre-split normalized error on the same tool and layer. Review
+the source calls before attributing them to the same cause: a shared error
+shape is a lead, and a pin date is not proof of the running revision.
 
 Done when you hold the full report for each split.
 

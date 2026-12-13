@@ -9,7 +9,7 @@ import { type Static, Type } from "typebox";
 import { readSteps, renderSteps, todoFile } from "../plan/todo.ts";
 import { addUsage } from "../footer/cost.ts";
 import { untilInterrupt } from "./interrupt.ts";
-import { claimed, trackJob } from "./jobs.ts";
+import { onCompletion, trackedJob, trackJob } from "./jobs.ts";
 import { appendLine, ASK_ENV, CHILD_ENV, eventsFile, follow, inboxFile, LINK_ENV } from "./link.ts";
 import { agentModel, agentOff, parseModelSpec, resetOverrides, restoreOverrides, setAgent, THINKING_LEVELS } from "./overrides.ts";
 import { hostBlock, openPane, type Pane } from "./pane.ts";
@@ -244,17 +244,25 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	// A child queued behind the limit must not spawn into a session that is closing.
 	let closed = false;
 	/** A finished child's answer, so status returns it instead of the transcript's last lines. */
-	const answers = new Map<string, { agent: string; answer: string; failed: boolean }>();
-	const remember = (id: string, entry: { agent: string; answer: string; failed: boolean }) => {
+	const answers = new Map<string, { agent: string; answer: string; failed: boolean; partial?: string }>();
+	const remember = (id: string, entry: { agent: string; answer: string; failed: boolean; partial?: string }) => {
 		answers.set(id, entry);
 		if (answers.size > 100) answers.delete(answers.keys().next().value as string);
 	};
 
-	const acquire = async () => {
+	const acquire = async (signal?: AbortSignal) => {
 		while (active >= limit) {
 			const { promise, resolve } = Promise.withResolvers<void>();
+			signal?.throwIfAborted();
 			waiting.push(resolve);
+			const cancel = () => {
+				const index = waiting.indexOf(resolve);
+				if (index >= 0) waiting.splice(index, 1);
+				resolve();
+			};
+			signal?.addEventListener("abort", cancel, { once: true });
 			await promise;
+			signal?.removeEventListener("abort", cancel);
 		}
 		if (closed) throw new Error("The session is shutting down.");
 		active++;
@@ -285,7 +293,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		const waiting: { agent: string; messages: string[]; inbox?: string } = { agent: agent.name, messages: [] };
 		queued.set(session, waiting);
 		try {
-			await acquire();
+			await acquire(signal);
 		} catch (error) {
 			queued.delete(session);
 			throw error;
@@ -310,7 +318,9 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			const args = childArgs(agent, task, sessionDir, session, { pane: host ? hooks.pane : undefined, ask });
 			const env = { ...(await options.env(cwd)), [CHILD_ENV]: "1", ...(link ? { [LINK_ENV]: link } : {}), ...(ask ? { [ASK_ENV]: "1" } : {}) };
 
+			signal?.throwIfAborted();
 			let answer = "";
+			let partial = "";
 			let stop = "";
 			let error = "";
 			let stderr = "";
@@ -356,6 +366,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				usage = addUsage(usage, event.message.usage);
 				const parts = Array.isArray(event.message.content) ? (event.message.content as { type?: string; text?: string }[]) : [];
 				answer = parts.flatMap((part) => (part.type === "text" && part.text ? [part.text] : [])).join("\n");
+				if (answer.trim()) partial = answer;
 				stop = event.message.stopReason ?? "";
 				error = event.message.errorMessage ?? "";
 			};
@@ -390,7 +401,8 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			queued.delete(session);
 			showCount();
 			if (link) stopFollowing = follow(eventsFile(link), onLine);
-			signal?.addEventListener("abort", kill, { once: true });
+			if (signal?.aborted) kill();
+			else signal?.addEventListener("abort", kill, { once: true });
 			let timedOut = false;
 			if (timeout > 0) {
 				timer = setTimeout(() => {
@@ -404,7 +416,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			stopFollowing?.();
 			stopFollowing = undefined;
 			signal?.removeEventListener("abort", kill);
-			if (!exit && answer && stop !== "error" && stop !== "aborted") {
+			if (!exit && answer && stop !== "error" && stop !== "aborted" && stop !== "length") {
 				// A pane the user typed into is theirs to keep.
 				if (typed) {
 					pane?.release();
@@ -420,14 +432,14 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				error,
 				stderr.trim() && `stderr:\n${stderr.trim()}`,
 				// What it found before it stopped is worth more than the reason alone.
-				answer.trim() && `Partial answer:\n${answer}`,
+				partial && `Partial answer:\n${partial}`,
 				record.progress.length > 0 && `Last activity:\n${record.progress.slice(-3).join("\n")}`,
 				// The child's transcript outlives the failure; its id is the handle to continue it.
-				sessionDir && `session ${session}; resume it with { agent: "${agent.name}", resume: "${session}" }`,
+				sessionDir && sessionExists(sessionDir, session) && `session ${session}; resume it with { agent: "${agent.name}", resume: "${session}" }`,
 			]
 				.filter(Boolean)
 				.join("\n");
-			remember(session, { agent: agent.name, answer: text, failed: true });
+			remember(session, { agent: agent.name, answer: text, failed: true, partial: partial || undefined });
 			return { text, failed: true, usage };
 		} finally {
 			clearTimeout(timer);
@@ -484,28 +496,33 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		message: Type.Optional(Type.String({ description: "send: the answer or the new instruction." })),
 		timeout: Type.Optional(Type.Number({ description: `Seconds before a child is stopped; 0 disables it. Default ${timeoutSeconds}.` })),
 	});
+	const childInfo = Type.Object({
+		agent: Type.String(), session: Type.String(), status: Type.String(), question: Type.Optional(Type.String()),
+		resumable: Type.Boolean(), partial: Type.Optional(Type.String()),
+	});
 	const outputSchema = Type.Object({
-		agent: Type.String(),
-		status: Type.String({ description: "done, failed, running, background (you are woken with the result later), or asking (answer is the child's question; reply with send)" }),
+		...childInfo.properties,
+		job: Type.Optional(Type.String()),
+		children: Type.Optional(Type.Array(childInfo)),
 		answer: Type.String({ description: "The child's final answer, why it failed, or its progress." }),
-		session: Type.String({ description: "The child's session id; pass it back as resume to continue that child." }),
 	});
 	const text = (
 		value: string,
 		agent: string,
-		status: "done" | "failed" | "running" | "background" | "asking",
+		status: "done" | "failed" | "running" | "background" | "asking" | "queued" | "unknown",
 		session: string,
 		usage?: Usage,
+		fields: Partial<Static<typeof outputSchema>> = {},
 	): AgentToolResult<undefined> & { structuredContent: Static<typeof outputSchema> } => ({
 		content: [{ type: "text", text: value }],
 		details: undefined,
 		usage,
 		isError: status === "failed",
-		structuredContent: { agent, status, answer: status === "background" ? "" : value, session },
+		structuredContent: { agent, status, answer: status === "background" ? "" : value, session, resumable: false, ...fields },
 	});
 	const params = paramsFor(listed);
 	const describe = (on: Agent[]) =>
-		`Run one read-only child agent in this session's directory and get its final answer. Children never edit files. Put the file paths and facts you already have in the task. The child starts with the project instructions and nothing else. For several children, pass briefs in one call (or make several calls, or Promise.all in a script); at most ${limit} run at once and the rest wait. If the user interrupts, a running child moves to the background. A failed, timed-out, or aborted child names its session and what it last did; pass the session as resume, with the same agent, to continue it where it stopped. A child is stopped after ${timeoutSeconds}s (pass timeout: 0 to disable), so a stuck one wakes you instead of holding a slot. In Rex each child runs in a pane beside the session, where the user can watch it and type to it. A child may ask you a question: the call returns it (or you are woken with it) and send answers it. send also steers a running child. status lists running children, or with session returns a running child's progress or a finished child's answer; kill stops one by session. Scripts get { agent, status, answer, session }.\nAgents:\n${on.length > 0 ? on.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n") : "none: the user turned every agent off with /subagents."}`;
+		`Run read-only children with task and paths; they start without this conversation. briefs runs several (limit ${limit}). background or an interrupt returns a job; completion wakes you. status shows running, queued, asking (use send), done, or failed. Only send to live children; resume a finished session with the same agent if resumable. Failures preserve partial findings. Timeout ${timeoutSeconds}s (0 disables).\nAgents:\n${on.length > 0 ? on.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n") : "none: the user turned every agent off with /subagents."}`;
 	const snippet = (on: Agent[]) => `Delegate to a read-only child agent (${on.map((agent) => agent.name).join(", ") || "every one is off in this session"})`;
 
 	const tool = defineTool({
@@ -520,6 +537,10 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			const owner = ctx.sessionManager.getSessionId();
 			const sessionDir = sessionFile ? join(ctx.sessionManager.getSessionDir(), "subagents", owner) : undefined;
 			const running = [...children.values()];
+			const terminal = (session: string) => {
+				const partial = answers.get(session)?.partial;
+				return { resumable: !!sessionDir && sessionExists(sessionDir, session), ...(partial ? { partial } : {}) };
+			};
 			if (ctx.hasUI) ui = ctx.ui;
 			const pane = { trusted: ctx.isProjectTrusted() };
 			if (input.action === "send") {
@@ -532,10 +553,21 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					else waiting.messages.push(input.message);
 					return text(`${waiting.agent} is starting or waiting for a slot (at most ${limit} run at once); it reads the message when it starts.`, waiting.agent, "background", input.session);
 				}
-				if (!target) throw new Error(`No running child session ${input.session}; continue a finished one with { agent, resume: "${input.session}", task }.`);
+				if (!target) {
+					const done = answers.get(input.session);
+					const info = terminal(input.session);
+					if (!done && !info.resumable) throw new Error(`No child session ${input.session}.`);
+					const next = info.resumable ? `Use resume: "${input.session}" with the same agent.` : "No saved transcript; start a new child.";
+					return text(`Message not sent: child finished. ${next}`, done?.agent ?? "", "failed", input.session, undefined, info);
+				}
 				if (!target.link) throw new Error("This session is unsaved, so its children have no channel for messages.");
 				const question = target.question;
 				target.question = undefined;
+				const task = trackedJob(owner, input.session);
+				if (task?.kind === "subagent" && question) {
+					task.question = undefined;
+					task.attention = Promise.withResolvers<void>();
+				}
 				showCount();
 				appendLine(inboxFile(target.link), { text: input.message });
 				return text(
@@ -560,8 +592,14 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 						),
 						...[...queued].map(([session, waiting]) => `${waiting.agent} session ${session}: waiting for a slot`),
 					];
-					return text(rows.join("\n") || "No subagents running.", "", "done", "");
+					const children = [
+						...running.map(({ agent, session, question }) => ({ agent, session, status: question ? "asking" : "running", resumable: false, ...(question ? { question } : {}) })),
+						...[...queued].map(([session, { agent }]) => ({ agent, session, status: "queued", resumable: false })),
+					];
+					return text(rows.join("\n") || "No subagents running.", "", "done", "", undefined, { children });
 				}
+				const waiting = queued.get(input.session);
+				if (waiting) return text("Waiting for a slot.", waiting.agent, "queued", input.session);
 				const child = running.find((entry) => entry.session === input.session);
 				const done = child ? undefined : answers.get(input.session);
 				const tail = done || !sessionDir ? [] : sessionTail(sessionDir, input.session);
@@ -571,7 +609,9 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 						? `${done.agent} finished${done.failed ? " (failed)" : ""}:`
 						: `No running child for session ${input.session}; its transcript's last activity:`;
 				const body = done ? done.answer : tail.length > 0 ? tail.join("\n") : "(no transcript for this session)";
-				return text([head, body].join("\n"), child?.agent ?? done?.agent ?? "", child ? "running" : "done", input.session);
+				const status = child ? (child.question ? "asking" : "running") : done ? (done.failed ? "failed" : "done") : "unknown";
+				return text([head, body].join("\n"), child?.agent ?? done?.agent ?? "", status, input.session, undefined,
+					child ? (child.question ? { question: child.question } : {}) : terminal(input.session));
 			}
 			if (input.briefs?.length) {
 				// Every brief is resolved before a child starts, so a bad one cannot leave the others running unheard.
@@ -581,6 +621,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 						const session = randomUUID();
 						const outcome = await run(brief.found, brief.task, sessionDir, session, signal, { pane }, input.timeout);
 						return {
+							info: { agent: brief.agent, session, status: outcome.failed ? "failed" : "done", ...terminal(session) },
 							failed: outcome.failed,
 							usage: outcome.usage,
 							text: `${outcome.failed ? "FAILED" : "DONE"} ${brief.agent} (session ${session}):\n${outcome.text}`,
@@ -595,7 +636,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					details: undefined,
 					isError: failed,
 					usage: results.reduce<Usage | undefined>((total, result) => addUsage(total, result.usage), undefined),
-					structuredContent: { agent: "fan-out", status: failed ? "failed" : "done", answer, session: "" },
+					structuredContent: { agent: "fan-out", status: failed ? "failed" : "done", answer, session: "", resumable: false, children: results.map((r) => r.info) },
 				};
 			}
 			if (!input.agent) throw new Error(`subagent needs an agent; known: ${known()}.`);
@@ -605,43 +646,46 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			if (input.resume && !(sessionDir && sessionExists(sessionDir, input.resume)))
 				throw new Error(`No child session ${input.resume} to resume; children live in ${sessionDir ?? "no directory, because this session is unsaved"}.`);
 			const session = input.resume ?? randomUUID();
+			if (queued.has(session) || running.some((child) => child.session === session)) throw new Error("This child is still running. Use send.");
+			const cancel = new AbortController();
+			let asked: string | undefined;
 			const cwd = options.cwd();
 			const report = (result: ReturnType<typeof run>) => {
-				const kill = () => [...children.values()].find((child) => child.session === session)?.kill();
-				trackJob(owner, session, "subagent", `${agent.name}: ${task.split("\n")[0]?.slice(0, 80)}`, cwd, result, kill);
-				void result.then(
-					(done) => wake(done.failed ? `Subagent (session ${session}) ${done.text}` : `Subagent ${agent.name} finished (session ${session}):\n${done.text}`, done.failed, done.usage),
-					(error: Error) => wake(`Subagent ${agent.name} failed (session ${session}): ${error.message}`, true, undefined),
-				);
+				const job = trackJob(owner, session, "subagent", `${agent.name}: ${task.split("\n")[0]?.slice(0, 80)}`, cwd, result, () => cancel.abort());
+				job.question = asked;
+				onCompletion(job, () => {
+					if (closed) return;
+					const error = job.status !== "done";
+					const content = `Subagent ${agent.name} ${error ? "failed" : "finished"} (session ${session}):\n${job.result}`;
+					sendWake(pi, "subagent", content, { error, usage: job.usage });
+				});
 			};
-			// The wake waits a moment, so a job wait that returned the result claims it first.
-			const wake = (content: string, error: boolean, usage: Usage | undefined) =>
-				setTimeout(() => {
-					if (closed || claimed(owner, session)) return;
-					sendWake(pi, "subagent", content, { error, usage });
-				}, 200);
 			const answerWith = `Answer with { action: "send", session: "${session}", message }; it waits, and you are woken with its result.`;
 			const wakeToAnswer = (question: string) => {
+				const job = trackedJob(owner, session);
+				if (job?.kind === "subagent") {
+					job.question = question;
+					job.attention?.resolve();
+				}
 				if (!closed) sendWake(pi, "subagent", `Subagent ${agent.name} asks (session ${session}):\n${question}\n${answerWith}`, {});
 			};
 			if (input.background) {
 				// A background child outlives the tool call, so the call's signal does not cancel it.
-				report(run(agent, task, sessionDir, session, undefined, { pane, onAsk: wakeToAnswer }, input.timeout));
+				report(run(agent, task, sessionDir, session, cancel.signal, { pane, onAsk: wakeToAnswer }, input.timeout));
 				return text(
 					`Launched ${agent.name} in the background as session ${session}; status with { action: "status", session: "${session}" } shows what it is doing, send steers it, job waits on it as ${session}, kill stops it, and you are woken with its result or failure.`,
 					agent.name,
 					"background",
-					session,
+					session, undefined, { job: session },
 				);
 			}
-			let asked: string | undefined;
 			const outcome = await untilInterrupt(id, signal, (childSignal, attached, detach) =>
 				run(
 					agent,
 					task,
 					sessionDir,
 					session,
-					childSignal,
+					AbortSignal.any([childSignal, cancel.signal]),
 					{
 						pane,
 						onProgress: (line) => {
@@ -657,7 +701,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					input.timeout,
 				),
 			);
-			if ("value" in outcome) return text(outcome.value.text, agent.name, outcome.value.failed ? "failed" : "done", session, outcome.value.usage);
+			if ("value" in outcome) return text(outcome.value.text, agent.name, outcome.value.failed ? "failed" : "done", session, outcome.value.usage, terminal(session));
 			report(outcome.background);
 			return text(
 				asked
@@ -665,7 +709,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					: `The user interrupted; ${agent.name} moved to the background as session ${session}. status with { action: "status", session: "${session}" } shows what it is doing, send steers it, kill stops it, and you are woken with its result or failure.`,
 				agent.name,
 				asked ? "asking" : "background",
-				session,
+				session, undefined, { job: session, ...(asked ? { question: asked } : {}) },
 			);
 		},
 	});

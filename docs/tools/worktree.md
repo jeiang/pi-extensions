@@ -9,10 +9,16 @@ Control the session's git worktree under .worktrees/, or worktrees of another re
 
 ## Examples
 ```js
-await tools.worktree.create({ name: "fix-parser" });
+const { path, branch, commit, active, cwd } = await tools.worktree.create({ name: "fix-parser" });
+const { worktrees } = await tools.worktree.list();
 await tools.worktree.ff_main({});
 await tools.worktree.prune({});
 ```
+
+The top-level checkout is the created or entered worktree, otherwise the selected
+repository's current checkout. `cwd` is always the session directory. With another
+`repo`, `active` is false and `cwd` stays put. `base` is the known starting ref;
+unknown refs and detached branches are null. `output` is the human-readable summary.
 
 ## Errors
 - Writes in the main checkout are blocked until create or enter.

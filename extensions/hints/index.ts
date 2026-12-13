@@ -22,10 +22,31 @@ export function failureHint(error: string, code: string, rejected: string[], too
 		return undefined;
 	}
 	if (/^TypeError: /.test(error) && rejected.length > 0 && /\bsettle\(/.test(code))
-		return `${rejected[0]}. settle() returned that failure as the string "Error: ...", and reading a field of the string threw this TypeError: test typeof item === "string" before using an item.`;
+		return `${rejected[0]}. settle() returns {ok:false, error} for a rejection. Check item?.ok === false before using its fields.`;
 	// "at parse (native)" is JSON.parse on a command's output, not the script's own syntax.
 	if (/^SyntaxError: /.test(error) && code.includes("`") && !/\bat parse \(native\)/.test(error))
 		return "If a template literal in the script holds shell or file text, a backtick or ${ inside it ends the literal or starts an interpolation: escape them as \\` and \\${, or pass the text as run()'s stdin option or read it with fs.text().";
+	return undefined;
+}
+
+/** Only fixed guidance enters the transcript, never the URL's credentials or query. */
+export function retrievalHint(input: Record<string, unknown>, result: string, failed: boolean, tools: ReadonlySet<string>, interactive: boolean): string | undefined {
+	if (input.auth) return;
+	const js = /(?:requires?|enable|turn on|needs?) (?:you to enable )?javascript|javascript (?:is )?(?:disabled|required)/i.test(result.slice(0, 800));
+	if (!failed && !js && !/^Extraction failed:/m.test(result)) return;
+	const urls = Array.isArray(input.urls) ? input.urls : [input.url];
+	for (const raw of urls) {
+		if (typeof raw !== "string" || !URL.canParse(raw)) continue;
+		const url = new URL(raw);
+		if (!/^https?:$/.test(url.protocol)) continue;
+		if (url.hostname === "developer.apple.com" && url.pathname.startsWith("/documentation/"))
+			return 'For public Apple documentation, use fetch_content in mode: "raw" on https://developer.apple.com/tutorials/data/documentation/<topic>.json (the same documentation path, lowercase, without query or fragment).';
+		if (tools.has("github") && (url.hostname === "raw.githubusercontent.com" || (url.hostname === "github.com" && /^\/[^/]+\/[^/]+\/(blob|raw)\//.test(url.pathname))))
+			return "For GitHub source use tools.github.repo_file({ repo, ref, path }) instead of extracting the page.";
+	}
+	if (js && interactive && tools.has("browser")) return "This page needs JavaScript. Use tools.browser.open({ url }) and a fresh snapshot.";
+	if (input.mode !== "raw" && /extract|no (?:readable )?(?:text|content)|empty (?:page|body)|readability/i.test(result))
+		return 'Try fetch_content({ url, mode: "raw" }) for the response body before using a paid extractor.';
 	return undefined;
 }
 
@@ -103,6 +124,34 @@ export default function (pi: ExtensionAPI) {
 		const hints: Hint[] = [];
 		const notes: string[] = [];
 		const input = event.input;
+		if (event.toolName === "fetch_content") {
+			const tools = script?.tools ?? callable();
+			const data = event.structuredContent;
+			const urls = data && typeof data === "object" && "urls" in data ? data.urls : undefined;
+			if (Array.isArray(urls)) {
+				for (const page of urls) {
+					if (!page || typeof page !== "object" || !("url" in page)) continue;
+					const error = "error" in page && typeof page.error === "string" ? page.error : "";
+					const body = "content" in page && typeof page.content === "string" ? page.content : "";
+					const hint = retrievalHint({ ...input, urls: [page.url] }, error || body, !!error, tools, ctx.mode === "tui");
+					if (hint && !notes.includes(hint)) notes.push(hint);
+				}
+			} else {
+				const hint = retrievalHint(input, text(event.content), event.isError, tools, ctx.mode === "tui");
+				if (hint) notes.push(hint);
+			}
+		}
+		if (event.isError && (event.toolName === "edit" || event.toolName === "replace")) {
+			const tools = script?.tools ?? callable();
+			const error = text(event.content).split("\n", 1)[0] ?? "";
+			if (event.toolName === "edit" && /never displayed|not from this session|file changed between read and edit|unseen|not (?:yet )?read|stale|snapshot|tag mismatch/i.test(error))
+				notes.push("Verify the affected lines against the current tag and line numbers. Use read with ranges for any lines not shown.");
+			else if (event.toolName === "edit" && /patch|syntax|directive|PUT|CUT/.test(error) && tools.has("replace"))
+				notes.push("For one exact passage use tools.replace({ path, old_string, new_string }); keep edit for structural changes.");
+			else if (event.toolName === "replace" && /found \d+ occurrences|multiple matches|ambiguous match|more than once/i.test(error) && tools.has("edit"))
+				notes.push("Include unique surrounding text, or read the intended range and use edit for that occurrence.");
+		}
+
 		if (event.toolName === "run" && typeof input.command === "string") {
 			hints.push(...commandHints(input.command, { host: typeof input.host === "string" ? input.host : undefined, tools: script?.tools ?? callable() }));
 			if (script && /\bgh\s+(pr\s+(view|checks)|run\s+(list|view))\b/.test(input.command)) script.polled = true;

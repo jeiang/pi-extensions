@@ -13,7 +13,8 @@ PUT 12.=14:
 ```
 
 ## Errors
-- Unseen lines are refused with their current content. A stale tag may be rebased onto the current file with a warning; re-read after any other change rather than rely on it.
+- Unseen lines or a stale tag: read the affected range, check the current contents and anchor again. Keep the patch body out of the file header.
+- For an exact localized replacement use `replace`; for a pattern spanning files preview `substitute`. Use `lsp.rename` for a symbol and `lsp.rename_file` to update imports.
 
 ## Related
 read, replace, write

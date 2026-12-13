@@ -79,6 +79,10 @@ the option or tool that replaces a habit the call fell into: use it from
 the next call on. `tool_docs` finds a tool for a job or gives one tool's
 parameters and examples.
 
+Use `write` for new files or complete rewrites, `replace` for one exact
+passage, `edit` for structural or line-based changes, `substitute` for
+a repeated transformation across files, and `lsp` for semantic renames.
+
 When a harness tool, guard, skill, or this file fails you, lacks a
 feature you expected, or misleads you, report it with `papercut` as it
 happens, every time, repeats included, then carry on.

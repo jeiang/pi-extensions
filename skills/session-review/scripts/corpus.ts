@@ -20,6 +20,9 @@ export interface Call {
 	/** The arguments of any other call, as JSON cut at 2,500 characters. */
 	args?: string;
 	failed: boolean;
+	completed?: boolean;
+	/** Whether the full tool result carried a Hints block, before clipping. */
+	hinted?: boolean;
 	ms: number;
 	/** The start of the result: 2,500 characters of a failure, 700 of a success. */
 	out: string;

@@ -9,7 +9,7 @@ import { formatDuration } from "../turn-time/index.ts";
 import { sessionPath } from "../workspace/cwd.ts";
 import { readableJson } from "../workspace/readable.ts";
 import { registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
-import { claimed, trackJob } from "../workspace/jobs.ts";
+import { onCompletion, trackJob } from "../workspace/jobs.ts";
 import { CHILD_ENV } from "../workspace/link.ts";
 import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
 import { GITHUB_OPS, GITHUB_READS, type GithubOp } from "./ops.ts";
@@ -72,6 +72,7 @@ const paramsFor = (ops: readonly GithubOp[]) => Type.Object({
 	auto: Type.Optional(Type.Boolean({ description: "pr_merge: merge once required checks pass; a PR already mergeable merges now." })),
 	delete_branch: Type.Optional(Type.Boolean({ description: "pr_merge, pr_close: delete the head branch." })),
 	expect_head: Type.Optional(Type.String({ description: "pr_merge: refuse unless the PR's head commit starts with this sha." })),
+	background: Type.Optional(Type.Boolean({ description: "pr_watch, run_watch: return a job now without holding a script worker." })),
 	until: Type.Optional(Type.Union([Type.Literal("merged"), Type.Literal("checks")], { description: "pr_watch: merged (default; also ends when closed) or checks (every check finished)." })),
 	timeout: Type.Optional(Type.Number({ description: "pr_watch: seconds before it gives up with conclusion pending (default 3600)." })),
 	state: Type.Optional(Type.Union([Type.Literal("open"), Type.Literal("closed"), Type.Literal("merged"), Type.Literal("all")], { description: "pr_list: default open." })),
@@ -107,6 +108,8 @@ const prShape = Type.Object({
 	checks: Type.Array(check),
 });
 const outputSchema = Type.Object({
+	job: Type.Optional(Type.String()),
+	status: Type.Optional(Type.String()),
 	op: Type.String(),
 	pr: Type.Optional(prShape),
 	prs: Type.Optional(Type.Array(Type.Object({ number: Type.Number(), title: Type.String(), state: Type.String(), url: Type.String(), branch: Type.String(), draft: Type.Boolean() }))),
@@ -335,28 +338,27 @@ export default function (pi: ExtensionAPI) {
 	registerWakeRenderer(pi, "github");
 
 	/** Runs a long watch until it ends or the user interrupts; then it keeps going as a job that wakes the session. */
-	const detachable = async (owner: string, id: string, cwd: string, label: string, op: string, work: (signal: AbortSignal, attached: () => boolean) => Promise<Result>, signal: AbortSignal | undefined): Promise<Result> => {
-		const outcome = await untilInterrupt(id, signal, (own, attached) => work(AbortSignal.any([own, shutdown.signal]), attached));
+	const detachable = async (owner: string, id: string, cwd: string, label: string, input: Params, work: (signal: AbortSignal, attached: () => boolean) => Promise<Result>, signal: AbortSignal | undefined): Promise<Result> => {
+		signal?.throwIfAborted();
+		const cancel = new AbortController();
+		const watching = AbortSignal.any([cancel.signal, shutdown.signal]);
+		const outcome = input.background
+			? { background: work(watching, () => false) }
+			: await untilInterrupt(id, signal, (own, attached) => work(AbortSignal.any([own, watching]), attached));
 		if ("value" in outcome) return outcome.value;
-		// The wake waits a moment, so a job wait that returned the result claims it first.
-		const wake = (content: string, error: boolean) =>
-			setTimeout(() => {
-				if (!claimed(owner, id) && !shutdown.signal.aborted) sendWake(pi, "github", content, { error });
-			}, 200);
 		const textOf = (result: Result) => result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
-		trackJob(owner, id, "github watch", label, cwd, outcome.background.then((result) => ({ text: textOf(result), failed: Boolean(result.isError) })));
-		void outcome.background.then(
-			(result) => wake(`${label} finished:\n${textOf(result)}`, Boolean(result.isError)),
-			(error: Error) => wake(`${label} failed: ${error.message}`, true),
-		);
-		return reply(op, `The user interrupted; ${label} keeps going in the background. You are woken with the outcome, or job waits on it as ${id}.`, { conclusion: "background" });
+		const job = trackJob(owner, id, "github watch", label, cwd, outcome.background.then((result) => ({ text: textOf(result), failed: Boolean(result.isError), value: result.structuredContent })), () => cancel.abort());
+		onCompletion(job, () => {
+			if (!shutdown.signal.aborted) sendWake(pi, "github", `${label} ${job.status === "done" ? "finished" : "failed"}:\n${job.result}`, { error: job.status !== "done" });
+		});
+		return reply(input.op, `${label} is running in the background. You are woken with the outcome, or job waits on it as ${id}.`, { conclusion: "background", job: id, status: "running" });
 	};
 
 	// A subagent reads GitHub and never changes it.
 	const reads = Boolean(process.env[CHILD_ENV]);
 	const ops = reads ? GITHUB_READS : ALL_OPS;
 	const waits =
-		"Waits: pr_watch waits for a PR to merge or close, or with until: checks for its checks to finish, failing fast on a failed check, without merging anything; run_watch watches a commit's or PR's runs with the failed log tail. If the user interrupts a watch, it keeps going in the background and wakes you; job waits on it. GitHub's transient errors are retried.";
+		"Waits: pr_watch waits for a PR to merge or close, or with until: checks for its checks to finish, failing fast on a failed check, without merging anything; run_watch watches a commit's or PR's runs with the failed log tail. With background: true or on interrupt, a watch returns a job and wakes you on completion. GitHub's transient errors are retried.";
 	pi.registerTool<typeof params, Details>({
 		name: "github",
 		label: "GitHub",
@@ -374,6 +376,7 @@ export default function (pi: ExtensionAPI) {
 			if (!existsSync(cwd)) throw new Error(`No directory ${cwd}`);
 			const target: Target = { cwd, repo: input.repo };
 			const op = input.op;
+			if (input.background && op !== "pr_watch" && op !== "run_watch") throw new Error("background is only for pr_watch and run_watch.");
 			const need = (field: keyof Params) => {
 				const value = input[field];
 				if (value === undefined || value === "") throw new Error(`${op} needs ${field}.`);
@@ -441,7 +444,7 @@ export default function (pi: ExtensionAPI) {
 					const until = input.until ?? "merged";
 					const deadline = Date.now() + (input.timeout ?? 3600) * 1000;
 					const started = Date.now();
-					return detachable(ctx.sessionManager.getSessionId(), id, cwd, `pr_watch ${input.pr ?? "current branch"}`, op, async (watchSignal, attached) => {
+					return detachable(ctx.sessionManager.getSessionId(), id, cwd, `pr_watch ${input.pr ?? "current branch"}`, input, async (watchSignal, attached) => {
 						for (;;) {
 							const found = await fetchPr(input.pr);
 							const pr = prOf(found);
@@ -576,7 +579,7 @@ export default function (pi: ExtensionAPI) {
 							: await local("HEAD");
 				label = `run_watch ${input.pr ? `PR ${input.pr}` : (input.ref ?? "HEAD")}`;
 			}
-			return detachable(ctx.sessionManager.getSessionId(), id, cwd, label, op, async (watchSignal, attached) => {
+			return detachable(ctx.sessionManager.getSessionId(), id, cwd, label, input, async (watchSignal, attached) => {
 				const discover = async () => {
 					if (!sha) return false;
 					const path = `repos/{owner}/{repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`;
