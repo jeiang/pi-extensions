@@ -3,6 +3,8 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { previewPaths } from "../lsp/edits.ts";
+import { effectsOf } from "../workspace/effects.ts";
+import { sessionPatch } from "../workspace/hashline.ts";
 import { sessionDir, sessionPath } from "../workspace/cwd.ts";
 
 interface Guard {
@@ -386,7 +388,10 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (enabled && PATH_TOOLS[event.toolName]) {
 			const reads = READ_TOOLS[event.toolName] || (event.toolName === "substitute" && !input.apply);
-			const paths = [...(typeof input.path === "string" ? [input.path] : []), ...(Array.isArray(input.paths) ? input.paths.map(String) : [])];
+			const patch = event.toolName === "edit" && typeof input.input === "string"
+				? effectsOf("edit", { input: sessionPatch(ctx, input.input) }, sessionDir(ctx))
+				: undefined;
+			const paths = patch?.kind === "write" ? patch.paths : [...(typeof input.path === "string" ? [input.path] : []), ...(Array.isArray(input.paths) ? input.paths.map(String) : [])];
 			for (const path of paths) {
 				const folder = restrictedFolder(path, sessionDir(ctx));
 				if (!folder || (reads && readableFolder(folder))) continue;

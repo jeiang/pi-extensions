@@ -15,7 +15,7 @@ import { setSessionDir } from "./cwd.ts";
 import { effectsOf } from "./effects.ts";
 import { applyEnv, type Devshell, devshellStamp, findRoot, resolveDevshell } from "./devshell.ts";
 import { structuredGrep } from "./grep.ts";
-import { hashlineTools } from "./hashline.ts";
+import { hashlineTools, sessionPatch } from "./hashline.ts";
 import { registerInterrupt } from "./interrupt.ts";
 import { trackedJob, trackedJobs } from "./jobs.ts";
 import { shareEditStore } from "./mutation.ts";
@@ -143,11 +143,7 @@ export default function (pi: ExtensionAPI) {
 				const input = { ...params };
 				if ("path" in input && typeof input.path === "string") Object.assign(input, { path: remapRead(template.name, input.path) });
 				if ("paths" in input && Array.isArray(input.paths)) Object.assign(input, { paths: input.paths.map(remap) });
-				if ("input" in input && typeof input.input === "string" && repo && worktree) {
-					const { root } = repo;
-					const target = worktree.path;
-					Object.assign(input, { input: input.input.replace(/\[([^\]#\n]+)#/g, (_m, path: string) => `[${remapPath(path, root, target)}#`) });
-				}
+				if ("input" in input && typeof input.input === "string") Object.assign(input, { input: sessionPatch(ctx, input.input) });
 				const dir = cwd();
 				try {
 					return await factory(dir).execute(id, input, signal, onUpdate, inCwd(ctx, dir));

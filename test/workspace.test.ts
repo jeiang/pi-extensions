@@ -342,6 +342,28 @@ test("prune accepts work merged into either base, and keeps a worktree a running
 	assert.equal(existsSync(merged.path), false);
 });
 
+test("a move maps both absolute paths without rewriting patch body text", async () => {
+	const dir = repo();
+	const body = `[${dir}/literal#FACE]`;
+	const { session: s } = await createTestSession({
+		cwd: dir, model: ["p1", "m"],
+		extensions: [scriptedProviders((_m, ctx, i): Reply => {
+			if (i === 0) return { tool: "worktree", args: { action: "create", name: "move" } };
+			if (i === 1) return { tool: "read", args: { path: "README" } };
+			const last = ctx.messages.at(-1);
+			if (i !== 2 || last?.role !== "toolResult" || last.content[0]?.type !== "text") return { text: "done" };
+			const tag = last.content[0].text.match(/#(\w+)\]/)?.[1];
+			return { tool: "edit", args: { input: `[${dir}/README#${tag}]\nPUT 1.=1:\n+${body}\nMV "${dir}/moved file"\n` } };
+		}, []), workspace],
+	});
+	await s.prompt("move");
+	s.dispose();
+	assert.equal(existsSync(join(dir, "moved file")), false);
+	assert.equal(readFileSync(join(dir, ".worktrees/move/moved file"), "utf8"), body + "\n");
+	assert.equal(existsSync(join(dir, ".worktrees/move/README")), false);
+	assert.equal(readFileSync(join(dir, "README"), "utf8"), "hi\n");
+});
+
 test("worktree changes order sibling writes and refuse nested overlaps", async () => {
 	const dir = repo();
 	const calls: Reply[] = [
