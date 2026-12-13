@@ -35,7 +35,7 @@ export default function (pi: ExtensionAPI) {
 	const enabled = (id: string) => sessionChoice.get(id) ?? settings.enablement.get(id) ?? true;
 	const serviceFor = (ctx: ExtensionContext): Service => {
 		const cwd = sessionDir(ctx);
-		return makeService(settings, cwd, enabled, (path) => routesFor(settings.servers.values(), path, cwd));
+		return makeService(settings, cwd, ctx.sessionManager.getSessionId(), enabled, (path) => routesFor(settings.servers.values(), path, cwd));
 	};
 	/** Files a substitute preview would change, by its token, so its apply can be checked against them. */
 	const substitutePreviews = new Map<string, string[]>();

@@ -257,7 +257,7 @@ function statusText(service: Service): string {
 
 async function preview(service: Service, label: string, changes: FileChange[], after?: () => Promise<void>): Promise<LspOutput> {
 	if (changes.length === 0) return { text: `${label}: nothing to change.` };
-	const stored = storePreview(label, changes, after);
+	const stored = storePreview(label, changes, service, after);
 	return { text: renderPreview(stored, service.cwd), token: stored.token, applied: false, files: stored.paths.map((p) => displayPath(p, service.cwd)) };
 }
 
@@ -301,7 +301,7 @@ export async function runLsp(service: Service, input: LspParams, resolvePath: (p
 	};
 	if (input.apply) {
 		if (!input.token) throw new Error("apply needs the token of a preview.");
-		const done = await applyPreview(input.token);
+		const done = await applyPreview(input.token, service);
 		return { text: `Applied ${done.label}: ${done.changes.length} file(s) changed.`, applied: true, files: done.paths.map((p) => displayPath(p, service.cwd)) };
 	}
 	const label = input.op.replace("_", " ");

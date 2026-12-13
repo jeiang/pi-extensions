@@ -12,6 +12,7 @@ import { stopInstances } from "../extensions/lsp/pool.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
+const owner = { sessionId: "test", cwd: "/project" };
 const temp = () => realpathSync(mkdtempSync(join(tmpdir(), "lsp-")));
 const uri = (path: string) => pathToFileURL(path).href;
 const at = (line: number, character: number) => ({ line, character });
@@ -58,11 +59,24 @@ test("a workspace edit applies with BOM and mode kept, and moves a file with its
 		},
 		"utf-16",
 	);
-	await applyPreview(storePreview("test", changes).token);
+	await applyPreview(storePreview("test", changes, owner).token, owner);
 	assert.equal(readFileSync(a, "utf8"), "\ufefflet fresh = 1;\nuse(fresh);\n");
 	assert.equal(statSync(a).mode & 0o777, 0o755);
 	assert.equal(readFileSync(join(dir, "sub", "c.txt"), "utf8"), "old\n");
 	assert.throws(() => statSync(b));
+});
+
+test("a preview cannot write in a different session or checkout", async () => {
+	const cwd = temp();
+	const path = join(cwd, "file");
+	writeFileSync(path, "original");
+	const scope = { sessionId: "first", cwd };
+	const preview = storePreview("change", [{ path, before: "original", after: "changed", edits: 1 }], scope);
+	await assert.rejects(applyPreview(preview.token, { ...scope, cwd: temp() }), /preview again/);
+	await assert.rejects(applyPreview(preview.token, { ...scope, sessionId: "other" }), /preview again/);
+	assert.equal(readFileSync(path, "utf8"), "original");
+	await applyPreview(preview.token, scope);
+	assert.equal(readFileSync(path, "utf8"), "changed");
 });
 
 test("apply refuses a file changed since the preview and writes nothing", async () => {
@@ -72,9 +86,9 @@ test("apply refuses a file changed since the preview and writes nothing", async 
 	writeFileSync(a, "x\n");
 	writeFileSync(b, "x\n");
 	const edit = { range: { start: at(0, 0), end: at(0, 1) }, newText: "y" };
-	const preview = storePreview("test", await planWorkspaceEdit({ changes: { [uri(a)]: [edit], [uri(b)]: [edit] } }, "utf-16"));
+	const preview = storePreview("test", await planWorkspaceEdit({ changes: { [uri(a)]: [edit], [uri(b)]: [edit] } }, "utf-16"), owner);
 	writeFileSync(b, "changed\n");
-	await assert.rejects(applyPreview(preview.token), /changed since the preview/);
+	await assert.rejects(applyPreview(preview.token, owner), /changed since the preview/);
 	assert.equal(readFileSync(a, "utf8"), "x\n");
 });
 
@@ -87,10 +101,10 @@ test("a write that fails part way puts back the files already written", async ()
 	writeFileSync(a, "x\n");
 	writeFileSync(b, "x\n");
 	const edit = { range: { start: at(0, 0), end: at(0, 1) }, newText: "y" };
-	const preview = storePreview("test", await planWorkspaceEdit({ changes: { [uri(a)]: [edit], [uri(b)]: [edit] } }, "utf-16"));
+	const preview = storePreview("test", await planWorkspaceEdit({ changes: { [uri(a)]: [edit], [uri(b)]: [edit] } }, "utf-16"), owner);
 	chmodSync(locked, 0o555);
 	try {
-		await assert.rejects(applyPreview(preview.token), /rolled back/);
+		await assert.rejects(applyPreview(preview.token, owner), /rolled back/);
 	} finally {
 		chmodSync(locked, 0o755);
 	}
@@ -107,10 +121,10 @@ test("a move that fails part way restores the file it overwrote, and a recreated
 	writeFileSync(source, "source\n");
 	chmodSync(source, 0o444);
 	writeFileSync(target, "target\n");
-	const preview = storePreview("test", await planWorkspaceEdit({ documentChanges: [{ kind: "rename", oldUri: uri(source), newUri: uri(target), options: { overwrite: true } }] }, "utf-16"));
+	const preview = storePreview("test", await planWorkspaceEdit({ documentChanges: [{ kind: "rename", oldUri: uri(source), newUri: uri(target), options: { overwrite: true } }] }, "utf-16"), owner);
 	chmodSync(locked, 0o555);
 	try {
-		await assert.rejects(applyPreview(preview.token), /rolled back/);
+		await assert.rejects(applyPreview(preview.token, owner), /rolled back/);
 	} finally {
 		chmodSync(locked, 0o755);
 	}
@@ -129,7 +143,7 @@ test("a move that fails part way restores the file it overwrote, and a recreated
 		},
 		"utf-16",
 	);
-	await applyPreview(storePreview("test", changes).token);
+	await applyPreview(storePreview("test", changes, owner).token, owner);
 	assert.equal(readFileSync(file, "utf8"), "new\n");
 });
 

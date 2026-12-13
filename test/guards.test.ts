@@ -180,7 +180,7 @@ test("a restricted hashline source or destination blocks the entire edit", async
 });
 
 test("an lsp apply that writes into a restricted folder is blocked without a user to ask", async () => {
-	const preview = storePreview("test", [{ path: "/etc/pi-guard-test", before: undefined, after: "x\n", edits: 1 }]);
+	const preview = storePreview("test", [{ path: "/etc/pi-guard-test", before: undefined, after: "x\n", edits: 1 }], { sessionId: "test", cwd: "/project" });
 	const results: string[] = [];
 	const { session } = await createTestSession({
 		extensions: [

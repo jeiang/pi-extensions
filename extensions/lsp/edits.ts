@@ -23,7 +23,12 @@ export interface FileChange {
 	edits: number;
 }
 
-export interface Preview {
+interface PreviewScope {
+	sessionId: string;
+	cwd: string;
+}
+
+export interface Preview extends PreviewScope {
 	token: string;
 	label: string;
 	changes: FileChange[];
@@ -122,12 +127,12 @@ export async function planWorkspaceEdit(edit: WorkspaceEdit, encoding: Encoding)
 }
 
 /** Stores a preview of `changes` and returns it with its token. */
-export function storePreview(label: string, changes: FileChange[], after?: () => Promise<void>): Preview {
+export function storePreview(label: string, changes: FileChange[], { sessionId, cwd }: PreviewScope, after?: () => Promise<void>): Preview {
 	const digest = createHash("sha256").update(label);
 	for (const change of changes) digest.update(`\0${change.path}\0${change.from ?? ""}\0${change.before ?? "\x01"}\0${change.after ?? "\x01"}`);
 	const token = digest.update(randomBytes(4)).digest("hex").slice(0, 12);
 	const paths = [...new Set(changes.flatMap((change) => [change.path, ...(change.from ? [change.from] : [])]))];
-	const preview = { token, label, changes, paths, after };
+	const preview = { token, label, changes, paths, after, sessionId, cwd };
 	previews.set(token, preview);
 	return preview;
 }
@@ -182,9 +187,10 @@ async function putBack(path: string, saved: Snapshot, ifMissing = false) {
  * Applies a stored preview under the file locks: every file must still hold the content the
  * preview saw, writes go through a temporary file, and a failure part way puts back the earlier content.
  */
-export async function applyPreview(token: string): Promise<Preview> {
+export async function applyPreview(token: string, scope: PreviewScope): Promise<Preview> {
 	const preview = previews.get(token);
 	if (!preview) throw new Error(`No preview with token ${token}; preview again.`);
+	if (preview.sessionId !== scope.sessionId || preview.cwd !== scope.cwd) throw new Error("Session or checkout changed; preview again.");
 	await withFileLocks(preview.paths, async () => {
 		for (const change of preview.changes) {
 			const expected: [string, string | undefined][] = [[change.path, change.before]];
