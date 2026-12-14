@@ -104,6 +104,8 @@ export async function createTestSession(options: {
 	model: [string, string];
 	settings?: Parameters<typeof SettingsManager.inMemory>[0];
 	cwd?: string;
+	/** A directory to persist the session into, so an extension sees a session path; in memory otherwise. */
+	sessionDir?: string;
 }): Promise<{ session: AgentSession; dir: string }> {
 	const dir = mkdtempSync(join(tmpdir(), "pi-ext-test-"));
 	const cwd = options.cwd ?? dir;
@@ -133,7 +135,7 @@ export async function createTestSession(options: {
 		modelRuntime,
 		resourceLoader,
 		settingsManager,
-		sessionManager: SessionManager.inMemory(cwd),
+		sessionManager: options.sessionDir ? SessionManager.create(cwd, options.sessionDir) : SessionManager.inMemory(cwd),
 	});
 	await session.bindExtensions({});
 	const model = modelRuntime.getModel(...options.model);

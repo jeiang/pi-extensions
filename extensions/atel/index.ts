@@ -1,0 +1,229 @@
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+const STORE = join(".atel", "events.sqlite");
+/** atel's consent markers, so a session keeps one choice whether its own adapter or this one records it. */
+const OFF_MARKER = "atel.capture-off.v1";
+const ON_MARKER = "atel.capture-on.v1";
+const RECORDING = "● atel REC";
+const TIMEOUT_MS = 10_000;
+
+/** Where the database lives: the project's sessions directory, never the repository. Empty when the session is not saved. */
+export function eventsRoot(ctx: ExtensionContext): string {
+	const dir = ctx.sessionManager.getSessionDir();
+	return dir && isAbsolute(dir) ? dir : "";
+}
+
+export const databasePath = (root: string) => join(root, STORE);
+
+export interface Capture {
+	captureTools: boolean;
+	capturePrompts: boolean;
+	captureUsage: boolean;
+}
+
+/** The switches atel documents; prompts and usage default to whatever tool capture is. */
+export function captureFrom(env: NodeJS.ProcessEnv): Capture {
+	const captureTools = env.ATEL_PI_TOOLS !== "0";
+	return {
+		captureTools,
+		capturePrompts: env.ATEL_PI_PROMPTS === undefined ? captureTools : env.ATEL_PI_PROMPTS === "1",
+		captureUsage: env.ATEL_PI_USAGE === undefined ? captureTools : env.ATEL_PI_USAGE === "1",
+	};
+}
+
+/** One event as the argv and stdin atel's own pi adapter sends, so its normalizer reads ours unchanged. */
+export function ingest(event: Record<string, unknown>, where: { root: string; execution: string; session: string; cwd: string }) {
+	const argv = [
+		"--project",
+		where.root,
+		"ingest",
+		"--harness",
+		"pi",
+		"--session",
+		where.execution,
+		"--source-session",
+		where.session,
+		"--cwd",
+		where.cwd,
+	];
+	return { argv, input: JSON.stringify(event) };
+}
+
+export default function atel(pi: ExtensionAPI) {
+	let execution = randomUUID();
+	let disabled = false;
+	let failed = false;
+
+	function report(ctx: ExtensionContext, message: string) {
+		if (failed) return;
+		failed = true;
+		if (ctx.mode === "tui") ctx.ui.setStatus("atel", `atel: ${message}`);
+		process.stderr.write(`atel: ${message}\n`);
+	}
+
+	function record(ctx: ExtensionContext, event: Record<string, unknown>) {
+		if (disabled) return;
+		const root = eventsRoot(ctx);
+		// Init arms the session; a project without a database records nothing.
+		if (!root || !existsSync(databasePath(root))) return;
+		const { argv, input } = ingest(event, {
+			root,
+			execution,
+			session: ctx.sessionManager.getSessionId(),
+			cwd: ctx.cwd,
+		});
+		const result = spawnSync("atel", argv, { input, stdio: ["pipe", "ignore", "ignore"], timeout: TIMEOUT_MS });
+		if (result.error || result.status !== 0) report(ctx, `could not record ${event.type}`);
+		else if (ctx.mode === "tui" && event.type === "session_start") ctx.ui.setStatus("atel", RECORDING);
+	}
+
+	pi.on("session_start", (event, ctx) => {
+		const root = eventsRoot(ctx);
+		execution = randomUUID();
+		disabled = false;
+		failed = false;
+		const session = ctx.sessionManager.getSessionId();
+		for (const entry of ctx.sessionManager.getEntries()) {
+			if (entry.type !== "custom" || entry.data !== session) continue;
+			if (entry.customType === OFF_MARKER) disabled = true;
+			if (entry.customType === ON_MARKER) disabled = false;
+		}
+		pi.registerCommand("atel", {
+			description: "Record evidence for this session: /atel init, on, off",
+			handler: async (args, commandCtx) => {
+				const action = args.trim();
+				if (!root) {
+					commandCtx.ui.notify("This session is not saved, so there is nowhere to record it.", "warning");
+					return;
+				}
+				if (action === "init") {
+					const result = spawnSync("atel", ["init", "--storage-only", "--project", root], {
+						stdio: ["ignore", "pipe", "pipe"],
+						timeout: TIMEOUT_MS,
+					});
+					if (result.error || result.status !== 0) {
+						const why = result.error?.message ?? result.stderr.toString().trim();
+						commandCtx.ui.notify(`atel init failed: ${why}`, "error");
+						return;
+					}
+					if (commandCtx.mode === "tui") commandCtx.ui.setStatus("atel", RECORDING);
+					commandCtx.ui.notify(`Recording into ${databasePath(root)}.`, "info");
+					return;
+				}
+				if (action === "on") {
+					disabled = false;
+					pi.appendEntry(ON_MARKER, session);
+					if (commandCtx.mode === "tui") commandCtx.ui.setStatus("atel", RECORDING);
+					commandCtx.ui.notify("Recording for this session.", "info");
+					return;
+				}
+				if (action === "off") {
+					if (!disabled) {
+						disabled = true;
+						pi.appendEntry(OFF_MARKER, session);
+						if (commandCtx.mode === "tui") commandCtx.ui.setStatus("atel", undefined);
+					}
+					commandCtx.ui.notify("Recording off for this session.", "info");
+					return;
+				}
+				commandCtx.ui.notify("Usage: /atel init|on|off", "info");
+			},
+		});
+		record(ctx, { type: event.type, reason: event.reason, ...switches() });
+	});
+
+	pi.on("session_shutdown", (event, ctx) => {
+		try {
+			record(ctx, { type: event.type, reason: event.reason });
+		} finally {
+			if (ctx.mode === "tui") ctx.ui.setStatus("atel", undefined);
+		}
+	});
+	pi.on("turn_start", (event, ctx) => record(ctx, { type: event.type, turnIndex: event.turnIndex }));
+	pi.on("turn_end", (event, ctx) => record(ctx, { type: event.type, turnIndex: event.turnIndex }));
+	// Finalized messages only: no stream deltas, no provider requests, no second copy of the reply in turn_end.
+	pi.on("message_end", (event, ctx) => {
+		const capture = captureFrom(process.env);
+		const message = event.message;
+		if (message.role === "user" && capture.capturePrompts) {
+			const content =
+				typeof message.content === "string"
+					? message.content
+					: message.content.filter((part) => part.type === "text").map((part) => ({ type: "text", text: part.text }));
+			if (content.length === 0) return;
+			record(ctx, { type: event.type, message: { role: message.role, content, timestamp: message.timestamp } });
+		} else if (message.role === "assistant" && capture.captureUsage) {
+			// The completion and its counters; never the content, diagnostics, or headers.
+			const usage = message.usage;
+			const cost = usage?.cost;
+			record(ctx, {
+				type: event.type,
+				message: {
+					role: message.role,
+					provider: message.provider,
+					api: message.api,
+					model: message.model,
+					responseModel: message.responseModel,
+					responseId: message.responseId,
+					stopReason: message.stopReason,
+					timestamp: message.timestamp,
+					durationMs: message.durationMs,
+					usage: usage && {
+						input: usage.input,
+						output: usage.output,
+						cacheRead: usage.cacheRead,
+						cacheWrite: usage.cacheWrite,
+						reasoning: usage.reasoning,
+						totalTokens: usage.totalTokens,
+						cost: cost && {
+							input: cost.input,
+							output: cost.output,
+							cacheRead: cost.cacheRead,
+							cacheWrite: cost.cacheWrite,
+							total: cost.total,
+							totalFromProvider: cost.totalFromProvider,
+						},
+					},
+				},
+			});
+		}
+	});
+	// Allowlisted fields: an omitted payload must stay distinguishable from an explicit null result.
+	pi.on("tool_execution_start", (event, ctx) => {
+		const capture = captureFrom(process.env);
+		record(ctx, {
+			type: event.type,
+			toolCallId: event.toolCallId,
+			toolName: event.toolName,
+			parentToolCallId: event.parentToolCallId,
+			args: capture.captureTools ? event.args : undefined,
+		});
+	});
+	pi.on("tool_execution_end", (event, ctx) => {
+		const capture = captureFrom(process.env);
+		record(ctx, {
+			type: event.type,
+			toolCallId: event.toolCallId,
+			toolName: event.toolName,
+			parentToolCallId: event.parentToolCallId,
+			isError: event.isError,
+			durationMs: event.durationMs,
+			result: capture.captureTools ? event.result : undefined,
+		});
+	});
+}
+
+const switches = () => {
+	const capture = captureFrom(process.env);
+	return {
+		capture: {
+			toolCapture: capture.captureTools ? "full" : "metadata",
+			capturePrompts: capture.capturePrompts,
+			captureUsage: capture.captureUsage,
+		},
+	};
+};
