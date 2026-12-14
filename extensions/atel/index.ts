@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const STORE = join(".atel", "events.sqlite");
@@ -11,13 +12,29 @@ const ON_MARKER = "atel.capture-on.v1";
 const RECORDING = "● atel REC";
 const TIMEOUT_MS = 10_000;
 
-/** Where the database lives: the project's sessions directory, never the repository. Empty when the session is not saved. */
-export function eventsRoot(ctx: ExtensionContext): string {
-	const dir = ctx.sessionManager.getSessionDir();
-	return dir && isAbsolute(dir) ? dir : "";
-}
+/** The agent directory: where settings and sessions live, and where the global switch lives. */
+export const agentDir = (env: NodeJS.ProcessEnv = process.env) => env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
+
+/** Its existence arms every session; `/atel global off` removes it. */
+export const globalSwitch = (env: NodeJS.ProcessEnv = process.env) => join(agentDir(env), "atel");
 
 export const databasePath = (root: string) => join(root, STORE);
+
+/**
+ * The stores this session may write to, most specific first. A subagent runs in
+ * `<project>/subagents/<parent id>`, so it shares the project's store instead of one store per child.
+ */
+export function storeRoots(ctx: ExtensionContext): string[] {
+	const dir = ctx.sessionManager.getSessionDir();
+	if (!dir || !isAbsolute(dir)) return [];
+	const parent = dirname(dir);
+	return basename(parent) === "subagents" ? [dirname(parent), dir] : [dir];
+}
+
+/** The store that exists right now, or empty. */
+export function eventsRoot(ctx: ExtensionContext): string {
+	return storeRoots(ctx).find((root) => existsSync(databasePath(root))) ?? "";
+}
 
 export interface Capture {
 	captureTools: boolean;
@@ -91,21 +108,54 @@ export default function atel(pi: ExtensionAPI) {
 		if (send(ctx, event) && ctx.mode === "tui" && event.type === "session_start") ctx.ui.setStatus("atel", RECORDING);
 	}
 
+	/** Creates this session's store once, when the global switch is on. */
+	function arm(ctx: ExtensionContext) {
+		if (eventsRoot(ctx) || !existsSync(globalSwitch())) return;
+		const [root] = storeRoots(ctx);
+		if (!root) return;
+		const result = spawnSync("atel", initArgs(root), { stdio: ["ignore", "ignore", "ignore"], timeout: TIMEOUT_MS });
+		if (result.error || result.status !== 0) report(ctx, "could not create the store");
+	}
+
 	pi.on("session_start", (event, ctx) => {
-		const root = eventsRoot(ctx);
 		execution = randomUUID();
 		disabled = false;
 		failed = false;
 		const session = ctx.sessionManager.getSessionId();
+		// A manual /atel init targets the project's store, never a subagent's own directory.
+		const root = storeRoots(ctx)[0] ?? "";
 		for (const entry of ctx.sessionManager.getEntries()) {
 			if (entry.type !== "custom" || entry.data !== session) continue;
 			if (entry.customType === OFF_MARKER) disabled = true;
 			if (entry.customType === ON_MARKER) disabled = false;
 		}
+		arm(ctx);
 		pi.registerCommand("atel", {
-			description: "Record evidence for this session: /atel init, on, off",
+			description: "Record evidence for this session: /atel init, on, off, global",
 			handler: async (args, commandCtx) => {
 				const action = args.trim();
+				if (action === "global" || action.startsWith("global ")) {
+					const setting = action.slice("global".length).trim();
+					if (setting === "on") {
+						mkdirSync(dirname(globalSwitch()), { recursive: true });
+						writeFileSync(globalSwitch(), "");
+						arm(commandCtx);
+					} else if (setting === "off") {
+						rmSync(globalSwitch(), { force: true });
+					} else {
+						commandCtx.ui.notify("Every session records: " + (existsSync(globalSwitch()) ? "on" : "off") + " (/atel global on|off)", "info");
+						return;
+					}
+					// REC only when this session will really record: the switch alone does not override /atel off or a failed arm.
+					if (commandCtx.mode === "tui") commandCtx.ui.setStatus("atel", setting === "on" && !disabled && eventsRoot(commandCtx) ? RECORDING : undefined);
+					commandCtx.ui.notify(
+						setting === "on"
+							? "Every session now records into its project's store; the stores that exist keep recording."
+							: "New sessions stop creating a store; the stores that exist keep recording.",
+						"info",
+					);
+					return;
+				}
 				if (!root) {
 					commandCtx.ui.notify("This session is not saved, so there is nowhere to record it.", "warning");
 					return;
@@ -117,11 +167,11 @@ export default function atel(pi: ExtensionAPI) {
 					});
 					if (result.error || result.status !== 0) {
 						const why = result.error?.message ?? result.stderr.toString().trim();
-						commandCtx.ui.notify(`atel init failed: ${why}`, "error");
+						commandCtx.ui.notify("atel init failed: " + why, "error");
 						return;
 					}
 					if (commandCtx.mode === "tui") commandCtx.ui.setStatus("atel", RECORDING);
-					commandCtx.ui.notify(`Recording into ${databasePath(root)}.`, "info");
+					commandCtx.ui.notify("Recording into " + databasePath(root) + ".", "info");
 					return;
 				}
 				if (action === "on") {
@@ -149,7 +199,7 @@ export default function atel(pi: ExtensionAPI) {
 					commandCtx.ui.notify("Recording off for this session.", "info");
 					return;
 				}
-				commandCtx.ui.notify("Usage: /atel init|on|off", "info");
+				commandCtx.ui.notify("Usage: /atel init|on|off|global", "info");
 			},
 		});
 		record(ctx, { type: event.type, reason: event.reason, ...switches() });

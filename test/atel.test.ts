@@ -8,13 +8,28 @@ import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
 const SEP = "\u001f";
 
-/** A stand-in on PATH that records its argv and stdin, one call per two lines. */
+interface Call {
+	argv: string[];
+	/** The JSON on stdin; absent for a call that carries none, such as init. */
+	payload?: Record<string, any>;
+}
+
+/** A stand-in on PATH that records its argv and stdin, and creates the store that init asks for. */
 function stub(dir: string, log: string): void {
 	mkdirSync(dir, { recursive: true });
 	const bin = join(dir, "atel");
 	writeFileSync(
 		bin,
 		`#!/bin/sh
+root=
+prev=
+init=
+for arg in "$@"; do
+if [ "$prev" = "--project" ]; then root="$arg"; fi
+if [ "$arg" = "init" ]; then init=1; fi
+prev="$arg"
+done
+if [ -n "$init" ]; then mkdir -p "$root/.atel" && : > "$root/.atel/events.sqlite"; fi
 {
 printf 'ARGV'
 for arg in "$@"; do printf '\\x1f%s' "$arg"; done
@@ -27,31 +42,45 @@ printf '\\n'
 	chmodSync(bin, 0o755);
 }
 
-function records(log: string): { argv: string[]; payload: Record<string, any> }[] {
+function calls(log: string): Call[] {
 	if (!existsSync(log)) return [];
-	const lines = readFileSync(log, "utf8").split("\n").filter(Boolean);
-	const out: { argv: string[]; payload: Record<string, any> }[] = [];
-	for (let i = 0; i + 1 < lines.length; i += 2) {
-		out.push({ argv: lines[i]!.slice("ARGV".length).split(SEP).slice(1), payload: JSON.parse(lines[i + 1]!) });
+	const lines = readFileSync(log, "utf8").split("\n");
+	const out: Call[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i]!;
+		if (!line.startsWith("ARGV")) continue;
+		const payload = lines[i + 1] ?? "";
+		out.push({ argv: line.slice("ARGV".length).split(SEP).slice(1), ...(payload ? { payload: JSON.parse(payload) } : {}) });
+		i++;
 	}
 	return out;
 }
 
-async function run(options: { database: boolean }) {
+const ingested = (all: Call[]) => all.filter((call) => call.argv[2] === "ingest");
+
+/** `subagents` runs the session where a child runs: beside the project's store, not inside it. */
+async function run(options: { database: boolean; global?: boolean; subagents?: boolean }) {
 	const base = mkdtempSync(join(tmpdir(), "atel-"));
 	const cwd = join(base, "project");
-	const sessions = join(base, "sessions");
+	const project = join(base, "sessions");
+	const sessions = options.subagents ? join(project, "subagents", "parent") : project;
+	const agent = join(base, "agent");
 	const log = join(base, "calls.log");
 	mkdirSync(cwd, { recursive: true });
 	mkdirSync(sessions, { recursive: true });
+	mkdirSync(agent, { recursive: true });
 	if (options.database) {
-		mkdirSync(join(sessions, ".atel"), { recursive: true });
-		writeFileSync(join(sessions, ".atel", "events.sqlite"), "");
+		mkdirSync(join(project, ".atel"), { recursive: true });
+		writeFileSync(join(project, ".atel", "events.sqlite"), "");
 	}
+	// Never let a machine's own global switch decide what a test records.
+	if (options.global) writeFileSync(join(agent, "atel"), "");
 	const bin = join(base, "bin");
 	stub(bin, log);
 	const path = process.env.PATH;
+	const agentDir = process.env.PI_CODING_AGENT_DIR;
 	process.env.PATH = `${bin}:${path}`;
+	process.env.PI_CODING_AGENT_DIR = agent;
 	try {
 		const { session } = await createTestSession({
 			extensions: [scriptedProviders((_model, _context, i): Reply => (i === 0 ? { tool: "ls", args: { path: "." } } : { text: "done" }), []), atel],
@@ -62,9 +91,11 @@ async function run(options: { database: boolean }) {
 		const id = session.sessionManager.getSessionId();
 		await session.prompt("go");
 		session.dispose();
-		return { id, cwd, sessions, captured: records(log) };
+		return { id, cwd, project, sessions, calls: calls(log) };
 	} finally {
 		process.env.PATH = path;
+		if (agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = agentDir;
 	}
 }
 
@@ -73,29 +104,47 @@ test("init takes its directory as a global flag before the command", () => {
 });
 
 test("records every event into the project's sessions directory", async () => {
-	const { id, sessions, captured } = await run({ database: true });
-	const types = new Set(captured.map((record) => record.payload.type as string));
+	const { id, sessions, calls: all } = await run({ database: true });
+	const sent = ingested(all);
+	const types = new Set(sent.map((call) => call.payload?.type as string));
 	for (const type of ["session_start", "turn_start", "message_end", "tool_execution_start", "tool_execution_end", "turn_end"]) {
 		assert.ok(types.has(type), `missing ${type} in ${[...types].join(", ")}`);
 	}
-	for (const record of captured) {
-		assert.deepEqual(record.argv.slice(0, 3), ["--project", sessions, "ingest"]);
-		assert.equal(record.argv[record.argv.indexOf("--harness") + 1], "pi");
-		assert.equal(record.argv[record.argv.indexOf("--source-session") + 1], id);
+	for (const call of sent) {
+		assert.deepEqual(call.argv.slice(0, 3), ["--project", sessions, "ingest"]);
+		assert.equal(call.argv[call.argv.indexOf("--harness") + 1], "pi");
+		assert.equal(call.argv[call.argv.indexOf("--source-session") + 1], id);
 	}
-	const start = captured.find((record) => record.payload.type === "session_start")!;
+	const start = sent.find((call) => call.payload?.type === "session_start")!;
 	// Top level, as atel's own adapter sends them; its runtime test reads payload.toolCapture.
 	assert.deepEqual(
-		{ toolCapture: start.payload.toolCapture, capturePrompts: start.payload.capturePrompts, captureUsage: start.payload.captureUsage },
+		{ toolCapture: start.payload?.toolCapture, capturePrompts: start.payload?.capturePrompts, captureUsage: start.payload?.captureUsage },
 		{ toolCapture: "full", capturePrompts: true, captureUsage: true },
 	);
-	const end = captured.find((record) => record.payload.type === "tool_execution_end")!;
-	assert.equal(end.payload.toolName, "ls");
-	assert.ok("result" in end.payload, "the tool result is captured with its call");
+	const end = sent.find((call) => call.payload?.type === "tool_execution_end")!;
+	assert.equal(end.payload?.toolName, "ls");
+	assert.ok("result" in (end.payload ?? {}), "the tool result is captured with its call");
 });
 
-test("a project without a database records nothing and writes nothing", async () => {
-	const { cwd, captured } = await run({ database: false });
-	assert.deepEqual(captured, []);
+test("without a store or the global switch, nothing is recorded or created", async () => {
+	const { cwd, sessions, calls: all } = await run({ database: false });
+	assert.deepEqual(ingested(all), []);
 	assert.equal(existsSync(join(cwd, ".atel")), false);
+	assert.equal(existsSync(join(sessions, ".atel")), false);
+});
+
+test("the global switch trades the manual init for a store created at session start", async () => {
+	const { project, sessions, calls: all } = await run({ database: false, global: true });
+	assert.ok(all.some((call) => call.argv[2] === "init"), "atel init created the store");
+	assert.ok(existsSync(join(project, ".atel", "events.sqlite")), "the store exists once the session started");
+	const sent = ingested(all);
+	assert.ok(sent.some((call) => call.payload?.type === "session_start"));
+	for (const call of sent) assert.deepEqual(call.argv.slice(0, 3), ["--project", sessions, "ingest"]);
+});
+
+test("a subagent records into its project's store, not one of its own", async () => {
+	const { project, calls: all } = await run({ database: true, global: true, subagents: true });
+	const sent = ingested(all);
+	assert.ok(sent.length > 0);
+	for (const call of sent) assert.deepEqual(call.argv.slice(0, 3), ["--project", project, "ingest"]);
 });
