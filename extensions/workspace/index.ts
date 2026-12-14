@@ -507,7 +507,8 @@ const worktreeParams = Type.Object({
 		promptSnippet: "Create a new project directory and repository, and work in it",
 		parameters: projectParams,
 		async execute(_id, input: Static<typeof projectParams>, _signal, _onUpdate, ctx) {
-			const path = await createProject(input.name, input.parent);
+			const parent = input.parent && !input.parent.startsWith("~") ? sessionPath(ctx, input.parent) : input.parent;
+			const path = await createProject(input.name, parent);
 			sessionCwd = path;
 			repo = await detectRepo(path);
 			guarded = false;

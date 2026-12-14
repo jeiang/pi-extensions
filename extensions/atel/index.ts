@@ -146,7 +146,8 @@ export default function atel(pi: ExtensionAPI) {
 						commandCtx.ui.notify("Every session records: " + (existsSync(globalSwitch()) ? "on" : "off") + " (/atel global on|off)", "info");
 						return;
 					}
-					if (commandCtx.mode === "tui") commandCtx.ui.setStatus("atel", setting === "on" ? RECORDING : undefined);
+					// REC only when this session will really record: the switch alone does not override /atel off or a failed arm.
+					if (commandCtx.mode === "tui") commandCtx.ui.setStatus("atel", setting === "on" && !disabled && eventsRoot(commandCtx) ? RECORDING : undefined);
 					commandCtx.ui.notify(
 						setting === "on"
 							? "Every session now records into its project's store; the stores that exist keep recording."
