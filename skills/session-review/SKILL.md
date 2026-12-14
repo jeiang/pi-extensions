@@ -26,8 +26,8 @@ bun scripts/extract.ts <scratch>/corpus.jsonl --since 14d --exclude <session id>
 `--since` takes a number of days or an ISO date. `--exclude` keeps this
 review out of its own numbers.
 
-The atel database in section 4 holds only sessions recorded since
-`/atel init`; the transcripts hold every session.
+The atel database in section 4 holds only sessions recorded since its
+store was created; the transcripts hold every session.
 
 Done when the script prints how many sessions it wrote.
 
@@ -97,8 +97,8 @@ atel --project "$SESSIONS" action --input ACTION_ID
 atel --project "$SESSIONS" action --output --output-limit 65536 ACTION_ID
 ```
 
-The Hints block, the script errors, and anything recorded before
-`/atel init` are only in the transcripts.
+The Hints block, the script errors, and anything recorded before the
+store existed are only in the transcripts.
 
 Done when every number you will report names the sessions you read for
 it.
