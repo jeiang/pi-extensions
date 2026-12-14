@@ -68,11 +68,9 @@ export default function atel(pi: ExtensionAPI) {
 		process.stderr.write(`atel: ${message}\n`);
 	}
 
-	function record(ctx: ExtensionContext, event: Record<string, unknown>) {
-		if (disabled) return;
+	function send(ctx: ExtensionContext, event: Record<string, unknown>): boolean {
 		const root = eventsRoot(ctx);
-		// Init arms the session; a project without a database records nothing.
-		if (!root || !existsSync(databasePath(root))) return;
+		if (!root) return false;
 		const { argv, input } = ingest(event, {
 			root,
 			execution,
@@ -80,8 +78,17 @@ export default function atel(pi: ExtensionAPI) {
 			cwd: ctx.cwd,
 		});
 		const result = spawnSync("atel", argv, { input, stdio: ["pipe", "ignore", "ignore"], timeout: TIMEOUT_MS });
-		if (result.error || result.status !== 0) report(ctx, `could not record ${event.type}`);
-		else if (ctx.mode === "tui" && event.type === "session_start") ctx.ui.setStatus("atel", RECORDING);
+		if (!result.error && result.status === 0) return true;
+		report(ctx, `could not record ${event.type}`);
+		return false;
+	}
+
+	function record(ctx: ExtensionContext, event: Record<string, unknown>) {
+		if (disabled) return;
+		const root = eventsRoot(ctx);
+		// Init arms the session; a project without a database records nothing.
+		if (!root || !existsSync(databasePath(root))) return;
+		if (send(ctx, event) && ctx.mode === "tui" && event.type === "session_start") ctx.ui.setStatus("atel", RECORDING);
 	}
 
 	pi.on("session_start", (event, ctx) => {
@@ -118,6 +125,15 @@ export default function atel(pi: ExtensionAPI) {
 					return;
 				}
 				if (action === "on") {
+					if (!existsSync(databasePath(root))) {
+						commandCtx.ui.notify("Run /atel init first: this project has no database.", "warning");
+						return;
+					}
+					// Confirm atel can record before showing REC; a resumed session keeps its off choice if it cannot.
+					if (disabled && !send(commandCtx, { type: "capture.resumed", ...switches() })) {
+						commandCtx.ui.notify("Atel could not record; this session stays off.", "error");
+						return;
+					}
 					disabled = false;
 					pi.appendEntry(ON_MARKER, session);
 					if (commandCtx.mode === "tui") commandCtx.ui.setStatus("atel", RECORDING);
@@ -180,6 +196,8 @@ export default function atel(pi: ExtensionAPI) {
 						output: usage.output,
 						cacheRead: usage.cacheRead,
 						cacheWrite: usage.cacheWrite,
+						cacheWrite1h: usage.cacheWrite1h,
+						imageOutput: usage.imageOutput,
 						reasoning: usage.reasoning,
 						totalTokens: usage.totalTokens,
 						cost: cost && {
@@ -220,13 +238,12 @@ export default function atel(pi: ExtensionAPI) {
 	});
 }
 
+/** The switches atel's own adapter sends beside an event's type, not under a key of their own. */
 const switches = () => {
 	const capture = captureFrom(process.env);
 	return {
-		capture: {
-			toolCapture: capture.captureTools ? "full" : "metadata",
-			capturePrompts: capture.capturePrompts,
-			captureUsage: capture.captureUsage,
-		},
+		toolCapture: capture.captureTools ? "full" : "metadata",
+		capturePrompts: capture.capturePrompts,
+		captureUsage: capture.captureUsage,
 	};
 };

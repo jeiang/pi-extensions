@@ -84,7 +84,11 @@ test("records every event into the project's sessions directory", async () => {
 		assert.equal(record.argv[record.argv.indexOf("--source-session") + 1], id);
 	}
 	const start = captured.find((record) => record.payload.type === "session_start")!;
-	assert.deepEqual(start.payload.capture, { toolCapture: "full", capturePrompts: true, captureUsage: true });
+	// Top level, as atel's own adapter sends them; its runtime test reads payload.toolCapture.
+	assert.deepEqual(
+		{ toolCapture: start.payload.toolCapture, capturePrompts: start.payload.capturePrompts, captureUsage: start.payload.captureUsage },
+		{ toolCapture: "full", capturePrompts: true, captureUsage: true },
+	);
 	const end = captured.find((record) => record.payload.type === "tool_execution_end")!;
 	assert.equal(end.payload.toolName, "ls");
 	assert.ok("result" in end.payload, "the tool result is captured with its call");
