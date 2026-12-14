@@ -20,6 +20,7 @@ import { registerInterrupt } from "./interrupt.ts";
 import { trackedJob, trackedJobs } from "./jobs.ts";
 import { shareEditStore } from "./mutation.ts";
 import { readTextTool, structuredFind, structuredLs } from "./listing.ts";
+import { createProject } from "./project.ts";
 import { registerShell } from "./shell.ts";
 import { registerSsh } from "./ssh.ts";
 import { ASK_ENV, CHILD_ENV, LINK_ENV, registerChildLink } from "./link.ts";
@@ -489,6 +490,38 @@ const worktreeParams = Type.Object({
 				}
 			}
 			throw new Error(`Unknown action ${String(input.action)}.`);
+		},
+	});
+
+	const projectParams = Type.Object({
+		name: Type.String({ description: "Directory and repository name, a plain name such as `halation`" }),
+		parent: Type.Optional(Type.String({ description: "Directory to create it in; ~/Projects by default" })),
+	});
+
+	pi.registerTool({
+		name: "project",
+		label: "Project",
+		executionMode: "sequential",
+		description:
+			"Create a new project: a directory, by default under ~/Projects, that is a git repository on main with one empty initial commit, then move this session into it. Refuses a path that already exists. A fresh repository has nothing to protect, so writes go to the checkout itself without a worktree.",
+		promptSnippet: "Create a new project directory and repository, and work in it",
+		parameters: projectParams,
+		async execute(_id, input: Static<typeof projectParams>, _signal, _onUpdate, ctx) {
+			const path = await createProject(input.name, input.parent);
+			sessionCwd = path;
+			repo = await detectRepo(path);
+			guarded = false;
+			switchTo(ctx, undefined);
+			setSessionDir(ctx, path);
+			return {
+				content: [
+					{
+						type: "text" as const,
+						text: `Created ${path} on main with an initial commit; paths now resolve there. This session's evidence stays in the store of the project it started in; a session started here records into its own.`,
+					},
+				],
+				details: undefined,
+			};
 		},
 	});
 
