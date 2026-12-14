@@ -35,6 +35,9 @@ export function captureFrom(env: NodeJS.ProcessEnv): Capture {
 	};
 }
 
+/** Global flags precede the command, so `init` comes last. */
+export const initArgs = (root: string) => ["--project", root, "init", "--storage-only"];
+
 /** One event as the argv and stdin atel's own pi adapter sends, so its normalizer reads ours unchanged. */
 export function ingest(event: Record<string, unknown>, where: { root: string; execution: string; session: string; cwd: string }) {
 	const argv = [
@@ -101,7 +104,7 @@ export default function atel(pi: ExtensionAPI) {
 					return;
 				}
 				if (action === "init") {
-					const result = spawnSync("atel", ["init", "--storage-only", "--project", root], {
+					const result = spawnSync("atel", initArgs(root), {
 						stdio: ["ignore", "pipe", "pipe"],
 						timeout: TIMEOUT_MS,
 					});

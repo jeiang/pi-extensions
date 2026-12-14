@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import atel from "../extensions/atel/index.ts";
+import atel, { initArgs } from "../extensions/atel/index.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
 const SEP = "\u001f";
@@ -67,6 +67,10 @@ async function run(options: { database: boolean }) {
 		process.env.PATH = path;
 	}
 }
+
+test("init takes its directory as a global flag before the command", () => {
+	assert.deepEqual(initArgs("/sessions"), ["--project", "/sessions", "init", "--storage-only"]);
+});
 
 test("records every event into the project's sessions directory", async () => {
 	const { id, sessions, captured } = await run({ database: true });
