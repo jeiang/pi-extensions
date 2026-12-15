@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chartLines, dueFor, parseAnthropic, parseCodex, reportsOf } from "../extensions/usage/index.ts";
+import { attemptFailed, chartLines, dueFor, parseAnthropic, parseCodex, reportsOf } from "../extensions/usage/index.ts";
 
 test("parses Anthropic limits, marking model-scoped ones", () => {
 	const windows = parseAnthropic({
@@ -87,4 +87,17 @@ test("a report keeps the last windows through a failure, and an attempt without 
 	assert.ok(report);
 	assert.deepEqual("windows" in report ? report.windows : undefined, [{ label: "5h", percent: 14 }]);
 	assert.match("note" in report ? (report.note ?? "") : "", /^HTTP 429, next try .+, read 12m ago$/);
+});
+
+test("a refused login drops the windows a failed attempt would otherwise keep", () => {
+	const now = 1_800_000_000_000;
+	const previous = { at: now - 60_000, report: { at: now - 60_000, windows: [{ label: "5h", percent: 14 }] } };
+	assert.deepEqual(attemptFailed(previous, now, "HTTP 500").report, previous.report);
+	assert.deepEqual(attemptFailed(previous, now, "HTTP 401", { drop: true }), { at: now, error: "HTTP 401" });
+	assert.deepEqual(attemptFailed(previous, now, "HTTP 429", { retryAfter: "0" }), {
+		at: now,
+		error: "HTTP 429",
+		report: previous.report,
+		retryAt: now + 15 * 60_000,
+	});
 });

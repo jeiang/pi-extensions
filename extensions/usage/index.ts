@@ -189,54 +189,69 @@ async function locked<T>(work: () => Promise<T>): Promise<T | undefined> {
 	}
 }
 
-async function fetchSource(
-	ctx: ExtensionContext,
-	source: Source,
-	previous: Entry | undefined,
-	now: number,
-): Promise<Entry> {
-	const auth = await ctx.modelRegistry.getProviderAuth(source.provider).catch(() => undefined);
-	// No login for this provider: the attempt is remembered, so its auth is checked once per gap, not every tick.
-	if (auth?.source !== "OAuth" || !auth.auth.apiKey) return { at: now };
+/** The provider's OAuth access token, the only credential the usage endpoints accept. */
+async function oauthToken(ctx: ExtensionContext, provider: string): Promise<string | undefined> {
+	const auth = await ctx.modelRegistry.getProviderAuth(provider).catch(() => undefined);
+	return auth?.source === "OAuth" && auth.auth.apiKey ? auth.auth.apiKey : undefined;
+}
+
+async function fetchSource(source: Source, token: string, previous: Entry | undefined, now: number): Promise<Entry> {
 	try {
 		const response = await fetch(source.url, {
-			headers: { ...source.headers, authorization: `Bearer ${auth.auth.apiKey}` },
+			headers: { ...source.headers, authorization: `Bearer ${token}` },
 			signal: AbortSignal.timeout(TIMEOUT_MS),
 		});
 		if (!response.ok)
-			return failure(previous, now, `HTTP ${response.status}`, response.status === 429 ? response.headers.get("retry-after") : undefined);
+			return attemptFailed(previous, now, `HTTP ${response.status}`, {
+				retryAfter: response.status === 429 ? response.headers.get("retry-after") : undefined,
+				// A refused token is a login that is gone; its numbers must not outlive it.
+				drop: response.status === 401 || response.status === 403,
+			});
 		return { at: now, report: { windows: source.parse(await response.json()), at: now } };
 	} catch (error) {
-		return failure(previous, now, error instanceof Error ? error.message : String(error));
+		return attemptFailed(previous, now, error instanceof Error ? error.message : String(error));
 	}
 }
 
-/** The attempt stamped, the last payload kept, and a 429's wait: its `retry-after` reads 0 while the endpoint keeps refusing. */
-function failure(previous: Entry | undefined, now: number, error: string, retryAfter?: string | null): Entry {
-	const seconds = Number(retryAfter);
+/** What a failed attempt leaves: the attempt stamped, the last payload kept, the error, and a 429's wait, whose `retry-after` reads 0 while the endpoint keeps refusing. */
+export function attemptFailed(
+	previous: Entry | undefined,
+	now: number,
+	error: string,
+	options: { retryAfter?: string | null; drop?: boolean } = {},
+): Entry {
+	const seconds = Number(options.retryAfter);
+	const kept = options.drop ? undefined : previous?.report;
 	return {
 		at: now,
 		error,
-		...(previous?.report === undefined ? {} : { report: previous.report }),
-		...(retryAfter === undefined
+		...(kept === undefined ? {} : { report: kept }),
+		...(options.retryAfter === undefined
 			? {}
 			: { retryAt: now + Math.max(BACKOFF_MS, Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0) }),
 	};
 }
 
-/** What the state says about each source, after a fetch run: an attempt for every source that lacks auth, a wait only when asked. */
+/** What the state says about each source after a tick: a request for every source that is due. */
 async function collect(ctx: ExtensionContext): Promise<State> {
 	const state = await locked(async () => {
 		const state = readState();
 		const now = Date.now();
-		let fetched = false;
+		let changed = false;
 		for (const source of SOURCES) {
 			const entry = state[source.name];
-			if (!dueFor(entry, now)) continue;
-			state[source.name] = await fetchSource(ctx, source, entry, now);
-			fetched = true;
+			const token = await oauthToken(ctx, source.provider);
+			if (token === undefined) {
+				// Logging out takes the numbers with it at once, not at the next attempt: the footer draws what the state holds.
+				if (entry?.report === undefined) continue;
+				state[source.name] = { at: entry.at };
+				changed = true;
+			} else if (dueFor(entry, now)) {
+				state[source.name] = await fetchSource(source, token, entry, now);
+				changed = true;
+			}
 		}
-		if (fetched) writeState(state);
+		if (changed) writeState(state);
 		return state;
 	});
 	return state ?? readState();
