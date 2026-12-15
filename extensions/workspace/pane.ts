@@ -40,6 +40,13 @@ const MAIN = 0.66;
 const TILED = 3;
 /** Where a later child floats, minimized, at the bottom right of the window. */
 const FLOATING = [0.68, 0.8, 0.3, 0.19];
+// A pane that splits before the previous one landed would split the host beside it, so panes open one at a time.
+let pending: Promise<unknown> = Promise.resolve();
+const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
+	const next = pending.then(work, work);
+	pending = next.catch(() => undefined);
+	return next;
+};
 
 export interface Pane {
 	block: string;
@@ -102,11 +109,13 @@ export async function openPane(host: string, link: string, label: string, cwd: s
 		if (!block) throw new Error("Rex created the split without a pane.");
 		column.push(block);
 		await even();
+		// A new block evens out the split it lands in, so the host's share is restored rather than assumed.
+		await call("session.resize_pane", { direction: "horizontal", before_block_id: host, after_block_id: column[0], ratio: MAIN }).catch(() => undefined);
 		return { block };
 	};
 	let opened: { block: string; layer?: string };
 	try {
-		opened = await create();
+		opened = await inTurn(create);
 	} catch (error) {
 		rmSync(`${file}.env`, { force: true });
 		throw error;
