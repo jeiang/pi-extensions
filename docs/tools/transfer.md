@@ -8,7 +8,7 @@ Copy a file or directory to or from a host with scp, over the session's shared s
 
 ## Examples
 ```js
-await tools.transfer({ host: "artemis", direction: "upload", local: "dist/app.tar", remote: "/tmp/app.tar" });
+await tools.transfer({ host: "artemis.jeiang.vpn", direction: "upload", local: "dist/app.tar", remote: "/tmp/app.tar" });
 ```
 
 ## Errors

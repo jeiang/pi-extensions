@@ -13,7 +13,7 @@ Run one command: locally in bash inside the directory's devshell, or with `host`
 const r = await run("npm test", { tail: 40, timeout: 600 });
 const crates = await run("cargo metadata --format-version 1 --no-deps").json();
 const files = await run("git ls-files", { check: true }).lines();
-const up = await run("systemctl is-active nginx", { host: "artemis" });
+const up = await run("systemctl is-active nginx", { host: "artemis.jeiang.vpn" });
 const server = await run("npm run dev", { wait_on: "ready", background: true });
 await server.kill();
 ```
