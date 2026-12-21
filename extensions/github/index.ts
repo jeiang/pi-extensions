@@ -540,7 +540,7 @@ export default function (pi: ExtensionAPI) {
 				case "repo_file": {
 					const path = (need("path") as string).replace(/^\/+/, "");
 					const ref = input.ref ? `?ref=${encodeURIComponent(input.ref)}` : "";
-					const output = await ghText(target, ["api", "-H", "Accept: application/vnd.github.raw", `repos/{owner}/{repo}/contents/${path}${ref}`]);
+					const output = stripVTControlCharacters(await ghText(target, ["api", "--allow-escape-sequences", "-H", "Accept: application/vnd.github.raw", `repos/{owner}/{repo}/contents/${path}${ref}`]));
 					return reply(op, output, { output });
 				}
 				case "repo_tree": {
@@ -554,7 +554,7 @@ export default function (pi: ExtensionAPI) {
 				case "api": {
 					const path = input.path ?? (input as typeof input & { endpoint?: string }).endpoint;
 					if (!path) throw new Error("api needs path: pass the GitHub API GET path as path, e.g. repos/{owner}/{repo}/releases.");
-					const output = await ghText(target, ["api", "--method", "GET", ...(input.paginate ? ["--paginate"] : []), path, ...(input.jq ? ["--jq", input.jq] : [])]);
+					const output = stripVTControlCharacters(await ghText(target, ["api", "--method", "GET", "--allow-escape-sequences", ...(input.paginate ? ["--paginate"] : []), path, ...(input.jq ? ["--jq", input.jq] : [])]));
 					return reply(op, output, { output });
 				}
 				case "run_watch":
