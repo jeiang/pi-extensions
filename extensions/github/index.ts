@@ -84,7 +84,7 @@ const paramsFor = (ops: readonly GithubOp[]) => Type.Object({
 	failed: Type.Optional(Type.Boolean({ description: "run_log: only the failed steps' log. run_rerun: rerun only the failed jobs." })),
 	grep: Type.Optional(Type.String({ description: "run_log: keep only lines matching this regex, with 2 lines of context." })),
 	tail: Type.Optional(Type.Number({ description: "run_log: last N lines (default 200)." })),
-	path: Type.Optional(Type.String({ description: "repo_file: file path. repo_tree: only paths under this directory. api: the endpoint: a path such as repos/{owner}/{repo}/releases, or a full URL such as https://api.github.com/repos/cli/cli, which needs no checkout and no repo." })),
+	path: Type.Optional(Type.String({ description: "repo_file: file path. repo_tree: only paths under this directory. api: the request path to GET, such as repos/{owner}/{repo}/releases, or a full URL such as https://api.github.com/repos/cli/cli, which needs no checkout and no repo." })),
 	jq: Type.Optional(Type.String({ description: "api: a jq filter gh applies to the response." })),
 	paginate: Type.Optional(Type.Boolean({ description: "api: read every page instead of only the first; gh runs jq on each page and prints the pages one after another." })),
 });
@@ -552,7 +552,8 @@ export default function (pi: ExtensionAPI) {
 					return reply(op, `${paths.join("\n") || "No files."}${note}`, { paths });
 				}
 				case "api": {
-					const path = need("path") as string;
+					const path = input.path ?? (input as typeof input & { endpoint?: string }).endpoint;
+					if (!path) throw new Error("api needs path: pass the GitHub API GET path as path, e.g. repos/{owner}/{repo}/releases.");
 					const output = await ghText(target, ["api", "--method", "GET", ...(input.paginate ? ["--paginate"] : []), path, ...(input.jq ? ["--jq", input.jq] : [])]);
 					return reply(op, output, { output });
 				}
