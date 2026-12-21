@@ -201,14 +201,15 @@ export default function (pi: ExtensionAPI) {
 			const methods = opMethods(pi.getAllTools());
 			if (!background) {
 				const code = withPrelude(params.code, spill, methods);
-				// A script moved to the background outlives its tool call, so only session shutdown cancels it then.
+				const interrupted = new AbortController();
+				// A script moved to the background outlives its tool call, so only session shutdown or a job kill cancels it then.
 				const outcome = await untilInterrupt(id, signal, (own, attached) =>
-					runScript(false, async () => original.execute(id, { code }, AbortSignal.any([own, shutdown.signal]), (update) => {
+					runScript(false, async () => original.execute(id, { code }, AbortSignal.any([own, interrupted.signal, shutdown.signal]), (update) => {
 						if (attached()) onUpdate?.(update);
 					}, ctx)),
 				);
 				if ("value" in outcome) return { ...outcome.value, content: outcome.value.content.map((part) => (part.type === "text" ? { ...part, text: elideImages(part.text) } : part)) };
-				report(outcome.background);
+				report(outcome.background, () => interrupted.abort());
 				return { content: [{ type: "text", text: `The user interrupted; script ${id} moved to the background and you are woken with its result.` }], details: undefined, structuredContent: { job: id, status: "running" } };
 			}
 			// A background script outlives its tool call, so only session shutdown or a job kill cancels it.
