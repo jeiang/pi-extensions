@@ -233,6 +233,25 @@ test("a // @background script returns at once and wakes the session with its out
 	assert.match(other.result, /No job call1/);
 });
 
+test("a poll that answers early cancels its deadline sleep", async () => {
+	const { session } = await createTestSession({
+		extensions: [
+			scriptedProviders((_m, _c, i) => i === 0 ? { tool: "codemode", args: { code: "return await poll(async () => true, { every: 30, timeout: 60 });" } } : { text: "done" }, []),
+			workspace,
+			codemode,
+		],
+		model: ["p1", "m"],
+		settings: { defaultTools: ["+codemode"] },
+	});
+	await session.prompt("go");
+	const result = session.messages.find((m) => m.role === "toolResult");
+	session.dispose();
+	const text = result?.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+	assert.match(text ?? "", /Script completed[\s\S]*\ntrue/);
+	const calls = (result?.details as { calls?: { name: string; status: string }[] } | undefined)?.calls ?? [];
+	assert.deepEqual(calls.map((call) => call.status), ["ok", "ok"]);
+});
+
 test("a command does not inherit the marks of the subagent that runs it", async () => {
 	const marks = { PI_SUBAGENT: "1", PI_SUBAGENT_ASK: "1", PI_SUBAGENT_LINK: join(tmpdir(), "no-such-link") };
 	Object.assign(process.env, marks);
