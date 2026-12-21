@@ -18,6 +18,8 @@ import { registerWakeRenderer, sendWake } from "./wake.ts";
 const DEFAULT_MAX_CONCURRENT = 3;
 const DEFAULT_TIMEOUT_S = 30 * 60;
 const STDERR_TAIL_LINES = 20;
+/** Provider refusals that another model can answer immediately. */
+const PROVIDER_LIMIT = /usage.?limit|rate.?limit|too many requests|quota|resource.?exhausted|budget.?exhausted/i;
 
 export interface Agent {
 	name: string;
@@ -288,7 +290,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		signal: AbortSignal | undefined,
 		hooks: RunHooks = {},
 		timeout = timeoutSeconds,
-	): Promise<{ text: string; failed: boolean; usage?: Usage }> => {
+	): Promise<{ text: string; failed: boolean; usage?: Usage; rateLimited?: boolean }> => {
 		const cwd = options.cwd();
 		const waiting: { agent: string; messages: string[]; inbox?: string } = { agent: agent.name, messages: [] };
 		queued.set(session, waiting);
@@ -440,7 +442,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				.filter(Boolean)
 				.join("\n");
 			remember(session, { agent: agent.name, answer: text, failed: true, partial: partial || undefined });
-			return { text, failed: true, usage };
+			return { text, failed: true, usage, rateLimited: PROVIDER_LIMIT.test(error) };
 		} finally {
 			clearTimeout(timer);
 			clearInterval(watch);
@@ -451,6 +453,63 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			showCount();
 			release();
 		}
+	};
+
+	/** Models to try after the agent's own when its provider refuses the request. */
+	const fallbacks = (ctx: ExtensionContext, agent: Agent): string[] => {
+		const available = new Set(ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`));
+		const seen = new Set<string>();
+		const out: string[] = [];
+		const keyOf = (spec: string | undefined) => {
+			const parsed = spec ? parseModelSpec(spec) : undefined;
+			return parsed ? `${parsed.provider}/${parsed.id}` : undefined;
+		};
+		const primary = keyOf(agent.model) ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
+		const add = (spec: string | undefined) => {
+			const key = keyOf(spec);
+			if (!spec || !key || key === primary || seen.has(key) || !available.has(key)) return;
+			seen.add(key);
+			out.push(spec);
+		};
+		add(ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
+		try {
+			const file = process.env.PI_CHECK_CONFIG ?? join(getAgentDir(), "check.json");
+			const config = JSON.parse(readFileSync(file, "utf8")) as { models?: unknown };
+			if (Array.isArray(config.models)) for (const model of config.models) if (typeof model === "string") add(model);
+		} catch {}
+		for (const scoped of ctx.scopedModels ?? []) add(`${scoped.model.provider}/${scoped.model.id}`);
+		for (const model of ctx.modelRegistry.getAvailable()) add(`${model.provider}/${model.id}`);
+		return out.slice(0, 4);
+	};
+
+	/** Runs one child, retrying on the next model when its provider refuses the request. */
+	const runWithFallback = async (
+		ctx: ExtensionContext,
+		agent: Agent,
+		task: string,
+		sessionDir: string | undefined,
+		session: string,
+		signal: AbortSignal | undefined,
+		hooks: RunHooks = {},
+		timeout = timeoutSeconds,
+	): Promise<{ text: string; failed: boolean; usage?: Usage; rateLimited?: boolean }> => {
+		const models = fallbacks(ctx, agent);
+		let current = agent;
+		let prompt = task;
+		let last: { text: string; failed: boolean; usage?: Usage; rateLimited?: boolean } | undefined;
+		let usage: Usage | undefined;
+		for (let attempt = 0; attempt <= models.length; attempt++) {
+			const outcome = await run(current, prompt, sessionDir, session, signal, hooks, timeout);
+			usage = addUsage(usage, outcome.usage);
+			last = { ...outcome, usage };
+			if (!outcome.failed || !outcome.rateLimited || signal?.aborted) break;
+			const next = models[attempt];
+			if (!next) break;
+			const level = parseModelSpec(next)?.level;
+			current = { ...agent, model: next, ...(level ? { thinking: undefined } : {}) };
+			prompt = "The previous request was rate-limited. Continue from where you stopped and give your final answer.";
+		}
+		return last!;
 	};
 
 	pi.on("session_shutdown", () => {
@@ -522,7 +581,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	});
 	const params = paramsFor(listed);
 	const describe = (on: Agent[]) =>
-		`Run read-only children with task and paths; they start without this conversation. briefs runs several (limit ${limit}). background or an interrupt returns a job; completion wakes you. status shows running, queued, asking (use send), done, or failed. Only send to live children; resume a finished session with the same agent if resumable. Failures preserve partial findings. Timeout ${timeoutSeconds}s (0 disables).\nAgents:\n${on.length > 0 ? on.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n") : "none: the user turned every agent off with /subagents."}`;
+		`Run read-only children with task and paths; they start without this conversation. briefs runs several (limit ${limit}). background or an interrupt returns a job; completion wakes you. status shows running, queued, asking (use send), done, or failed. Only send to live children; resume a finished session with the same agent if resumable. A provider rate limit retries on the next available model. Failures preserve partial findings. Timeout ${timeoutSeconds}s (0 disables).\nAgents:\n${on.length > 0 ? on.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n") : "none: the user turned every agent off with /subagents."}`;
 	const snippet = (on: Agent[]) => `Delegate to a read-only child agent (${on.map((agent) => agent.name).join(", ") || "every one is off in this session"})`;
 
 	const tool = defineTool({
@@ -619,7 +678,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				const results = await Promise.all(
 					briefs.map(async (brief) => {
 						const session = randomUUID();
-						const outcome = await run(brief.found, brief.task, sessionDir, session, signal, { pane }, input.timeout);
+						const outcome = await runWithFallback(ctx, brief.found, brief.task, sessionDir, session, signal, { pane }, input.timeout);
 						return {
 							info: { agent: brief.agent, session, status: outcome.failed ? "failed" : "done", ...terminal(session) },
 							failed: outcome.failed,
@@ -671,7 +730,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			};
 			if (input.background) {
 				// A background child outlives the tool call, so the call's signal does not cancel it.
-				report(run(agent, task, sessionDir, session, cancel.signal, { pane, onAsk: wakeToAnswer }, input.timeout));
+				report(runWithFallback(ctx, agent, task, sessionDir, session, cancel.signal, { pane, onAsk: wakeToAnswer }, input.timeout));
 				return text(
 					`Launched ${agent.name} in the background as session ${session}; status with { action: "status", session: "${session}" } shows what it is doing, send steers it, job waits on it as ${session}, kill stops it, and you are woken with its result or failure.`,
 					agent.name,
@@ -680,7 +739,8 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				);
 			}
 			const outcome = await untilInterrupt(id, signal, (childSignal, attached, detach) =>
-				run(
+				runWithFallback(
+					ctx,
 					agent,
 					task,
 					sessionDir,
@@ -809,7 +869,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				if (!question) return ctx.ui.notify("Usage: /btw <question>; follow-ups need a Rex pane and a saved session.", "error");
 				ctx.ui.setStatus("btw", "thinking");
 				try {
-					const outcome = await run(btw, sessionDigest(ctx.sessionManager.getBranch() as Entry[], question, parent), undefined, randomUUID(), undefined, {}, 120);
+					const outcome = await runWithFallback(ctx, btw, sessionDigest(ctx.sessionManager.getBranch() as Entry[], question, parent), undefined, randomUUID(), undefined, {}, 120);
 					pi.appendEntry("btw", { question, answer: outcome.text });
 					ctx.ui.notify(outcome.text, outcome.failed ? "error" : "info");
 				} finally {

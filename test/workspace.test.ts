@@ -497,6 +497,39 @@ return [child.status, child.resumable, info.status, info.partial, sent.status, s
 	}
 });
 
+test("a rate-limited child retries on the next available model", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-child-"));
+	mkdirSync(join(dir, "agents"));
+	writeFileSync(join(dir, "agents", "probe.md"), "---\nname: probe\nmodel: p1/m\n---\nInspect the fixture.");
+	writeFileSync(join(dir, "subagent.json"), '{"panes":false}');
+	writeFileSync(join(dir, "pi"), `#!/bin/sh
+case " $* " in
+  *" p2/m "*) echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"fallback answer"}],"stopReason":"stop"}}'; exit 0;;
+esac
+echo '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"429 rate_limit_error"}}'
+exit 1
+`, { mode: 0o755 });
+	const old = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
+	try {
+		const code = `const child = await tools.subagent({ agent:"probe", task:"inspect" }); return [child.status, child.answer];`;
+		const { session } = await createTestSession({
+			cwd: dir, model: ["p1", "m"], settings: { defaultTools: ["+codemode"] },
+			extensions: [
+				scriptedProviders((_m, _c, i) => i ? { text: "done" } : { tool: "codemode", args: { code } }, []),
+				(pi) => registerSubagent(pi, { cwd: () => dir, env: async () => ({ PATH: dir }) }),
+				codemode,
+			],
+		});
+		await session.prompt("inspect");
+		session.dispose();
+		assert.match(toolResults(session)[0] ?? "", /\["done","fallback answer"\]/);
+	} finally {
+		if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = old;
+	}
+});
+
 test("a background script keeps its checkout through prune and exit", async () => {
 	const dir = repo();
 	const replies: Reply[] = [

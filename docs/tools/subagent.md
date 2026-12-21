@@ -12,7 +12,7 @@ await tools.subagent({ agent: "scout", task: "Find where tokens are refreshed in
 ```
 
 A launch with `background: true` returns `job`; wait for its notification instead
-of polling. `status()` lists live `children`; pass `session` for one child's
+of polling. A child whose provider rate-limits it retries on the next available model. `status()` lists live `children`; pass `session` for one child's
 `status`, `answer`, `question`, `partial` and `resumable`. Answer an `asking` child
 with `send`. A queued child reads messages when it starts. A finished child
 cannot receive messages; use `resume` with the same agent only when resumable.
