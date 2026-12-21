@@ -38,6 +38,12 @@
           # became an omission marker; a comma-less token that holds whitespace is code, not a URI.
           substituteInPlace $out/node_modules/pi-web-access/dist/index.js \
             --replace-fail 'if (missingComma && end === headerStart && candidate.enclosure === null) {' 'if (missingComma && (end === headerStart ? candidate.enclosure === null : /[ \t]/.test(text7.slice(headerStart, end)))) {'
+          # The upstream 0.49.0 fetch cache drops pages after an hour and tells the model to retry
+          # the same responseId; keep pages for a day and direct an expired read to fetch_content.
+          substituteInPlace $out/node_modules/pi-web-access/dist/index.js \
+            --replace-fail 'var CACHE_TTL_MS = 60 * 60 * 1e3;' 'var CACHE_TTL_MS = 24 * 60 * 60 * 1e3;' \
+            --replace-fail 'description: `Page through or search stored content from ''${storedContentSources} by responseId.`' 'description: `Page through or search stored content from ''${storedContentSources} by responseId. Stored fetched pages are kept for 24 hours; after expiry, call fetch_content again with the URL.`' \
+            --replace-fail 'Check the stored fetch result and retry with another URL or urlIndex if needed.' 'If the cached page is missing or expired, call fetch_content again with this URL; otherwise retry with another URL or urlIndex.'
           # Readability's _grabArticle dereferences topCandidate.parentNode, which is null for a candidate
           # the cleaning steps detached; the parse then threw instead of returning the article. Fall back to body.
           substituteInPlace $out/node_modules/@mozilla/readability/Readability.js \
