@@ -130,7 +130,8 @@ rasterize a diagram to show it.
 # Environment
 
 zakkart is macOS with nix-darwin; artemis (`artemis.jeiang.vpn`) and the
-Legion servers (`<name>.svr.jeiang.dev`) are NixOS. Run remote commands
+Legion servers (`<name>.svr.jeiang.dev`) are NixOS. Pass those full addresses
+to `run` and `transfer`; no short host alias resolves. Run remote commands
 with `run(cmd, { host })`: it runs them under bash, though the login shell
 is fish, and shares one connection per host.
 Every host is configured by the flake in `~/Projects/cornn-flaek`. Before

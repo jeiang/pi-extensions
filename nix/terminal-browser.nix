@@ -32,19 +32,19 @@
   systemd,
   vulkan-loader,
 }: let
-  version = "0.16.4";
+  version = "0.19.0";
   sources = {
     aarch64-darwin = {
       platform = "darwin-arm64";
-      hash = "sha256-tVbble0mMHq+6o6u3V825rC7AVpD18F0Qv7Cld1p1ZU=";
+      hash = "sha256-6kibtkqhuQ7b4ysmPo9+zJ2g4P2jjiAKp+/bPENrbjQ=";
     };
     x86_64-linux = {
       platform = "linux-x64";
-      hash = "sha256-ii5mGOOJyffeDIcSs7/Ert5nn6uVx+gLtvP/6klBO5Y=";
+      hash = "sha256-kkRmG3kFxS3x1Up7HoZHsxasgeMXPIspcbZXl3LR2ns=";
     };
     aarch64-linux = {
       platform = "linux-arm64";
-      hash = "sha256-/muPBWrrhkgi5JRqwbaUH7qL8XzbAB71rRkSe8R3LTA=";
+      hash = "sha256-N4jRXAyAydsl4KzEUyp/JQsMaSB5qMmqpRfEvy0tZE8=";
     };
   };
   source = sources.${stdenv.hostPlatform.system} or (throw "terminal-browser: unsupported system ${stdenv.hostPlatform.system}");

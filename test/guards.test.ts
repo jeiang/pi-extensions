@@ -128,6 +128,35 @@ test("finds restricted folders for relative and home paths", () => {
 	assert.equal(restrictedFolder("src/etc/file", "/repo"), undefined);
 });
 
+test("a refusal inside a nested call aborts the run only when a user can be asked", async () => {
+	let onToolCall: ((event: any, ctx: any) => Promise<any>) | undefined;
+	const pi = {
+		on(event: string, handler: (event: any, ctx: any) => Promise<any>) {
+			if (event === "tool_call") onToolCall = handler;
+		},
+		registerCommand() {},
+		appendEntry() {},
+	} as unknown as Parameters<typeof guards>[0];
+	guards(pi);
+	assert.ok(onToolCall);
+	let aborted = 0;
+	const ctx = {
+		hasUI: true,
+		abort: () => aborted++,
+		ui: { select: async () => "Deny" },
+	};
+	const nested = { toolName: "run", toolCallId: "call", parentToolCallId: "parent", input: { command: "sudo reboot" } };
+	const refused = await onToolCall(nested, ctx);
+	assert.equal(refused.block, true);
+	assert.equal(aborted, 1);
+	const top = { toolName: "run", toolCallId: "call", input: { command: "sudo reboot" } };
+	assert.equal((await onToolCall(top, ctx)).block, true);
+	assert.equal(aborted, 1);
+	const headless = { ...nested, parentToolCallId: undefined };
+	assert.equal((await onToolCall(headless, { ...ctx, hasUI: false })).block, true);
+	assert.equal(aborted, 1);
+});
+
 test("a script reads /etc freely, but a write there and a read of ~/.ssh are blocked without a user to ask", async () => {
 	const results: string[] = [];
 	const { session } = await createTestSession({

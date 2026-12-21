@@ -3,7 +3,7 @@ import { Editor, type EditorTheme, Key, Markdown, matchesKey, Text, visibleWidth
 import { type Static, Type } from "typebox";
 
 const QuestionOptionSchema = Type.Object({
-	value: Type.String({ description: "The value returned when selected" }),
+	value: Type.Optional(Type.String({ description: "The value returned when selected (defaults to the label)" })),
 	label: Type.String({ description: "Display label for the option (Markdown)" }),
 	description: Type.Optional(Type.String({ description: "Optional description shown below label (Markdown)" })),
 });
@@ -25,7 +25,7 @@ const QuestionnaireParams = Type.Object({
 	questions: Type.Array(QuestionSchema, { description: "Questions to ask the user" }),
 });
 
-type QuestionOption = Static<typeof QuestionOptionSchema>;
+type QuestionOption = Omit<Static<typeof QuestionOptionSchema>, "value"> & { value: string };
 type RenderOption = QuestionOption & { isOther?: boolean };
 
 interface Question {
@@ -77,7 +77,7 @@ export default function questionnaire(pi: ExtensionAPI) {
 		name: "questionnaire",
 		label: "Questionnaire",
 		description:
-			"Ask the user one or more questions. Use for clarifying requirements, getting preferences, or confirming decisions. For single questions, shows a simple option list. For multiple questions, shows a tab-based interface. Prompts, labels, and descriptions render Markdown; set multiSelect to let the user pick several options.",
+			"Ask the user one or more questions. Use for clarifying requirements, getting preferences, or confirming decisions. For single questions, shows a simple option list. For multiple questions, shows a tab-based interface. Prompts, labels, and descriptions render Markdown; set multiSelect to let the user pick several options. Each option takes a label; value defaults to the label.",
 		parameters: QuestionnaireParams,
 		// A script's deadline would cut the wait short; ask the user only from the session itself.
 		exposure: "model-only",
@@ -92,6 +92,7 @@ export default function questionnaire(pi: ExtensionAPI) {
 			const questions: Question[] = params.questions.map((q, i) => ({
 				...q,
 				label: q.label || `Q${i + 1}`,
+				options: q.options.map((option) => ({ ...option, value: option.value ?? option.label })),
 				multiSelect: q.multiSelect === true,
 				allowOther: q.allowOther !== false,
 			}));

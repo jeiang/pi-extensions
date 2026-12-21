@@ -237,6 +237,12 @@ export function restoredGrants(saved: unknown, now: number): Map<string, number>
 
 const block = (why: string, guidance: string) => ({ block: true as const, reason: `${why} ${guidance}` });
 
+/** A script that catches the refusal would keep running after the user refused or nobody answered. */
+const refused = (event: { parentToolCallId?: string }, ctx: ExtensionContext, verdict: { why: string }, guidance: string) => {
+	if (event.parentToolCallId && ctx.hasUI) ctx.abort();
+	return block(verdict.why, guidance);
+};
+
 /** What the agent is told up front, so it avoids the calls that stop for the user. */
 export function guardsPrompt(): string {
 	const folders = RESTRICTED.map((folder) => `${folder.path} (${folder.readable ? "writes only; reading is fine" : "reads and writes"})`).join(", ");
@@ -354,11 +360,11 @@ export default function (pi: ExtensionAPI) {
 			const blocked = commandGuard(command);
 			if (blocked) {
 				const verdict = await review(ctx, blocked, command);
-				if (!verdict.allowed) return block(verdict.why, blocked.guidance);
+				if (!verdict.allowed) return refused(event, ctx, verdict, blocked.guidance);
 			}
 			if (usesSudo(command)) {
 				const verdict = await review(ctx, SUDO_GUARD, command);
-				if (!verdict.allowed) return block(verdict.why, SUDO);
+				if (!verdict.allowed) return refused(event, ctx, verdict, SUDO);
 			}
 			// A command on another host runs elsewhere, so a path in it is not a local folder.
 			if (typeof input.host === "string" && input.host.trim() !== "") return;
@@ -366,13 +372,13 @@ export default function (pi: ExtensionAPI) {
 			const switching = switchViolation(command, dir);
 			if (switching) {
 				const verdict = await review(ctx, SWITCH_GUARD, command);
-				if (!verdict.allowed) return block(verdict.why, switching);
+				if (!verdict.allowed) return refused(event, ctx, verdict, switching);
 			}
 			const folder = commandMentionsRestricted(command) ?? (typeof input.cwd === "string" ? restrictedFolder(input.cwd, sessionDir(ctx)) : undefined);
 			if (folder && (!readableFolder(folder) || writesInto(command, folder))) {
 				const guard = folderGuard(folder);
 				const verdict = await review(ctx, guard, command);
-				if (!verdict.allowed) return block(verdict.why, guard.guidance);
+				if (!verdict.allowed) return refused(event, ctx, verdict, guard.guidance);
 			}
 			return;
 		}
@@ -382,7 +388,7 @@ export default function (pi: ExtensionAPI) {
 			if (folder && !(input.direction === "upload" && readableFolder(folder))) {
 				const guard = folderGuard(folder);
 				const verdict = await review(ctx, guard, `${input.local} ${input.direction === "upload" ? "->" : "<-"} ${String(input.host)}:${String(input.remote)}`);
-				if (!verdict.allowed) return block(verdict.why, guard.guidance);
+				if (!verdict.allowed) return refused(event, ctx, verdict, guard.guidance);
 			}
 			return;
 		}
@@ -397,7 +403,7 @@ export default function (pi: ExtensionAPI) {
 				if (!folder || (reads && readableFolder(folder))) continue;
 				const guard = folderGuard(folder);
 				const verdict = await review(ctx, guard, `${event.toolName}: ${path}`);
-				if (!verdict.allowed) return block(verdict.why, guard.guidance);
+				if (!verdict.allowed) return refused(event, ctx, verdict, guard.guidance);
 			}
 		}
 		if (enabled && event.toolName === "lsp" && input.apply && typeof input.token === "string") {
@@ -407,7 +413,7 @@ export default function (pi: ExtensionAPI) {
 				if (!folder) continue;
 				const guard = folderGuard(folder);
 				const verdict = await review(ctx, guard, `lsp apply: ${path}`);
-				if (!verdict.allowed) return block(verdict.why, guard.guidance);
+				if (!verdict.allowed) return refused(event, ctx, verdict, guard.guidance);
 			}
 		}
 	});

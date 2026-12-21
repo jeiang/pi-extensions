@@ -199,17 +199,38 @@ export default function (pi: ExtensionAPI) {
 	const link = process.env[LINK_ENV];
 	if (link) registerChildLink(pi, link);
 	registerInterrupt(pi);
+	const sleeps = new Map<string, () => void>();
 	pi.registerTool({
 		name: "sleep",
 		label: "Sleep",
 		description: "Wait up to 300 seconds, for polling loops in scripts, which have no timers.",
-		parameters: Type.Object({ seconds: Type.Number({ description: "Seconds to wait, at most 300." }) }),
+		parameters: Type.Object({
+			seconds: Type.Optional(Type.Number({ description: "Seconds to wait, at most 300." })),
+			token: Type.Optional(Type.String({ description: "Internal: poll() uses this to cancel its deadline sleep." })),
+			cancel: Type.Optional(Type.String({ description: "Internal: cancel the sleep with this token." })),
+		}),
 		exposure: "codemode",
-		async execute(_id, input: { seconds: number }, signal) {
+		async execute(_id, input: { seconds?: number; token?: string; cancel?: string }, signal) {
+			if (input.cancel !== undefined) {
+				sleeps.get(input.cancel)?.();
+				return { content: [{ type: "text", text: "Cancelled sleep" }], details: undefined };
+			}
+			if (typeof input.seconds !== "number") throw new Error("sleep needs seconds");
 			const ms = Math.min(300, Math.max(0, input.seconds)) * 1000;
 			await new Promise<void>((done) => {
-				const timer = setTimeout(done, ms);
-				signal?.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
+				let timer: NodeJS.Timeout;
+				let finished = false;
+				const finish = () => {
+					if (finished) return;
+					finished = true;
+					clearTimeout(timer);
+					if (input.token !== undefined) sleeps.delete(input.token);
+					signal?.removeEventListener("abort", finish);
+					done();
+				};
+				if (input.token !== undefined) sleeps.set(input.token, finish);
+				timer = setTimeout(finish, ms);
+				signal?.addEventListener("abort", finish, { once: true });
 			});
 			if (signal?.aborted) throw new Error("Sleep interrupted");
 			return { content: [{ type: "text", text: `Slept ${ms / 1000}s` }], details: undefined };
@@ -264,7 +285,9 @@ export default function (pi: ExtensionAPI) {
 		const { toolCallId, toolName, parentToolCallId } = event;
 		if (["read", "read_text", "grep", "find", "ls", "edit", "write", "replace", "substitute", "run", "transfer", "worktree", "lsp", "nix", "github", "subagent"].includes(toolName)) {
 			const changes = toolName === "worktree" && event.input.action !== "list";
-			if (transitioning || (changes && usingCheckout.size)) return { block: true, reason: "Await the worktree operation separately from commands and file tools." };
+			if (transitioning) return { block: true, reason: "Another worktree action is still running; await that worktree action before this one." };
+			if (changes && usingCheckout.size)
+				return { block: true, reason: "A command, file tool, or background script is still using the checkout; wait for its job, then await the worktree action on its own." };
 			const parent = parentToolCallId && trackedJob(ctx.sessionManager.getSessionId(), parentToolCallId);
 			if (parent && parent.status === "running" && parent.cwd !== cwd()) return { block: true, reason: "The background script's checkout changed. Restart it in the intended checkout." };
 			if (changes) transitioning = toolCallId;
@@ -393,7 +416,7 @@ const worktreeParams = Type.Object({
 		label: "Worktree",
 		executionMode: "sequential",
 		description:
-			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree, or with name that branch's worktree, and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged, the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch unless origin already merged it, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. Writes in the main checkout are blocked until create or enter. Results include path, branch, commit, base, active, session cwd and output. list also returns worktrees.",
+			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree, or with name that branch's worktree, and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged, the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch unless origin already merged it, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. Await a worktree change on its own: not in settle() with commands or file tools, and wait for any background script or job using the checkout first; list is free. Writes in the main checkout are blocked until create or enter. Results include path, branch, commit, base, active, session cwd and output. list also returns worktrees.",
 		promptSnippet: "Create, enter, exit, remove, list, or prune .worktrees/ worktrees; carry main-checkout changes in; fast-forward main. Create one before writing",
 		parameters: worktreeParams,
 		outputSchema: Type.Object({ ...checkout.properties, output: Type.String(), cwd: Type.String(), worktrees: Type.Optional(Type.Array(checkout)) }),
