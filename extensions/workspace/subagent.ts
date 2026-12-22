@@ -682,31 +682,52 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				return text([head, body].join("\n"), child?.agent ?? done?.agent ?? "", status, input.session, undefined,
 					child ? (child.question ? { question: child.question } : {}) : terminal(input.session));
 			}
+			const cancel = new AbortController();
+			const cwd = options.cwd();
+			/** Tracks work that outlives this call as job `id`; its end wakes the session. */
+			const report = (id: string, label: string, title: (end: string) => string, work: ReturnType<typeof run>) => {
+				const job = trackJob(owner, id, "subagent", label, cwd, work, () => cancel.abort());
+				onCompletion(job, () => {
+					if (closed) return;
+					const error = job.status !== "done";
+					sendWake(pi, "subagent", `${title(error ? "failed" : "finished")}:\n${job.result}`, { error, usage: job.usage });
+				});
+				return job;
+			};
 			if (input.briefs?.length) {
 				// Every brief is resolved before a child starts, so a bad one cannot leave the others running unheard.
-				const briefs = input.briefs.map((brief) => ({ ...brief, found: prepared(ctx, brief.agent) }));
-				const results = await Promise.all(
-					briefs.map(async (brief) => {
-						const session = randomUUID();
-						const outcome = await runWithFallback(ctx, brief.found, brief.task, sessionDir, session, signal, { pane }, input.timeout);
-						return {
-							info: { agent: brief.agent, session, status: outcome.failed ? "failed" : "done", ...terminal(session) },
-							failed: outcome.failed,
-							usage: outcome.usage,
-							text: `${outcome.failed ? "FAILED" : "DONE"} ${brief.agent} (session ${session}):\n${outcome.text}`,
-						};
-					}),
-				);
-				const answer = results.map((result) => result.text).join("\n\n");
-				// One failed brief must not cost a script the answers of the others.
-				const failed = results.every((result) => result.failed);
-				return {
-					content: [{ type: "text" as const, text: answer }],
-					details: undefined,
-					isError: failed,
-					usage: results.reduce<Usage | undefined>((total, result) => addUsage(total, result.usage), undefined),
-					structuredContent: { agent: "fan-out", status: failed ? "failed" : "done", answer, session: "", resumable: false, children: results.map((r) => r.info) },
+				const briefs = input.briefs.map((brief) => ({ ...brief, found: prepared(ctx, brief.agent), session: randomUUID() }));
+				const names = briefs.map((brief) => brief.agent).join(", ");
+				const fanOut = async (signal: AbortSignal) => {
+					const results = await Promise.all(
+						briefs.map(async (brief) => {
+							const outcome = await runWithFallback(ctx, brief.found, brief.task, sessionDir, brief.session, signal, { pane }, input.timeout);
+							return {
+								info: { agent: brief.agent, session: brief.session, status: outcome.failed ? "failed" : "done", ...terminal(brief.session) },
+								failed: outcome.failed,
+								usage: outcome.usage,
+								text: `${outcome.failed ? "FAILED" : "DONE"} ${brief.agent} (session ${brief.session}):\n${outcome.text}`,
+							};
+						}),
+					);
+					return {
+						text: results.map((result) => result.text).join("\n\n"),
+						// One failed brief must not cost a script the answers of the others.
+						failed: results.every((result) => result.failed),
+						usage: results.reduce<Usage | undefined>((total, result) => addUsage(total, result.usage), undefined),
+						children: results.map((result) => result.info),
+					};
 				};
+				const toBackground = (work: ReturnType<typeof fanOut>, why: string) => {
+					report(id, `briefs: ${names}`, (end) => `Subagents ${names} ${end} (job ${id})`, work);
+					const children = briefs.map(({ agent, session }) => ({ agent, session, status: "running", resumable: false }));
+					return text(`${why} as job ${id}: ${briefs.map(({ agent, session }) => `${agent} (session ${session})`).join(", ")}. job waits on it or kills it, and you are woken with every answer.`, "fan-out", "background", "", undefined, { job: id, children });
+				};
+				if (input.background) return toBackground(fanOut(cancel.signal), "Launched in the background");
+				const outcome = await untilInterrupt(id, signal, (own) => fanOut(AbortSignal.any([own, cancel.signal])));
+				if (!("value" in outcome)) return toBackground(outcome.background, "The user interrupted; the children moved to the background");
+				const { text: answer, failed, usage, children } = outcome.value;
+				return text(answer, "fan-out", failed ? "failed" : "done", "", usage, { children });
 			}
 			if (!input.agent) throw new Error(`subagent needs an agent; known: ${known()}.`);
 			const agent = prepared(ctx, input.agent);
@@ -716,18 +737,9 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				throw new Error(`No child session ${input.resume} to resume; children live in ${sessionDir ?? "no directory, because this session is unsaved"}.`);
 			const session = input.resume ?? randomUUID();
 			if (queued.has(session) || running.some((child) => child.session === session)) throw new Error("This child is still running. Use send.");
-			const cancel = new AbortController();
 			let asked: string | undefined;
-			const cwd = options.cwd();
-			const report = (result: ReturnType<typeof run>) => {
-				const job = trackJob(owner, session, "subagent", `${agent.name}: ${task.split("\n")[0]?.slice(0, 80)}`, cwd, result, () => cancel.abort());
-				job.question = asked;
-				onCompletion(job, () => {
-					if (closed) return;
-					const error = job.status !== "done";
-					const content = `Subagent ${agent.name} ${error ? "failed" : "finished"} (session ${session}):\n${job.result}`;
-					sendWake(pi, "subagent", content, { error, usage: job.usage });
-				});
+			const toBackground = (work: ReturnType<typeof run>) => {
+				report(session, `${agent.name}: ${task.split("\n")[0]?.slice(0, 80)}`, (end) => `Subagent ${agent.name} ${end} (session ${session})`, work).question = asked;
 			};
 			const answerWith = `Answer with { action: "send", session: "${session}", message }; it waits, and you are woken with its result.`;
 			const wakeToAnswer = (question: string) => {
@@ -740,7 +752,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			};
 			if (input.background) {
 				// A background child outlives the tool call, so the call's signal does not cancel it.
-				report(runWithFallback(ctx, agent, task, sessionDir, session, cancel.signal, { pane, onAsk: wakeToAnswer }, input.timeout));
+				toBackground(runWithFallback(ctx, agent, task, sessionDir, session, cancel.signal, { pane, onAsk: wakeToAnswer }, input.timeout));
 				return text(
 					`Launched ${agent.name} in the background as session ${session}; status with { action: "status", session: "${session}" } shows what it is doing, send steers it, job waits on it as ${session}, kill stops it, and you are woken with its result or failure.`,
 					agent.name,
@@ -772,7 +784,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				),
 			);
 			if ("value" in outcome) return text(outcome.value.text, agent.name, outcome.value.failed ? "failed" : "done", session, outcome.value.usage, terminal(session));
-			report(outcome.background);
+			toBackground(outcome.background);
 			return text(
 				asked
 					? `${agent.name} asks:\n${asked}\n${answerWith}`
