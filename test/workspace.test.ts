@@ -10,7 +10,7 @@ import codemode from "../extensions/codemode/index.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { releaseJobs, trackedJob, trackJob } from "../extensions/workspace/jobs.ts";
 import { launchScript } from "../extensions/workspace/pane.ts";
-import { brokenMux, closestId, jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound, withDevshellNotice } from "../extensions/workspace/shell.ts";
+import { brokenMux, closestId, jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound } from "../extensions/workspace/shell.ts";
 import { childArgs, loadAgents, registerSubagent, sessionDigest, sessionExists, sessionTail } from "../extensions/workspace/subagent.ts";
 import { carryChanges, createWorktree, fastForwardBranch, pruneWorktrees, remapPath, removeWorktree } from "../extensions/workspace/worktree.ts";
 import { type Call, createTestSession, type Reply, scriptedProviders } from "./harness.ts";
@@ -789,9 +789,9 @@ test("a pty's EOF marker and CRLF leave the output", () => {
 });
 
 test("a pty job keeps the stderr redirect inside the pty", () => {
-	assert.equal(jobCommand("ls", "/tmp/e", true), ttyCommand("{ ls\n} 2> '/tmp/e'"));
+	assert.equal(jobCommand("ls", "/tmp/e", true), ttyCommand("{ ls\n} 2>> '/tmp/e'"));
 	// Without a pty, sudo fails at once instead of waiting for a password; stdin comes from a file.
-	assert.equal(jobCommand("ls", "/tmp/e", false, undefined, "/tmp/in"), `{ sudo() { command sudo -n "$@"; }\nls\n} 2> '/tmp/e' < '/tmp/in'`);
+	assert.equal(jobCommand("ls", "/tmp/e", false, undefined, "/tmp/in"), `{ sudo() { command sudo -n "$@"; }\nls\n} 2>> '/tmp/e' < '/tmp/in'`);
 });
 test("a wait with no selector is bounded, and a selector is not", () => {
 	assert.equal(waitBound({}), 120);
@@ -858,7 +858,3 @@ test("a broken shared master is recognized from ssh's stderr, which leaves exit 
 	assert.equal(brokenMux("grep: file: No such file or directory"), false);
 });
 
-test("a devshell failure is stderr of the job, ahead of the command's own", () => {
-	assert.equal(withDevshellNotice("boom\n", "no nix"), "[shell] devshell failed, ran without it:\nno nix\nboom\n");
-	assert.equal(withDevshellNotice("boom\n", undefined), "boom\n");
-});

@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, write, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, write, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
@@ -11,6 +11,7 @@ import {
 	type ExtensionContext,
 	truncateTail,
 } from "@earendil-works/pi-coding-agent";
+import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import { type Static, Type } from "typebox";
 import { editDistance } from "./distance.ts";
@@ -28,6 +29,7 @@ export function waitBound(input: { wait_on?: string; wait_seconds?: number }, fa
 const TAIL_LINES = 30;
 /** A shell command's stderr is captured separately, so a JSON payload on stdout stays parseable. */
 const STDERR_MAX_BYTES = 256 * 1024;
+const ERR_POLL_MS = 500;
 /** A pipe write that waits off the event loop, so a full pipe never freezes the session. */
 const writeFd = promisify(write);
 const execRemote = promisify(execFile);
@@ -46,12 +48,12 @@ export function ttyOutput(text: string): string {
 const SUDO_FAILS_FAST = 'sudo() { command sudo -n "$@"; }';
 
 /**
- * The command as the shell runs it: stderr to its own file, so stdout alone stays parseable, under a pty when asked.
+ * The command as the shell runs it: stderr appended to its own file, so stdout alone stays parseable, under a pty when asked.
  * `stdinFile` feeds its standard input; without a pty, a bare `sudo` fails at once instead of waiting for a password.
  */
 export function jobCommand(command: string, errFile: string, tty: boolean, pidFile?: string, stdinFile?: string): string {
 	const body = tty ? command : `${SUDO_FAILS_FAST}\n${command}`;
-	const wrapped = `{ ${body}\n} 2> ${quotePath(errFile)}${stdinFile ? ` < ${quotePath(stdinFile)}` : ""}`;
+	const wrapped = `{ ${body}\n} 2>> ${quotePath(errFile)}${stdinFile ? ` < ${quotePath(stdinFile)}` : ""}`;
 	return tty ? ttyCommand(wrapped, undefined, pidFile) : wrapped;
 }
 /**
@@ -79,7 +81,11 @@ export interface Job extends JobState {
 	cursor: number;
 	/** End of stdout in the log, before stderr is appended. */
 	stdoutBytes?: number;
-	stderrRead?: boolean;
+	/** Holds stderr while the job runs and after. */
+	errFile: string;
+	/** Byte offset of `errFile` that `read` has returned up to. */
+	errCursor: number;
+	/** All of stderr, once the job has ended. */
 	stderr?: string;
 	/** A tty job's shell writes its pid here; it is the session `script`(1) made. */
 	pidFile?: string;
@@ -136,7 +142,7 @@ const runParams = Type.Object({
 	wait_seconds: Type.Optional(
 		Type.Number({ description: `Seconds to wait before returning a job handle while the command keeps running (default ${DEFAULT_WAIT_S}; with background, none).` }),
 	),
-	wait_on: Type.Optional(Type.String({ description: "Regex: return a job handle as soon as an output line matches; later matching lines wake you while it runs." })),
+	wait_on: Type.Optional(Type.String({ description: "Regex: return a job handle as soon as a line of stdout or stderr matches; later matching lines wake you while it runs." })),
 	background: Type.Optional(Type.Boolean({ description: "Return a job handle at once; you are woken when it exits." })),
 	tail: Type.Optional(
 		Type.Number({ description: "Return only the last N lines of output. The full output stays in the log file named in the result; read or grep it instead of piping into tail, head, or grep." }),
@@ -150,7 +156,7 @@ const jobParams = Type.Object({
 			"status: structured jobs (optionally by job id) and worker use. read: new output since the last read. wait: until wait_on matches, wait_seconds pass, or the job ends, else 120s. kill: stop it. write: send input to an interactive command.",
 	}),
 	job: Type.Optional(Type.String({ description: "The job id a run handle, background subagent (its session), script, or watch named." })),
-	wait_on: Type.Optional(Type.String({ description: "wait: regex to return on when an output line matches." })),
+	wait_on: Type.Optional(Type.String({ description: "wait: regex to return on when a line of stdout or stderr matches." })),
 	wait_seconds: Type.Optional(Type.Number({ description: "wait: return after this many seconds even if the job still runs." })),
 	input: Type.Optional(Type.String({ description: "write: text for the command's standard input; end it with a newline to send a line." })),
 	tail: Type.Optional(Type.Number({ description: "Return only the last N lines of output." })),
@@ -189,8 +195,31 @@ const LOST = "Remote command outcome unknown. Check the host before retrying.";
 /** A shared ssh master that broke mid-session: ssh prints this and still exits 0, so the exit code alone looks like success. */
 export const brokenMux = (stderr: string) => /mux_client_request_session|read from master failed/.test(stderr);
 
-/** A devshell that failed to load is stderr of the job, not stdout, and is added once the shell has run. */
-export const withDevshellNotice = (stderr: string, error: string | undefined) => (error ? `[shell] devshell failed, ran without it:\n${error}\n${stderr}` : stderr);
+/** Feeds the whole lines of a stream to `emit`, which learns when a line overwrites the one before it, as after a carriage return. */
+export function lineReader(emit: (line: string, overwrite: boolean) => void) {
+	let partial = "";
+	let overwrite = false;
+	const line = (text: string) => {
+		// A bare carriage return redraws nothing.
+		if (!(overwrite && text === "")) emit(text, overwrite);
+	};
+	return {
+		push(text: string) {
+			const parts = (partial + text).split(/(\r?\n|\r)/);
+			partial = parts.pop() ?? "";
+			// A carriage return that ends the chunk may be the first half of \r\n.
+			if (partial === "" && parts.at(-1) === "\r") partial = `${parts.splice(-2)[0]}\r`;
+			for (let i = 0; i + 1 < parts.length; i += 2) {
+				line(parts[i] ?? "");
+				overwrite = parts[i + 1] === "\r";
+			}
+		},
+		end() {
+			if (partial) line(partial.replace(/\r$/, ""));
+			partial = "";
+		},
+	};
+}
 
 const shellOutputSchema = Type.Object({
 	jobs: Type.Optional(Type.Array(Type.Object({
@@ -237,6 +266,17 @@ export function progressBar(line: string): string | undefined {
 	return `${"█".repeat(filled)}${"░".repeat(BAR_CELLS - filled)} ${Math.round(fraction * 100)}%`;
 }
 
+/** What `file` holds past byte `from`. */
+function readFrom(file: string, from: number): Buffer {
+	const fd = openSync(file, "r");
+	try {
+		const buffer = Buffer.alloc(Math.max(0, fstatSync(fd).size - from));
+		return buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, from));
+	} finally {
+		closeSync(fd);
+	}
+}
+
 function readLog(job: Job, from = 0, end?: number): string {
 	const buffer = readFileSync(job.log);
 	return buffer.subarray(from, end).toString("utf8");
@@ -249,8 +289,8 @@ export interface ShellOptions {
 	env: (cwd: string, devshell?: string) => Promise<NodeJS.ProcessEnv>;
 	/** Why the devshell for `cwd` failed to load, if it did. */
 	devshellError: (cwd: string, devshell?: string) => string | undefined;
-	/** The local command that runs `command` on a host over the shared connection. */
-	sshCommand: (input: { host: string; command: string; cwd?: string; tty?: boolean; stdin?: boolean; ssh?: Static<typeof sshParams> }) => Promise<string>;
+	/** The local commands that run `command` on a host over the shared connection and `stop` it there; `release` gives the session back. */
+	sshCommand: (input: { host: string; command: string; stop: string; cwd?: string; tty?: boolean; stdin?: boolean; ssh?: Static<typeof sshParams> }) => Promise<{ command: string; stop: string; release: () => void }>;
 }
 
 interface StartOptions {
@@ -274,6 +314,8 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		logDir = file ? join(dirname(file), basename(file, ".jsonl"), "logs") : join(tmpdir(), "pi-shell", ctx.sessionManager.getSessionId());
 	});
 	let next = 1;
+	/** Directories whose devshell failure an earlier command already reported. */
+	const reported = new Set<string>();
 	const dirOf = (input?: string) => {
 		const dir = options.cwd(input);
 		if (!existsSync(dir)) throw new Error(`No directory ${dir}`);
@@ -299,7 +341,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		const structuredContent: ShellResult = {
 			...shape(job, shown.content),
 			output_kind: "final",
-			stderr: job.stderr ?? "",
+			stderr: lines === undefined ? (job.stderr ?? "") : lastLines(job.stderr ?? "", lines, STDERR_MAX_BYTES).content,
 			truncated: shown.truncated,
 			wall_time_seconds: Math.round(((job.ended ?? Date.now()) - job.started) / 100) / 10,
 		};
@@ -341,22 +383,30 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		}
 		// stderr goes to its own file, inside the pty too, so a command's JSON on stdout stays parseable.
 		const errFile = join(logDir, `${process.pid}-${id}.err`);
-		// The shell opens this file with 2> and truncates it at start, so a notice is added after the run.
-		writeFileSync(errFile, "");
+		const devshell = `${cwd}#${start.devshell ?? ""}`;
+		writeFileSync(errFile, devshellError && !reported.has(devshell) ? `[shell] devshell failed, ran without it:\n${devshellError}\n` : "");
+		if (devshellError) reported.add(devshell);
 		writeFileSync(log, "");
 		// A tty's shell is its own session, so its pid is the only handle on the group that holds the command.
 		const pidFile = tty ? join(logDir, `${process.pid}-${id}.pid`) : undefined;
 		if (pidFile) writeFileSync(pidFile, "");
 		const controller = new AbortController();
 		const listeners: Job["listeners"] = new Set();
-		let partial = "";
-		let overwrite = false;
-		const emit = (line: string) => {
-			// A bare carriage return redraws nothing.
-			if (overwrite && line === "") return;
+		const emit = (line: string, overwrite: boolean) => {
 			for (const listener of listeners) listener(line, overwrite);
 		};
-		const job: Job = { owner, kind: "command", id, label, log, kill: () => stop(job, "killed by job kill"), cwd, started: Date.now(), status: "running", controller, cursor: 0, listeners, pidFile, remoteStop: start.remoteStop, done: Promise.resolve(), stdin: stdinFd };
+		const stdout = lineReader(emit);
+		const stderr = lineReader(emit);
+		const decoder = new StringDecoder("utf8");
+		let errBytes = 0;
+		// stderr goes to a file, so its lines reach a wait and the live view by polling it.
+		const pump = () => {
+			const added = readFrom(errFile, errBytes);
+			errBytes += added.length;
+			if (added.length > 0) stderr.push(decoder.write(added));
+		};
+		const pumping = setInterval(pump, ERR_POLL_MS);
+		const job: Job = { owner, kind: "command", id, label, log, kill: () => stop(job, "killed by job kill"), cwd, started: Date.now(), status: "running", controller, cursor: 0, errFile, errCursor: 0, listeners, pidFile, remoteStop: start.remoteStop, done: Promise.resolve(), stdin: stdinFd };
 		job.done = ops
 			.exec(jobCommand(command, errFile, tty, pidFile, stdinFile), cwd, {
 				signal: controller.signal,
@@ -365,14 +415,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 					// The pty's own EOF marker and CRLF would otherwise reach the log and every parsed line.
 					const text = tty ? ttyOutput(data.toString("utf8")) : data.toString("utf8");
 					appendFileSync(log, tty ? text : data);
-					const parts = (partial + text).split(/(\r?\n|\r)/);
-					partial = parts.pop() ?? "";
-					// A carriage return that ends the chunk may be the first half of \r\n.
-					if (partial === "" && parts.at(-1) === "\r") partial = `${parts.splice(-2)[0]}\r`;
-					for (let i = 0; i + 1 < parts.length; i += 2) {
-						emit(parts[i] ?? "");
-						overwrite = parts[i + 1] === "\r";
-					}
+					stdout.push(text);
 				},
 			})
 			.then(({ exitCode }) => {
@@ -385,18 +428,21 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			})
 			.finally(() => {
 			job.ended = Date.now();
+			clearInterval(pumping);
 			// The log holds both streams for reading later; the two fields keep them apart for parsing.
 			job.stdoutBytes = existsSync(log) ? statSync(log).size : 0;
-			job.stderr = withDevshellNotice(existsSync(errFile) ? readFileSync(errFile, "utf8") : "", devshellError);
-			if (job.remoteStop && (job.exitCode === 255 || brokenMux(job.stderr))) {
+			if (job.remoteStop && (job.exitCode === 255 || brokenMux(readFileSync(errFile, "utf8")))) {
 				job.status = "failed";
 				job.reason = LOST;
 				if (job.exitCode === 0) job.exitCode = null;
-				job.stderr += `\n${LOST}\n`;
+				appendFileSync(errFile, `\n${LOST}\n`);
 			}
+			pump();
+			stdout.end();
+			stderr.end();
+			job.stderr = readFileSync(errFile, "utf8");
 			if (job.stderr.trim()) appendFileSync(log, `\n[stderr]\n${job.stderr}`);
 			job.stderr = job.stderr.slice(-STDERR_MAX_BYTES);
-			if (partial) emit(partial.replace(/\r$/, ""));
 			if (job.stdin !== undefined) closeSync(job.stdin);
 			job.stdin = undefined;
 			for (const file of [pidFile, stdinFile])
@@ -471,12 +517,10 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		const output = readLog(job, job.cursor, job.stdoutBytes);
 		job.cursor += Buffer.byteLength(output);
 		const shown = view(output, lines);
-		const content = shape(job, shown);
-		if (job.stderr && !job.stderrRead) {
-			content.stderr = job.stderr;
-			job.stderrRead = true;
-		}
-		return { ...text(`${why}\n${summary(job)}\n${shown}`), structuredContent: content };
+		const errors = readFrom(job.errFile, job.errCursor);
+		job.errCursor += errors.length;
+		const stderr = view(errors.toString("utf8"), lines);
+		return { ...text(`${why}\n${summary(job)}\n${shown}${stderr ? `\n[stderr]\n${stderr}` : ""}`), structuredContent: { ...shape(job, shown), stderr } };
 	};
 
 	const regex = (source: string | undefined) => (source ? new RegExp(source.replace(/^\(\?i\)/, ""), source.startsWith("(?i)") ? "i" : "") : undefined);
@@ -570,19 +614,31 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			if (input.host && input.devshell) throw new Error("devshell applies to local commands; a host runs its own shell.");
 			// A run on a host records its remote pid in a file named for this job, so stop can end it there.
 			const remotePid = input.host ? `/tmp/pi-run-${randomBytes(8).toString("hex")}` : undefined;
-			const ssh = (command: string, cwd?: string, tty?: boolean, stdin?: boolean) => options.sshCommand({ host: input.host as string, command, cwd, tty, stdin, ssh: input.ssh });
-			const command = remotePid ? await ssh(remoteJob(input.command, remotePid), input.cwd, input.tty, input.stdin !== undefined || input.interactive) : input.command;
+			const remote = remotePid
+				? await options.sshCommand({
+						host: input.host as string,
+						command: remoteJob(input.command, remotePid),
+						stop: remoteKill(remotePid),
+						cwd: input.cwd,
+						tty: input.tty,
+						stdin: input.stdin !== undefined || input.interactive,
+						ssh: input.ssh,
+					})
+				: undefined;
 			const label = input.host ? `${input.host}${input.cwd ? ` (in ${input.cwd})` : ""}: ${input.command}` : input.command;
-			const remoteStop = remotePid ? await ssh(remoteKill(remotePid)) : undefined;
-			const job = await start(ctx.sessionManager.getSessionId(), command, input.host ? dirOf() : dirOf(input.cwd), {
+			const job = await start(ctx.sessionManager.getSessionId(), remote?.command ?? input.command, input.host ? dirOf() : dirOf(input.cwd), {
 				label,
 				tty: input.tty,
 				stdin: input.stdin,
 				interactive: input.interactive,
 				devshell: input.devshell,
 				remote: Boolean(input.host),
-				...(remoteStop ? { remoteStop } : {}),
+				remoteStop: remote?.stop,
+			}).catch((error) => {
+				remote?.release();
+				throw error;
 			});
+			if (remote) void job.done.then(remote.release);
 			if (input.timeout !== undefined) {
 				const timer = setTimeout(() => void stop(job, `killed after the ${input.timeout}s timeout`), input.timeout * 1000);
 				void job.done.then(() => clearTimeout(timer));
@@ -675,7 +731,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			}
 			const job = findJob(owner, input.job);
 			if (input.action === "kill") {
-				if (job.status !== "running") throw new Error(`${job.id} has finished; kill needs a running job.`);
+				if (job.status !== "running") return job.kind === "command" ? progress(job, "Already finished; nothing to kill.", input.tail) : externalResult(job, "Already finished; nothing to kill.");
 				if (!job.kill) throw new Error(`${job.id} cannot be killed from here.`);
 				job.claimed = true;
 				await job.kill();

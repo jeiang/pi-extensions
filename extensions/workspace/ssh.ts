@@ -12,6 +12,8 @@ const DEFAULT_OPTIONS: Record<string, string> = { BatchMode: "yes", ConnectTimeo
 const OWNED = new Set(["controlmaster", "controlpath", "controlpersist"]);
 /** They run local programs or load local code, out of the guards' sight, or replace the command. */
 const REFUSED = new Set(["proxycommand", "localcommand", "permitlocalcommand", "knownhostscommand", "remotecommand", "pkcs11provider", "securitykeyprovider"]);
+/** Commands per connection: half of sshd's default of ten sessions, so the command that stops each one finds a session too. */
+const SESSIONS = 5;
 const HOST = /^[A-Za-z0-9_.@:[\]-]+$/;
 const OPTION = /^[A-Za-z][A-Za-z0-9]*$/;
 
@@ -74,22 +76,24 @@ export function remoteCommand(command: string, cwd?: string, stdin = false): str
 }
 
 /**
- * One shared ssh connection per host and option set for the session: `command` gives the local
- * command line that runs a command over it, and the `transfer` tool copies files over it.
+ * Shared ssh connections per host and option set for the session, one until it is full: `command` gives the
+ * local command lines that run a command over one and stop it, and the `transfer` tool copies files over one.
  */
 export function registerSsh(pi: ExtensionAPI, env: () => Promise<NodeJS.ProcessEnv>, dir: (path?: string) => string) {
 	// Unix socket paths are capped near 104 bytes, so the sockets live in a short directory.
 	const socketDir = `/tmp/pi-ssh-${userInfo().uid}`;
 	const masters = new Map<string, { path: string; host: string; ready: Promise<void> }>();
 
-	const control = (host: string, opts: string[]) => {
-		const key = createHash("sha256").update(JSON.stringify([host, opts])).digest("hex").slice(0, 16);
+	/** Sessions in use per connection. */
+	const inUse = new Map<string, number>();
+
+	const control = (host: string, opts: string[], slot: number) => {
+		const key = createHash("sha256").update(JSON.stringify([host, opts, slot])).digest("hex").slice(0, 16);
 		return { key, path: `${socketDir}/${process.pid}-${key}` };
 	};
 
 	/** Opens the master once; parallel calls wait for it, and a dead one is reopened. */
-	const ensureMaster = (host: string, opts: string[]) => {
-		const { key, path } = control(host, opts);
+	const ensureMaster = (host: string, opts: string[], { key, path }: ReturnType<typeof control>) => {
 		const ssh = async (args: string[]) => exec("ssh", ["-o", `ControlPath=${path}`, ...args], { env: await env() });
 		const previous = masters.get(key)?.ready ?? Promise.resolve();
 		const ready = previous
@@ -121,17 +125,29 @@ export function registerSsh(pi: ExtensionAPI, env: () => Promise<NodeJS.ProcessE
 		}
 	});
 
+	/** Takes a session on the host's first connection with room; when all are full it opens another. `release` gives it back. */
 	const connection = async (host: string, ssh: SshParams = {}) => {
 		if (!HOST.test(host) || host.startsWith("-")) throw new Error(`Not a host: ${host}`);
 		const opts = [...sshOptions(ssh.options), ...connectionFlags({ identity: ssh.identity, port: ssh.port, agentForward: ssh.agent_forward })];
-		return { opts, path: await ensureMaster(host, opts) };
+		let slot = 0;
+		while ((inUse.get(control(host, opts, slot).key) ?? 0) >= SESSIONS) slot++;
+		const chosen = control(host, opts, slot);
+		const use = (change: number) => void inUse.set(chosen.key, (inUse.get(chosen.key) ?? 0) + change);
+		use(1);
+		const release = () => use(-1);
+		return ensureMaster(host, opts, chosen).then(
+			(path) => ({ opts, path, release }),
+			(error) => {
+				release();
+				throw error;
+			},
+		);
 	};
 
-	const command = async (input: { host: string; command: string; cwd?: string; tty?: boolean; stdin?: boolean; ssh?: SshParams }) => {
-		const { opts, path } = await connection(input.host, input.ssh);
-		return ["ssh", ...opts, ...sessionFlags(input), "-o", "ControlMaster=no", "-o", `ControlPath=${path}`, "--", input.host, remoteCommand(input.command, input.cwd, input.stdin)]
-			.map(quote)
-			.join(" ");
+	const command = async (input: { host: string; command: string; stop: string; cwd?: string; tty?: boolean; stdin?: boolean; ssh?: SshParams }) => {
+		const { opts, path, release } = await connection(input.host, input.ssh);
+		const line = (flags: string[], remote: string) => ["ssh", ...opts, ...flags, "-o", "ControlMaster=no", "-o", `ControlPath=${path}`, "--", input.host, remote].map(quote).join(" ");
+		return { command: line(sessionFlags(input), remoteCommand(input.command, input.cwd, input.stdin)), stop: line(sessionFlags({}), remoteCommand(input.stop)), release };
 	};
 
 	pi.registerTool({
@@ -144,7 +160,7 @@ export function registerSsh(pi: ExtensionAPI, env: () => Promise<NodeJS.ProcessE
 		exposure: "codemode",
 		async execute(_id, input: TransferParams, signal) {
 			// The port goes as scp's -P, so only the connection's -o options and key pass through here.
-			const { opts, path } = await connection(input.host, input.ssh);
+			const { opts, path, release } = await connection(input.host, input.ssh);
 			const scpOpts = opts.flatMap((arg, i, all) => (arg === "-p" ? ["-P", all[i + 1] ?? ""] : all[i - 1] === "-p" ? [] : arg === "-A" ? [] : [arg]));
 			const local = dir(input.local.replace(/^@/, ""));
 			const remote = `${input.host}:${input.remote}`;
@@ -152,7 +168,7 @@ export function registerSsh(pi: ExtensionAPI, env: () => Promise<NodeJS.ProcessE
 			const { stdout, stderr } = await exec("scp", [...scpOpts, ...(input.recursive ? ["-r"] : []), "-o", "ControlMaster=no", "-o", `ControlPath=${path}`, "--", from, to], {
 				env: await env(),
 				signal,
-			});
+			}).finally(release);
 			const output = `${input.direction === "upload" ? "Uploaded" : "Downloaded"} ${from} -> ${to}${(stdout + stderr).trim() ? `\n${(stdout + stderr).trim()}` : ""}`;
 			return { content: [{ type: "text", text: output }], details: undefined, structuredContent: { output } };
 		},
