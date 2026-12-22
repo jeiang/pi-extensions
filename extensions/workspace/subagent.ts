@@ -19,7 +19,7 @@ const DEFAULT_MAX_CONCURRENT = 3;
 const DEFAULT_TIMEOUT_S = 30 * 60;
 const STDERR_TAIL_LINES = 20;
 /** Provider refusals that another model can answer immediately. */
-const PROVIDER_LIMIT = /usage.?limit|rate.?limit|too many requests|quota|resource.?exhausted|budget.?exhausted/i;
+const PROVIDER_LIMIT = /usage.?limit|usage is used up|rate.?limit|too many requests|quota|resource.?exhausted|budget.?exhausted/i;
 
 export interface Agent {
 	name: string;
@@ -40,6 +40,9 @@ const list = (value: unknown): string[] =>
 	(Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : []).flatMap((item) =>
 		typeof item === "string" && item.trim() ? [item.trim()] : [],
 	);
+
+/** `agent` on another model; a level in `model` replaces the agent's own. */
+const onModel = (agent: Agent, model: string): Agent => ({ ...agent, model, thinking: parseModelSpec(model)?.level ? undefined : agent.thinking });
 
 /** Agent definitions in `dir`: Markdown files whose frontmatter names the model, tools, and extensions of the child. */
 export function loadAgents(dir: string): Agent[] {
@@ -495,6 +498,15 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	): Promise<{ text: string; failed: boolean; usage?: Usage; rateLimited?: boolean }> => {
 		const models = fallbacks(ctx, agent);
 		let current = agent;
+		const own = agent.model ? parseModelSpec(agent.model) : undefined;
+		// A model nobody is signed in to fails before its first request; only the user can sign in, so the notice is theirs.
+		if (own && !ctx.modelRegistry.getAvailable().some((model) => model.provider === own.provider && model.id === own.id)) {
+			const next = models.shift();
+			if (next) {
+				ctx.ui.notify(`${agent.name}'s model ${agent.model} is not available; it runs on ${next}. /subagents ${agent.name} picks another.`, "warning");
+				current = onModel(agent, next);
+			}
+		}
 		let prompt = task;
 		let last: { text: string; failed: boolean; usage?: Usage; rateLimited?: boolean } | undefined;
 		let usage: Usage | undefined;
@@ -505,8 +517,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			if (!outcome.failed || !outcome.rateLimited || signal?.aborted) break;
 			const next = models[attempt];
 			if (!next) break;
-			const level = parseModelSpec(next)?.level;
-			current = { ...agent, model: next, ...(level ? { thinking: undefined } : {}) };
+			current = onModel(agent, next);
 			prompt = "The previous request was rate-limited. Continue from where you stopped and give your final answer.";
 		}
 		return last!;
@@ -527,8 +538,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		if (!agent) throw new Error(`No agent "${name}"; known: ${known()}.`);
 		if (agentOff(ctx, name)) throw new Error(`${name} is off for this session; the user turned it off with /subagents.`);
 		const model = agentModel(ctx, name);
-		// A level in the session's model replaces the agent's own.
-		return model ? { ...agent, model, thinking: parseModelSpec(model)?.level ? undefined : agent.thinking } : agent;
+		return model ? onModel(agent, model) : agent;
 	};
 	/** The agents this session may run: a list without the ones the user turned off keeps the model from calling them. */
 	const paramsFor = (on: Agent[]) => Type.Object({
