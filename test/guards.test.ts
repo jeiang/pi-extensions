@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import codemode from "../extensions/codemode/index.ts";
-import guards, { branchSwitch, commandGuard, maskSecrets, restrictedFolder, restoredGrants, savedGrants, switchesBranch, switchViolation, usesSudo, writesInto } from "../extensions/guards/index.ts";
+import guards, { branchSwitch, commandGuard, maskSecrets, restrictedFolder, restoredGrants, savedGrants, switchesBranch, switchViolation, unsignedCommit, usesSudo, writesInto } from "../extensions/guards/index.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
@@ -117,6 +117,20 @@ test("branch switches need the user only in the main checkout or onto the defaul
 	assert.ok(switchViolation("git switch main", linked), "default branch in a worktree");
 	assert.ok(switchViolation("git checkout master", linked), "master counts as default");
 	assert.equal(switchViolation("git status", dir), undefined);
+});
+
+test("a commit with signing off needs the user, except in a test repository", () => {
+	const dir = mkdtempSync(join(tmpdir(), "guards-sign-"));
+	execFileSync("git", ["init", "-q", dir]);
+	const unsigned = "git add -A && git -c commit.gpgsign=false commit -q -m 'fix: x'";
+	assert.equal(unsignedCommit(unsigned, dir), false);
+	execFileSync("git", ["-C", dir, "remote", "add", "origin", "git@example.test:o/r"]);
+	for (const command of [unsigned, "git -c user.name=x -c 'commit.gpgSign=false' commit -m x", "git -C . commit --no-gpg-sign -m x", "git config --local commit.gpgsign false", "git cherry-pick --no-gpg-sign abc"]) {
+		assert.equal(unsignedCommit(command, dir), true, command);
+	}
+	for (const command of ["git config --get commit.gpgsign", "git commit -m 'docs: why --no-gpg-sign is refused'", "git -c commit.gpgsign=false status --short", "git init -q t && git -C t -c commit.gpgsign=false commit --allow-empty -m x"]) {
+		assert.equal(unsignedCommit(command, dir), false, command);
+	}
 });
 
 test("finds writes into a folder, not reads from it", () => {
