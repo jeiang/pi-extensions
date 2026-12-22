@@ -98,6 +98,7 @@ const outputSchema = Type.Object({
 	),
 	build: Type.Optional(Type.Array(Type.String({ description: "Not in any configured cache." }))),
 	fetch: Type.Optional(Type.Array(Type.String())),
+	unknown: Type.Optional(Type.Array(Type.String({ description: "The store does not hold their derivations, so nix cannot say whether it would build or fetch them." }))),
 	download_mib: Type.Optional(Type.Number()),
 	unpacked_mib: Type.Optional(Type.Number()),
 	heavy: Type.Optional(Type.Array(Type.String({ description: "Likely heavy builds (big-parallel or compiler/kernel/browser names); a hint." }))),
@@ -180,15 +181,17 @@ async function nixOk(args: string[], cwd: string, signal: AbortSignal | undefine
 
 const toMiB = (size: number, unit: string) => size * ({ B: 1 / 1048576, KiB: 1 / 1024, MiB: 1, GiB: 1024, TiB: 1048576 }[unit] ?? 1);
 
-/** Reads `nix build --dry-run` output: what will be built and what will be fetched. */
+/** Reads `nix build --dry-run` output: what will be built, what will be fetched, and what nix cannot tell. */
 export function parseDryRun(text: string) {
 	const build: string[] = [];
 	const fetch: string[] = [];
+	const unknown: string[] = [];
 	let download = 0;
 	let unpacked = 0;
 	let into: string[] | undefined;
 	for (const line of text.split("\n")) {
 		if (/^(this derivation|these \d+ derivations) will be built:/.test(line)) into = build;
+		else if (line.startsWith("don't know how to build these paths")) into = unknown;
 		else if (/^(this path|these \d+ paths) will be fetched/.test(line)) {
 			into = fetch;
 			const sizes = /\(([\d.]+) (\w+) download, ([\d.]+) (\w+) unpacked\)/.exec(line);
@@ -199,7 +202,7 @@ export function parseDryRun(text: string) {
 		} else if (into && /^\s+\/nix\/store\//.test(line)) into.push(line.trim());
 		else into = undefined;
 	}
-	return { build, fetch, download_mib: Math.round(download * 10) / 10, unpacked_mib: Math.round(unpacked * 10) / 10 };
+	return { build, fetch, ...(unknown.length > 0 ? { unknown } : {}), download_mib: Math.round(download * 10) / 10, unpacked_mib: Math.round(unpacked * 10) / 10 };
 }
 
 const storeName = (path: string) => path.replace(/^\/nix\/store\/[a-z0-9]{32}-/, "").replace(/\.drv$/, "");
@@ -223,6 +226,7 @@ async function heavyOf(drvs: string[], cwd: string, signal: AbortSignal | undefi
 
 /** `alda` → its system toplevel; `.#x` and `nixpkgs#x` stay as they are; any other installable gets `<flake>#`. */
 async function installableOf(output: string, flake: string, cwd: string, signal: AbortSignal | undefined): Promise<string> {
+	if (!output.trim()) throw new Error("An empty output would mean the flake's default package; name the output.");
 	if (output.includes("#") || output.startsWith("/nix/store/")) return output;
 	if (/^[\w-]+$/.test(output)) {
 		const kind = await kindOf(output, flake, cwd, signal);
@@ -230,6 +234,9 @@ async function installableOf(output: string, flake: string, cwd: string, signal:
 	}
 	return `${flake}#${output}`;
 }
+
+/** `installable` as `nix build` takes it: a bare .drv path names the derivation file, with `^*` its outputs. */
+const buildable = (installable: string) => (installable.endsWith(".drv") ? `${installable}^*` : installable);
 
 async function kindOf(host: string, flake: string, cwd: string, signal: AbortSignal | undefined): Promise<"nixos" | "darwin"> {
 	for (const kind of ["nixos", "darwin"] as const) {
@@ -520,14 +527,15 @@ async function dryRun(input: Params, flake: string, cwd: string, signal: AbortSi
 	if (!input.outputs?.length) throw new Error("dry_run needs outputs.");
 	const { ok, errors } = await resolveEach(input.outputs, (output) => installableOf(output, flake, cwd, signal));
 	if (ok.length === 0) throw new Error(`dry_run resolved no output:\n${errors.map((entry) => `${entry.output}: ${entry.error}`).join("\n")}`);
-	const run = await nix(dryRunArgs(ok.map((entry) => entry.value), input.store), cwd, signal);
+	const run = await nix(dryRunArgs(ok.map((entry) => buildable(entry.value)), input.store), cwd, signal);
 	if (run.code !== 0) throw failure(run, "nix build --dry-run");
 	const parsed = parseDryRun(run.stderr);
 	return {
 		action: "dry_run",
 		...parsed,
 		heavy: await heavyOf(parsed.build, cwd, signal),
-		note: input.store ? `Counted against ${input.store}; evaluation stayed local.` : "Counted against this machine's substituters; CI may use others.",
+		note: input.store
+			? `Counted against ${input.store}; evaluation stayed local.${parsed.unknown ? " It lacks the derivations of the unknown paths: dry_run them on that host, or build." : ""}` : "Counted against this machine's substituters; CI may use others.",
 		...(errors.length ? { errors } : {}),
 	};
 }
@@ -541,7 +549,7 @@ async function build(input: Params, flake: string, cwd: string, signal: AbortSig
 	if (!input.outputs?.length) throw new Error("build needs outputs.");
 	const { ok, errors } = await resolveEach(input.outputs, (output) => installableOf(output, flake, cwd, signal));
 	if (ok.length === 0) throw new Error(`build resolved no output:\n${errors.map((entry) => `${entry.output}: ${entry.error}`).join("\n")}`);
-	const run = await nix(buildArgs(ok.map((entry) => entry.value), input.store), cwd, signal);
+	const run = await nix(buildArgs(ok.map((entry) => buildable(entry.value)), input.store), cwd, signal);
 	if (run.code !== 0) throw failure(run, "nix build");
 	const parsed = JSON.parse(run.stdout || "[]") as { drvPath?: string; outputs?: Record<string, string> }[];
 	const built = ok.map(({ output }, index) => ({
