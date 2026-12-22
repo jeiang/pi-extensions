@@ -8,12 +8,14 @@ import {
 	type AgentToolUpdateCallback,
 	createLocalBashOperations,
 	type ExtensionAPI,
+	type ExtensionContext,
 	truncateTail,
 } from "@earendil-works/pi-coding-agent";
 import { promisify } from "node:util";
 import { type Static, Type } from "typebox";
 import { editDistance } from "./distance.ts";
 import { type JobState, type Task, type TrackedJob, jobInfo, onCompletion, registerJob, releaseJobs, trackedJob, trackedJobs, workerStatus } from "./jobs.ts";
+import { clip } from "./subagent.ts";
 import { registerWakeRenderer, sendWake } from "./wake.ts";
 
 /** A wait with no bound of its own returns after this many seconds; the job keeps running. */
@@ -457,10 +459,13 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		void job.done.then(() => job.listeners.delete(onLine));
 	};
 
-	const reportExit = (job: Job) => onCompletion(job, () => {
-		if (job.status === "killed") return;
-		wake(`Job finished: ${summary(job)}\nLast lines:\n${tail(readLog(job))}`, jobInfo(job).status === "failed");
-	});
+	const reportExit = (job: Job) => {
+		job.background = true;
+		onCompletion(job, () => {
+			if (job.status === "killed") return;
+			wake(`Job finished: ${summary(job)}\nLast lines:\n${tail(readLog(job))}`, jobInfo(job).status === "failed");
+		});
+	};
 
 	const progress = (job: Job, why: string, lines?: number) => {
 		const output = readLog(job, job.cursor, job.stdoutBytes);
@@ -599,6 +604,43 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			if (pattern) watchLater(job, pattern);
 			reportExit(job);
 			return handle(job, why === "match" ? "Matched; still running." : `Still running after ${seconds}s; moved to the background, and you are woken when it exits.`, input.tail);
+		},
+	});
+
+	const runningJobs = (ctx: ExtensionContext) => trackedJobs(ctx.sessionManager.getSessionId()).filter((job) => job.background && job.status === "running");
+	const age = (job: TrackedJob) => duration(Date.now() - job.started);
+	const title = (job: TrackedJob, limit: number) => clip(job.label, limit);
+
+	let footer: NodeJS.Timeout | undefined;
+	pi.on("session_start", (_event, ctx) => {
+		clearInterval(footer);
+		if (!ctx.hasUI) return;
+		footer = setInterval(() => {
+			// The subagents have their own count in the footer.
+			const [first, ...more] = runningJobs(ctx).filter((job) => job.kind !== "subagent");
+			ctx.ui.setStatus("jobs", first && `background: ${title(first, 50)} ${age(first)}${more.length > 0 ? ` +${more.length}` : ""} (/jobs)`);
+		}, 5000);
+	});
+	pi.on("session_shutdown", () => clearInterval(footer));
+
+	pi.registerCommand("jobs", {
+		description: "Show what runs in the background and what it printed last; /jobs kill <id> stops one and tells the agent",
+		getArgumentCompletions: (prefix) =>
+			trackedJobs().filter((job) => job.background && job.status === "running").map((job) => ({ value: `kill ${job.id}`, label: `kill ${job.id}: ${title(job, 60)}` })).filter((item) => item.value.startsWith(prefix)),
+		handler: async (args, ctx) => {
+			const running = runningJobs(ctx);
+			const [verb, id] = args.trim().split(/\s+/);
+			if (!verb) {
+				const last = (job: TrackedJob) => job.kind === "command" && tail(readLog(job).trimEnd(), 1).trim();
+				const rows = running.map((job) => [`${job.id} [${age(job)}] ${title(job, 160)}`, last(job) && `  ${clip(last(job) || "", 160)}`].filter(Boolean).join("\n"));
+				return ctx.ui.notify(rows.join("\n") || "Nothing runs in the background.", "info");
+			}
+			const job = verb === "kill" ? running.find((entry) => entry.id === id) : undefined;
+			if (!job?.kill) return ctx.ui.notify(verb === "kill" ? `No running job ${id ?? "(none given)"} to stop.` : "Usage: /jobs [kill <id>]", "error");
+			job.claimed = true;
+			await job.kill();
+			wake(`The user stopped ${job.id}: ${title(job, 160)}`);
+			ctx.ui.notify(`Stopped ${job.id}.`, "info");
 		},
 	});
 

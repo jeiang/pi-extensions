@@ -13,6 +13,8 @@ export interface JobState {
 	kill?: () => void | Promise<void>;
 	/** A result delivered by the job tool must not also wake the session. */
 	claimed?: boolean;
+	/** The call that started it has returned, so the job ends with a wake-up. */
+	background?: boolean;
 }
 
 export interface Task extends JobState {
@@ -34,6 +36,9 @@ const store = globalThis as typeof globalThis & { [KEY]?: { jobs: Map<string, Tr
 const pool = (store[KEY] ??= { jobs: new Map<string, TrackedJob>(), active: 0 });
 export const trackedJob = (owner: string, id: string) => pool.jobs.get(`${owner}:${id}`);
 export const trackedJobs = (owner?: string) => [...pool.jobs.values()].filter((job) => owner === undefined || job.owner === owner);
+
+/** Whether a script, child, or watch still runs that wakes the session at its end; a command may be a server that never ends. */
+export const wakePending = (owner: string) => trackedJobs(owner).some((job) => job.kind !== "command" && job.status === "running");
 
 export function workerStatus() {
 	const max = Number(process.env.PI_CODEMODE_MAX_WORKERS);
@@ -91,7 +96,7 @@ export function jobInfo(job: TrackedJob) {
 
 /** A task publishes one final reply. Commands additionally stream output and accept input. */
 export function trackJob(owner: string, id: string, kind: Task["kind"], label: string, cwd: string, work: Promise<{ text: string; failed?: boolean; value?: Task["value"]; usage?: Usage }>, kill?: () => void): Task {
-	const job: Task = { owner, id, kind, label, cwd, started: Date.now(), status: "running", done: Promise.resolve() };
+	const job: Task = { owner, id, kind, label, cwd, started: Date.now(), status: "running", done: Promise.resolve(), background: true };
 	if (kind === "subagent") job.attention = Promise.withResolvers<void>();
 	let stopped = false;
 	if (kill) job.kill = () => {

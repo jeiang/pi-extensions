@@ -6,6 +6,7 @@ import { Box, Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { addUsage } from "../footer/cost.ts";
 import { effectsOf } from "../workspace/effects.ts";
+import { wakePending } from "../workspace/jobs.ts";
 import { agentModel, parseModelSpec, setAgent, THINKING_LEVELS } from "../workspace/overrides.ts";
 import { loadAgents } from "../workspace/subagent.ts";
 import { setReviewer } from "./review.ts";
@@ -251,7 +252,7 @@ export function createCheck(config: CheckConfig, instructions: string) {
 
 		// The last actionable point of a run: the agent continues in the same run and restates its report.
 		pi.on("agent_before_settle", async (event, ctx) => {
-			if (!enabled || event.outcome !== "completed" || checkedThisInput || !acted || proposed) return;
+			if (!enabled || event.outcome !== "completed" || checkedThisInput || !acted || proposed || wakePending(ctx.sessionManager.getSessionId())) return;
 			// The model's signal is already gone at agent_before_settle.
 			const review = new AbortController();
 			const off = pi.events.on("workspace:interrupt", () => review.abort());
