@@ -1,8 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
 
 const NAME = "scratch";
 
@@ -25,22 +24,8 @@ export function scratchFiles(dir: string): { path: string; bytes: number }[] {
 
 const listed = (files: { path: string; bytes: number }[]) => files.map((file) => `- ${file.path} (${file.bytes} B)`).join("\n");
 
-/** Notes that outlive the context: facts from a long exploration, or work a later agent picks up. */
+/** Reminds a resumed session of the notes it left in its scratch directory, which codemode gives scripts as SCRATCH. */
 export default function (pi: ExtensionAPI) {
-	pi.registerTool({
-		name: NAME,
-		label: "Scratch",
-		description:
-			"Get this session's scratch directory, for notes that must outlive the context: facts found while exploring a large codebase, work handed to a later agent, findings the user does not need as a report. It is in the session folder, outside the working tree, so nothing written there reaches the repository or a commit. The call returns the absolute path and creates the directory; write, read, and edit files under it with the file tools, as any other file.",
-		promptSnippet: "The session's scratch directory for notes that outlive the context (write them with the file tools)",
-		parameters: Type.Object({}),
-		async execute(_id, _input, _signal, _onUpdate, ctx) {
-			const dir = scratchDir(ctx.sessionManager.getSessionFile(), ctx.sessionManager.getSessionId());
-			mkdirSync(dir, { recursive: true });
-			return { content: [{ type: "text", text: dir }], details: undefined };
-		},
-	});
-
 	// A resumed run cannot remember what it wrote there; name the files once so it reads them instead of repeating the work.
 	pi.on("session_start", (event, ctx) => {
 		if (event.reason !== "resume") return;

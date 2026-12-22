@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { readableArgs, readableJson } from "../workspace/readable.ts";
 import { inBackground, registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
+import { scratchDir } from "../scratch/index.ts";
 import { sessionDir } from "../workspace/cwd.ts";
 import { onCompletion, runScript, trackJob, workerStatus } from "../workspace/jobs.ts";
 import { HELPER_NAMES } from "./names.ts";
@@ -20,11 +22,11 @@ const WAITS = /\b(pr_watch|run_watch)\b|\.wait\(|["']wait["']|\btools\.subagent\
 
 /**
  * Helpers every script gets. One line each, so the script's own line numbers do not move.
- * `SPILL` is the session's spill directory, filled in per call.
+ * `SPILL` is the session's spill directory and `SCRATCH` its scratch directory, filled in per call.
  */
-function prelude(spill: string): string {
+function prelude(spill: string, scratch: string): string {
 	return [
-		`const SPILL = ${JSON.stringify(spill)};`,
+		`const SPILL = ${JSON.stringify(spill)}; const SCRATCH = ${JSON.stringify(scratch)};`,
 		"const parse = (text) => { const s = String(text ?? ''); const at = Math.min(...[s.indexOf('{'), s.indexOf('[')].filter((n) => n >= 0)); if (at < 0) throw new Error(`no JSON in: ${s.slice(0, 200)}`); return JSON.parse(s.slice(at)); };",
 		"const handle = (r) => { r.json = () => parse(r.output); r.jsonErr = () => parse(r.stderr); r.lines = () => lines(r.output); if (r.job && r.status === 'running') { r.wait = (o = {}) => tools.job({ action: 'wait', job: r.job, ...o }).then(handle); r.read = (o = {}) => tools.job({ action: 'read', job: r.job, ...o }); r.write = (input) => tools.job({ action: 'write', job: r.job, input }); r.kill = () => tools.job({ action: 'kill', job: r.job }); } return r; };",
 		"const run = (command, o = {}) => { const p = tools.run({ command, ...o }).then(handle); p.json = () => p.then((r) => r.json()); p.jsonErr = () => p.then((r) => r.jsonErr()); p.text = () => p.then((r) => r.output); p.lines = () => p.then((r) => r.lines()); return p; };",
@@ -61,7 +63,7 @@ function helpers(callable: string[]): string {
 - A command still running after wait_seconds (default 120), on a wait_on match, or at once with background: true returns a handle { job, status: "running", output }: handle.wait({ wait_on, wait_seconds }), read(), write(text) (start it with interactive: true), kill(). tools.job reaches the same jobs, background subagents, and scripts; you are woken when one exits. tools.transfer copies files to or from a host.
 - fs, each awaited: text(path) → raw file text; rows(path, from = 1, count = 200) → numbered window;${callable.includes("write") ? " write(path, content);" : ""} glob(pattern); ls(path) → names.
 - Text: lines(text) · page(text, from, count) · count(items, key?) → sorted [value, n] · unique · sum · median · p95.
-- Fresh scope each script. Use await put(key, value) / await get(key) for JSON across scripts. ${callable.includes("write") ? "Large values spill automatically in saved sessions." : "Large values over 64 KiB cannot spill in this read-only child; keep them in variables."} Failed scripts commit nothing to this store. await put(key, undefined) deletes a key.
+- Fresh scope each script. Use await put(key, value) / await get(key) for JSON across scripts. ${callable.includes("write") ? "Large values spill automatically in saved sessions." : "Large values over 64 KiB cannot spill in this read-only child; keep them in variables."} Failed scripts commit nothing to this store. await put(key, undefined) deletes a key.${callable.includes("write") ? "\n- SCRATCH: the path of this session's own directory, for notes and data that must outlive the context: facts from a large codebase, a corpus to analyze, work for a later agent. It is outside the working tree, so nothing in it reaches a commit." : ""}
 - tools.<tool>.<op>(args) calls a tool that takes an op or action: tools.github.pr_view({ pr: "12" }) is tools.github({ op: "pr_view", pr: "12" }).
 - settle(promises) → successful values unchanged; rejected calls become {ok:false, error}, whose output, text, and lines read as empty and stderr as the error. Check exit_code or status for operational failures. mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 - The sandbox declares ${HELPER_NAMES.slice(0, -1).join(", ")}, and ${HELPER_NAMES.at(-1)}: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
@@ -104,12 +106,12 @@ export function opMethods(list: { name: string; parameters?: unknown }[]): strin
 }
 
 /** The script with one options line carrying the default deadline, and the prelude around it. */
-export function withPrelude(code: string, spill = "", methods = ""): string {
+export function withPrelude(code: string, spill = "", methods = "", scratch = ""): string {
 	const line = /^[ \t]*\/\/ @options:[^\n]*/.exec(code)?.[0] ?? "";
 	const body = code.slice(line.length).replace(/^\n/, "");
 	const fields = optionsFields(line);
 	const options = fields && !("timeout_ms" in fields) ? `// @options: ${JSON.stringify({ ...fields, timeout_ms: WAITS.test(body) ? WAIT_TIMEOUT_MS : DEFAULT_TIMEOUT_MS })}` : line;
-	return `${options ? `${options}\n` : ""}${prelude(spill)} ${methods} {${body}\n}`;
+	return `${options ? `${options}\n` : ""}${prelude(spill, scratch)} ${methods} {${body}\n}`;
 }
 
 /** `text` with a failed script's line numbers as the model wrote them: `withPrelude` puts its own options line above a script without one. */
@@ -208,6 +210,8 @@ export default function (pi: ExtensionAPI) {
 			};
 			const spill = spillDir(ctx);
 			const methods = opMethods(pi.getAllTools());
+			const scratch = scratchDir(ctx.sessionManager.getSessionFile(), owner);
+			if (/\bSCRATCH\b/.test(code)) mkdirSync(scratch, { recursive: true });
 			if (!background) {
 				const interrupted = new AbortController();
 				// A script moved to the background outlives its tool call, so only session shutdown or a job kill cancels it then.
@@ -215,7 +219,7 @@ export default function (pi: ExtensionAPI) {
 				let unwatch: (() => void) | undefined;
 				let waited: string | undefined;
 				const outcome = await untilInterrupt(id, signal, (own, attached, detach) => {
-					const running = runScript(false, async () => original.execute(id, { code: withPrelude(code, spill, methods) }, AbortSignal.any([own, interrupted.signal, shutdown.signal]), (update) => {
+					const running = runScript(false, async () => original.execute(id, { code: withPrelude(code, spill, methods, scratch) }, AbortSignal.any([own, interrupted.signal, shutdown.signal]), (update) => {
 						if (attached()) onUpdate?.(update);
 					}, ctx));
 					const tracked = scripts.track(id, running);
@@ -235,7 +239,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			// A background script outlives its tool call, so only session shutdown or a job kill cancels it.
 			const own = new AbortController();
-			const script = runScript(true, async () => original.execute(id, { code: withPrelude(code, spill, methods) }, AbortSignal.any([own.signal, shutdown.signal]), undefined, ctx));
+			const script = runScript(true, async () => original.execute(id, { code: withPrelude(code, spill, methods, scratch) }, AbortSignal.any([own.signal, shutdown.signal]), undefined, ctx));
 			inBackground(id, script);
 			report(script, scripts.track(id, script), () => own.abort());
 			return { content: [{ type: "text", text: `Started script ${id} in the background; you are woken with its result, or job waits on it as ${id}.` }], details: undefined, structuredContent: { job: id, status: "running" } };
