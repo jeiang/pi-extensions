@@ -131,14 +131,21 @@ const NAMED_SECRET = /((?:secret|token|password|passphrase|(?:api|access|private
 /** Random text mixes cases and digits; a placeholder, a hash, or an identifier rarely does all three. */
 const random = (value: string) => /[a-z]/.test(value) && /[A-Z]/.test(value) && /\d/.test(value);
 
-/** `command` without what a search or a commit message quotes: that text runs nothing, so a command it names is not one. */
+/** The quoted strings, escapes, and plain text of a shell command, in order. */
+const PIECES = /'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^'"\\]+/gs;
+
+/** `command` without the words a search or a commit message quotes: that text runs nothing, so a command it names is not one. */
 function withoutQuotedText(command: string): string {
 	return split(command).reduce((rest, { prog, args, text }) => {
 		const word = ["rg", "grep", "egrep", "fgrep"].includes(prog) ? prog : prog === "git" ? args.find((arg) => ["commit", "log", "grep"].includes(arg)) : undefined;
-		// rg --pre runs its value; an option before git's subcommand can name an editor.
-		if (!word || /\s--pre\b/.test(text)) return rest;
-		const quoted = text.indexOf(word) + word.length;
-		return rest.replace(text, () => text.slice(0, quoted) + text.slice(quoted).replace(/'[^']*'|"[^"$`]*"/g, "''"));
+		// rg --pre and --hostname-bin run their value; an option before git's subcommand can name an editor.
+		if (!word || /\s--(pre|hostname-bin)\b/.test(text)) return rest;
+		const start = text.indexOf(word) + word.length;
+		const pieces = text.slice(start).match(PIECES) ?? [];
+		// A substitution runs what it quotes, and so does a quote inside an option, as in git grep -O'cmd'.
+		if (pieces.some((piece) => !piece.startsWith("'") && /`|[$<>]\(/.test(piece))) return rest;
+		const kept = pieces.map((piece, i) => (/^(['"])(?!-)/.test(piece) && /\s$/.test(pieces[i - 1] ?? "") ? "''" : piece));
+		return rest.replace(text, () => text.slice(0, start) + kept.join(""));
 	}, command);
 }
 

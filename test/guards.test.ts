@@ -26,6 +26,7 @@ test("blocks permanent installs and history rewrites", () => {
 		"git -C ../erdtree push --force-with-lease origin master",
 		"git -C '/tmp/my repo' reset --hard origin/main",
 		"git -c user.name=x --no-pager rebase main",
+		"git grep --open-files-in-pager='git reset --hard' foo",
 		"sops -d secrets.yaml",
 		"key=$(nix run nixpkgs#sops -- --config /dev/null --decrypt --extract '[\"a\"]' s.yaml)",
 	]) {
@@ -68,7 +69,7 @@ test("a grant written to the session comes back until its end, a session grant w
 });
 
 test("finds sudo however it is wrapped, not words that only contain it", () => {
-	for (const command of ["sudo systemctl restart nginx", "ls && sudo -n true", "bash -c 'sudo rm x'", "/run/wrappers/bin/sudo true", "doas ls", "run0 id", "pkexec id", "x |sudo tee f", "rg 'sudo' src && sudo reboot", "git commit -m \"$(sudo id)\"", "git -c core.editor='sudo rm' commit"]) {
+	for (const command of ["sudo systemctl restart nginx", "ls && sudo -n true", "bash -c 'sudo rm x'", "/run/wrappers/bin/sudo true", "doas ls", "run0 id", "pkexec id", "x |sudo tee f", "rg 'sudo' src && sudo reboot", "git commit -m \"$(sudo id)\"", "git commit -m $(sh -c 'sudo id')", "git -c core.editor='sudo rm' commit", "git grep -O'sudo rm x' foo", "rg --pre 'sudo cat' foo"]) {
 		assert.equal(usesSudo(command), true, command);
 	}
 	for (const command of ["cat /etc/sudoers", "visudo-check", "nixos-rebuild switch --sudo", "pseudo x", "ls sudo.conf", "rg -l 'sudo call got swallowed|other' ~/.pi", "git commit -q -m \"feat: let sudo -n pass\""]) {
