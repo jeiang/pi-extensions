@@ -1,6 +1,5 @@
 import { resolve } from "node:path";
 import { GITHUB_READS } from "../github/ops.ts";
-import { previewPaths } from "../lsp/edits.ts";
 import { patchTargets } from "./hashline.ts";
 
 /**
@@ -29,6 +28,7 @@ const READ_ONLY = new Set([
 	"find",
 	"ls",
 	"read_text",
+	"lsp",
 	"todo",
 	"questionnaire",
 	"sleep",
@@ -57,18 +57,6 @@ export function effectsOf(tool: string, input: Record<string, unknown>, cwd: str
 		case "replace":
 		case "write":
 			return { kind: "write", paths: patchTargets(cwd, "replace", input) };
-		case "substitute": {
-			// Without apply it previews, which writes nothing.
-			if (!input.apply) return READ;
-			const paths = named(input);
-			return { kind: "write", paths: (paths.length > 0 ? paths : ["."]).map((path) => resolve(cwd, path.replace(/^@/, ""))) };
-		}
-		case "lsp": {
-			// Only apply writes; its preview names every file it touches.
-			if (!input.apply) return READ;
-			const paths = typeof input.token === "string" ? previewPaths(input.token) : undefined;
-			return paths ? { kind: "write", paths } : OPAQUE;
-		}
 		case "github":
 			return (GITHUB_READS as readonly unknown[]).includes(input.op) ? READ : MUTATE;
 		case "worktree":

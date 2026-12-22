@@ -6,8 +6,6 @@ import { join } from "node:path";
 import { test } from "node:test";
 import codemode from "../extensions/codemode/index.ts";
 import guards, { branchSwitch, commandGuard, maskSecrets, restrictedFolder, restoredGrants, savedGrants, switchesBranch, switchViolation, usesSudo, writesInto } from "../extensions/guards/index.ts";
-import lsp from "../extensions/lsp/index.ts";
-import { storePreview } from "../extensions/lsp/edits.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
@@ -226,26 +224,6 @@ test("a restricted hashline source or destination blocks the entire edit", async
 	const results = session.messages.filter((m) => m.role === "toolResult");
 	assert.equal(results.length, patches.length);
 	for (const m of results) assert.match(JSON.stringify(m.content), /is restricted/);
-});
-
-test("an lsp apply that writes into a restricted folder is blocked without a user to ask", async () => {
-	const preview = storePreview("test", [{ path: "/etc/pi-guard-test", before: undefined, after: "x\n", edits: 1 }], { sessionId: "test", cwd: "/project" });
-	const results: string[] = [];
-	const { session } = await createTestSession({
-		extensions: [
-			scriptedProviders((_m, context, i): Reply => {
-				const last = context.messages.at(-1);
-				if (last?.role === "toolResult") results.push(last.content.map((c) => (c.type === "text" ? c.text : "")).join("\n"));
-				return i === 0 ? { tool: "lsp", args: { op: "rename", apply: true, token: preview.token } } : { text: "done" };
-			}, []),
-			guards,
-			lsp,
-		],
-		model: ["p1", "m"],
-	});
-	await session.prompt("go");
-	session.dispose();
-	assert.match(results[0] ?? "", /\/etc is restricted/);
 });
 
 test("masks secrets and keeps other text", () => {

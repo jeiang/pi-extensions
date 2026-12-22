@@ -1,5 +1,5 @@
 // A scripted language server for tests: a line containing ERROR is an error, `function name` declares
-// a symbol that ends at the next line starting with `}`, and rename renames a word in every open document.
+// a symbol that ends at the next line starting with `}`, and references finds a word in every open document.
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter } from "vscode-jsonrpc/node";
 
 const connection = createMessageConnection(new StreamMessageReader(process.stdin), new StreamMessageWriter(process.stdout));
@@ -24,7 +24,7 @@ const wordAt = (uri: string, position: { line: number; character: number }) => {
 };
 
 connection.onRequest("initialize", () => ({
-	capabilities: { textDocumentSync: 1, documentSymbolProvider: true, renameProvider: true, referencesProvider: true, definitionProvider: true },
+	capabilities: { textDocumentSync: 1, documentSymbolProvider: true, referencesProvider: true },
 	serverInfo: { name: "fake-lsp" },
 }));
 connection.onNotification("initialized", () => undefined);
@@ -54,16 +54,6 @@ connection.onRequest("textDocument/references", (params: { textDocument: { uri: 
 	const word = wordAt(params.textDocument.uri, params.position);
 	if (!word) return [];
 	return [...docs].flatMap(([uri, text]) => words(text, word).map((start) => ({ uri, range: { start, end: { line: start.line, character: start.character + word.length } } })));
-});
-connection.onRequest("textDocument/rename", (params: { textDocument: { uri: string }; position: { line: number; character: number }; newName: string }) => {
-	const word = wordAt(params.textDocument.uri, params.position);
-	if (!word) return null;
-	const changes: Record<string, unknown[]> = {};
-	for (const [uri, text] of docs) {
-		const edits = words(text, word).map((start) => ({ range: { start, end: { line: start.line, character: start.character + word.length } }, newText: params.newName }));
-		if (edits.length) changes[uri] = edits;
-	}
-	return { changes };
 });
 connection.onRequest("shutdown", () => null);
 connection.onNotification("exit", () => process.exit(0));
