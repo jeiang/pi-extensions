@@ -21,23 +21,10 @@ report is a hypothesis written mid-task, not a finding.
 
 ## 1. Snapshot
 
-Load the open reports in one codemode script:
-
-```js
-const dir = (await run('printf %s "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"', { check: true }).text()).trim();
-const read = async (f) => {
-  try { return (await tools.read_text({ path: `${dir}/${f}` })).text.split("\n").filter(Boolean).map((l) => JSON.parse(l)); }
-  catch { return []; }
-};
-const resolved = new Map((await read("papercuts-resolved.jsonl")).map((r) => [r.resolved, r]));
-const open = (await read("papercuts.jsonl")).filter((r) => !resolved.has(r.id));
-const groups = {};
-for (const r of open) (groups[`${r.tool ?? "?"} · ${r.kind}`] ??= []).push(r);
-return { followUp: [...resolved.values()].filter(r => ["fixed", "mitigated"].includes(r.disposition)),
-  open: Object.entries(groups)
-  .map(([key, rs]) => ({ key, count: rs.length, sessions: new Set(rs.map(r => r.state?.session_id ?? r.session).filter(Boolean)).size, days: new Set(rs.map((r) => r.time.slice(0, 10))).size, cwds: new Set(rs.map((r) => r.cwd)).size, reports: rs.map(({ id, time, model, session, text }) => ({ id, time, model, session, text })) }))
-  .sort((a, b) => b.sessions - a.sessions || b.cwds - a.cwds || b.count - a.count) };
-```
+Run `bun scripts/papercuts.ts`, a path relative to this skill's directory,
+and read the whole output from the command's log. It prints the open reports
+by tool and kind, each group with its sessions, projects, and days, then the
+fixes no later session has confirmed.
 
 Done when you hold every open report.
 
@@ -86,10 +73,13 @@ in a worktree of the repository it lands in.
 
 ## 5. Resolve
 
-When authorized, append one JSON line per report in the cluster to
-`papercuts-resolved.jsonl`. Keep the reports and earlier resolutions intact.
-Use `resolved` (report id), `time` (ISO), `fix` (commit, PR or reason), and
-`disposition`:
+When authorized, close every report in the cluster:
+
+```
+bun scripts/papercuts.ts resolve <disposition> "<commit, PR, or reason>" <report id>...
+```
+
+An id can be any prefix that names one report. The dispositions:
 
 - `fixed`: a code or guidance change addresses the cause.
 - `verified`: subsequent usage on the deployed change confirms the behavior.
@@ -107,8 +97,8 @@ date, not the merge date. Check the running revision and inspect comparable
 calls on both sides of the split. A matching failure shape needs inspection;
 absence of a report is not evidence of success.
 
-Append a `verified` resolution only with `deployedAt` and `evidence` naming
-a successful subsequent session and call, not its raw content. Report a
+Resolve as `verified` with `--deployed <date>` and `--evidence` naming a
+successful later session and call, not its raw content. Report a
 recurrence with affected sessions, projects, rate per 1,000 calls and
 recovery attempts. Leave untested fixes unverified.
 
