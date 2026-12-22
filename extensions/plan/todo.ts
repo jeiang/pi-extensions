@@ -188,7 +188,7 @@ export function registerTodo(pi: ExtensionAPI) {
 		name: LIST,
 		label: "Todo",
 		description:
-			"The progress list the user sees: an approved plan's checklist, or the session's own list. list shows it; add appends a step, or a step with the steps grouped under it; toggle checks or unchecks one by id (1, then 1a, 1b for the steps grouped under 1); clear starts an empty session list. A group is done once its steps are. Check off each step as you finish it.",
+			"The progress list the user sees: an approved plan's checklist, or the session's own list. list shows it; add appends a step, or a step with the steps grouped under it; toggle checks or unchecks one by id (1, then 1a, 1b for the steps grouped under 1); clear starts an empty session list. A group is done once its steps are; toggle a step to reopen it. Check off each step as you finish it.",
 		promptSnippet: "Track progress the user sees: list, add, toggle, clear",
 		parameters: Type.Object({
 			action: StringEnum(["list", "add", "toggle", "clear"] as const),
@@ -215,7 +215,8 @@ export function registerTodo(pi: ExtensionAPI) {
 				const step = parseSteps(text)
 					.flatMap((step) => [step, ...step.steps])
 					.find((candidate) => candidate.id === input.id);
-				writeFileSync(file, setDone(text, input.id, !step?.done));
+				// A group is done once its steps are, so toggling a finished one means "done", not "undo every step".
+				if (!(step?.done && step.steps.length > 0)) writeFileSync(file, setDone(text, input.id, !step?.done));
 			}
 			show(ctx);
 			const steps = readSteps(file);
