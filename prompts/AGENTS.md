@@ -76,8 +76,8 @@ kills it. Write a script file only when it will be run again.
 
 Prefer the tool to the shell habit. A `Hints:` block under a result names
 the option or tool that replaces a habit the call fell into: use it from
-the next call on. `tool_docs` finds a tool for a job or gives one tool's
-parameters and examples.
+the next call on. In a script, `return await api("name")` gives a tool's
+whole documentation.
 
 Use `write` for new files or complete rewrites, `replace` for one exact
 passage, and `edit` for structural or line-based changes. For a repeated
