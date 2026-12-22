@@ -502,10 +502,9 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		// A model nobody is signed in to fails before its first request; only the user can sign in, so the notice is theirs.
 		if (own && !ctx.modelRegistry.getAvailable().some((model) => model.provider === own.provider && model.id === own.id)) {
 			const next = models.shift();
-			if (next) {
-				ctx.ui.notify(`${agent.name}'s model ${agent.model} is not available; it runs on ${next}. /subagents ${agent.name} picks another.`, "warning");
-				current = onModel(agent, next);
-			}
+			if (!next) return { text: `${agent.name} did not start: its model ${agent.model} has no sign-in, and no other model does.`, failed: true };
+			ctx.ui.notify(`${agent.name}'s model ${agent.model} is not available; it runs on ${next}. /subagents ${agent.name} picks another.`, "warning");
+			current = onModel(agent, next);
 		}
 		let prompt = task;
 		let last: { text: string; failed: boolean; usage?: Usage; rateLimited?: boolean } | undefined;
