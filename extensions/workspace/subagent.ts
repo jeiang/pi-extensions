@@ -140,10 +140,10 @@ const pathsOf = (input: Record<string, unknown>): string[] => [
 ];
 
 /** The argument that names what a tool call was about, for one line of a digest. */
-const summaryOf = (input: Record<string, unknown>): string | undefined =>
+export const summaryOf = (input: Record<string, unknown>): string | undefined =>
 	[input.command, input.pattern, pathsOf(input)[0], input.op, input.action].find((value) => typeof value === "string");
 
-const clip = (text: string, limit: number) => {
+export const clip = (text: string, limit: number) => {
 	const flat = text.replace(/\s+/g, " ").trim();
 	return flat.length > limit ? `${flat.slice(0, limit)}…` : flat;
 };

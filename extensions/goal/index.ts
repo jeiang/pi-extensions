@@ -1,6 +1,7 @@
 import { type ExtensionAPI, type ExtensionContext, getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { wakePending } from "../workspace/jobs.ts";
 
 const ENTRY = "goal";
 const CONTEXT = "goal-mode-context";
@@ -191,6 +192,8 @@ export default function (pi: ExtensionAPI) {
 	// only reports or offers options cannot end the work.
 	pi.on("agent_before_settle", (event, ctx) => {
 		if (event.outcome !== "completed" || state?.status !== "active" || planning(ctx)) return;
+		// The wake-up starts the next turn; continuing now would only ask about work that still runs.
+		if (wakePending(ctx.sessionManager.getSessionId())) return;
 		// The boundary persists this turn's state itself; appendEntry would land outside the validated proposal.
 		const usage = ctx.getContextUsage();
 		const budget =

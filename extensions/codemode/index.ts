@@ -6,6 +6,7 @@ import { inBackground, registerInterrupt, untilInterrupt } from "../workspace/in
 import { sessionDir } from "../workspace/cwd.ts";
 import { onCompletion, runScript, trackJob, workerStatus } from "../workspace/jobs.ts";
 import { HELPER_NAMES } from "./names.ts";
+import { doing, type Script, trackScripts } from "./waiting.ts";
 import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
 
 /** A script with no `timeout_ms` gets this deadline; the runner kills it, so a stuck script cannot hold a worker. */
@@ -65,7 +66,7 @@ function helpers(callable: string[]): string {
 - settle(promises) → successful values unchanged; rejected calls become {ok:false, error}. Check exit_code or status for operational failures. mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 - The sandbox declares ${HELPER_NAMES.slice(0, -1).join(", ")}, and ${HELPER_NAMES.at(-1)}: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
 A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it calls pr_watch, run_watch, a job wait, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
-A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. One of ${workerStatus().limit} workers is reserved for foreground work; excess background scripts are refused. For CI use the watch’s background: true instead.
+A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. A script that has only waited for two minutes (sleep, job waits, CI watches, a subagent) moves there by itself. One of ${workerStatus().limit} workers is reserved for foreground work; excess background scripts are refused. For CI use the watch’s background: true instead.
 
 The script is the program; a command runs one external program:
 - One program per run(). Independent commands go in separate calls under settle(), so each keeps its own exit code and output and one failure does not hide the rest.
@@ -160,6 +161,7 @@ export default function (pi: ExtensionAPI) {
 	createCodemodeExtension()(capture);
 	if (!builtin) throw new Error("codemode: the built-in extension registered no tool; check it against this wrapper after a pi update.");
 	const original = builtin;
+	const scripts = trackScripts(pi);
 	const description = original.description.replace("`store(key, value)`/`load(key)` across calls, ", "");
 	pi.registerTool({
 		...original,
@@ -191,8 +193,10 @@ export default function (pi: ExtensionAPI) {
 			// A script that returns a read image part would inline its base64 into the result; the note keeps the tokens for the work.
 			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? elideImages(part.text) : "")).join("");
 			const cwd = sessionDir(ctx);
-			const report = (script: ReturnType<typeof original.execute>, kill?: () => void) => {
-				const job = trackJob(owner, id, "script", "codemode script", cwd, script.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
+			const report = (running: ReturnType<typeof original.execute>, script: Script, kill: () => void) => {
+				const job = trackJob(owner, id, "script", `script: ${doing(script)}`, cwd, running.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
+				job.started = script.started;
+				script.job = job;
 				onCompletion(job, () => {
 					if (!shutdown.signal.aborted) sendWake(pi, "codemode-background", `Background script ${id} ${job.status === "done" ? "finished" : "failed"}:\n${job.result}`, { error: job.status !== "done" });
 				});
@@ -203,20 +207,33 @@ export default function (pi: ExtensionAPI) {
 				const code = withPrelude(params.code, spill, methods);
 				const interrupted = new AbortController();
 				// A script moved to the background outlives its tool call, so only session shutdown or a job kill cancels it then.
-				const outcome = await untilInterrupt(id, signal, (own, attached) =>
-					runScript(false, async () => original.execute(id, { code }, AbortSignal.any([own, interrupted.signal, shutdown.signal]), (update) => {
+				let script: Script | undefined;
+				let unwatch: (() => void) | undefined;
+				let waited: string | undefined;
+				const outcome = await untilInterrupt(id, signal, (own, attached, detach) => {
+					const running = runScript(false, async () => original.execute(id, { code }, AbortSignal.any([own, interrupted.signal, shutdown.signal]), (update) => {
 						if (attached()) onUpdate?.(update);
-					}, ctx)),
-				);
+					}, ctx));
+					const tracked = scripts.track(id, running);
+					script = tracked;
+					unwatch = scripts.watch(id, tracked, ctx, () => {
+						waited = doing(tracked);
+						detach();
+					});
+					return running;
+				}).finally(() => unwatch?.());
 				if ("value" in outcome) return { ...outcome.value, content: outcome.value.content.map((part) => (part.type === "text" ? { ...part, text: elideImages(part.text) } : part)) };
-				report(outcome.background, () => interrupted.abort());
-				return { content: [{ type: "text", text: `The user interrupted; script ${id} moved to the background and you are woken with its result.` }], details: undefined, structuredContent: { job: id, status: "running" } };
+				report(outcome.background, script!, () => interrupted.abort());
+				const why = waited
+					? `Script ${id} has only waited for two minutes, now on ${waited}. It moved to the background and carries on; you are woken with its result. Do work that does not depend on it, or say what you are waiting for and end your turn. Do not poll it or start it again.`
+					: `The user interrupted; script ${id} moved to the background and you are woken with its result.`;
+				return { content: [{ type: "text", text: why }], details: undefined, structuredContent: { job: id, status: "running" } };
 			}
 			// A background script outlives its tool call, so only session shutdown or a job kill cancels it.
 			const own = new AbortController();
 			const script = runScript(true, async () => original.execute(id, { code: withPrelude(params.code.slice(background[0].length), spill, methods) }, AbortSignal.any([own.signal, shutdown.signal]), undefined, ctx));
 			inBackground(id, script);
-			report(script, () => own.abort());
+			report(script, scripts.track(id, script), () => own.abort());
 			return { content: [{ type: "text", text: `Started script ${id} in the background; you are woken with its result, or job waits on it as ${id}.` }], details: undefined, structuredContent: { job: id, status: "running" } };
 		},
 	});
