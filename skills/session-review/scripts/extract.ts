@@ -34,6 +34,7 @@ interface Message {
 }
 interface Entry {
 	type?: string;
+	id?: string;
 	timestamp?: string;
 	message?: Message;
 }
@@ -55,13 +56,12 @@ if (Number.isNaN(cutoff)) {
 const excluded = valuesOf("--exclude");
 const root = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "sessions");
 
-function transcripts(dir: string, found: string[] = []): string[] {
-	for (const entry of readdirSync(dir, { withFileTypes: true })) {
-		const path = join(dir, entry.name);
-		if (entry.isDirectory()) transcripts(path, found);
-		else if (entry.name.endsWith(".jsonl")) found.push(path);
-	}
-	return found;
+/** pi's transcripts, by the start time in their names; a scratch directory can hold other .jsonl files. */
+function transcripts(dir: string): string[] {
+	return readdirSync(dir, { recursive: true, withFileTypes: true })
+		.filter((entry) => entry.isFile() && /^(\d{4}-\d\d-\d\dT[\d-]+Z_.+|session)\.jsonl$/.test(entry.name))
+		.sort((a, b) => a.name.localeCompare(b.name))
+		.map((entry) => join(entry.parentPath, entry.name));
 }
 
 const clip = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit)}…[${text.length}]` : text);
@@ -72,6 +72,9 @@ const LONG_MS = 240_000;
 
 writeFileSync(out, "");
 let files = 0;
+/** Entries counted already: a forked session's transcript starts with a copy of its parent's. */
+const counted = new Set<string>();
+let copies = 0;
 for (const path of transcripts(root)) {
 	if (statSync(path).mtimeMs < cutoff || excluded.some((text) => path.includes(text))) continue;
 	const file = path.slice(root.length + 1);
@@ -91,6 +94,14 @@ for (const path of transcripts(root)) {
 			continue;
 		}
 		const ts = entry.timestamp ?? "";
+		if (entry.id && entry.type !== "session") {
+			const key = `${entry.id} ${ts}`;
+			if (counted.has(key)) {
+				copies++;
+				continue;
+			}
+			counted.add(key);
+		}
 		if (ts) {
 			session.start ||= ts;
 			session.end = ts;
@@ -156,4 +167,4 @@ for (const path of transcripts(root)) {
 	appendFileSync(out, `${JSON.stringify(session)}\n`);
 	files++;
 }
-console.log(`${files} sessions since ${new Date(cutoff).toISOString().slice(0, 10)} from ${root} → ${out} (${(statSync(out).size / 1e6).toFixed(1)} MB)`);
+console.log(`${files} sessions, without ${copies} entries that forks copied, since ${new Date(cutoff).toISOString().slice(0, 10)} from ${root} → ${out} (${(statSync(out).size / 1e6).toFixed(1)} MB)`);
