@@ -1,7 +1,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { HELPER_NAMES } from "../codemode/names.ts";
 import { effectsOf } from "../workspace/effects.ts";
-import { commandHints, type Hint } from "./rules.ts";
+import { commandHints, type Hint, type Rule } from "./rules.ts";
+
+/** Results that carry a rule's advice before it stops: a model that ignored it three times is not moved by the next. */
+const SHOWINGS = 3;
 
 /** Globals of Node and the web that the script sandbox does not have. */
 const ABSENT = new Set(["process", "require", "module", "exports", "__dirname", "__filename", "Buffer", "fetch", "URL", "URLSearchParams", "TextDecoder", "TextEncoder", "setTimeout", "setInterval", "setImmediate", "atob", "btoa", "crypto", "performance", "structuredClone", "AbortController", "Bun"]);
@@ -90,6 +93,9 @@ export function render(hints: Hint[], notes: string[] = []): string {
 export default function (pi: ExtensionAPI) {
 	const scripts = new Map<string, Script>();
 	const reminded = new Set<string>();
+	const shown = new Map<Rule, number>();
+	// Compaction drops the results that carried the advice.
+	pi.on("session_compact", () => shown.clear());
 
 	/** The tools a script can call: every codemode tool, and the direct ones that are active. */
 	const callable = (): ReadonlySet<string> => {
@@ -199,7 +205,9 @@ export default function (pi: ExtensionAPI) {
 				if (silent.length > 0) notes.push(`${silent.slice(0, 3).join("; ")}${silent.length > 3 ? `; and ${silent.length - 3} more` : ""}. settle() turned this into { ok: false, error }, which reads as empty output.`);
 			}
 		}
-		const block = render(hints, notes);
+		const fresh = hints.filter((hint) => (shown.get(hint.rule) ?? 0) < SHOWINGS);
+		for (const rule of new Set(fresh.map((hint) => hint.rule))) shown.set(rule, (shown.get(rule) ?? 0) + 1);
+		const block = render(fresh, notes);
 		if (block) return { content: [...event.content, { type: "text", text: block }] };
 	});
 }
