@@ -28,7 +28,7 @@ function prelude(spill: string): string {
 		"const parse = (text) => { const s = String(text ?? ''); const at = Math.min(...[s.indexOf('{'), s.indexOf('[')].filter((n) => n >= 0)); if (at < 0) throw new Error(`no JSON in: ${s.slice(0, 200)}`); return JSON.parse(s.slice(at)); };",
 		"const handle = (r) => { r.json = () => parse(r.output); r.jsonErr = () => parse(r.stderr); r.lines = () => lines(r.output); if (r.job && r.status === 'running') { r.wait = (o = {}) => tools.job({ action: 'wait', job: r.job, ...o }).then(handle); r.read = (o = {}) => tools.job({ action: 'read', job: r.job, ...o }); r.write = (input) => tools.job({ action: 'write', job: r.job, input }); r.kill = () => tools.job({ action: 'kill', job: r.job }); } return r; };",
 		"const run = (command, o = {}) => { const p = tools.run({ command, ...o }).then(handle); p.json = () => p.then((r) => r.json()); p.jsonErr = () => p.then((r) => r.jsonErr()); p.text = () => p.then((r) => r.output); p.lines = () => p.then((r) => r.lines()); return p; };",
-		"const settle = async (list) => (await Promise.allSettled(list)).map((x) => (x.status === 'fulfilled' ? x.value : { ok: false, error: String(x.reason?.message ?? x.reason) }));",
+		"const settle = async (list) => (await Promise.allSettled(list)).map((x) => { if (x.status === 'fulfilled') return x.value; const error = String(x.reason?.message ?? x.reason); return Object.assign(Object.create({ output: '', stderr: error, text: '', lines: [], exit_code: null }), { ok: false, error }); });",
 		"const sleep = (seconds) => tools.sleep({ seconds });",
 		"const poll = async (fn, { every = 15, timeout = 600 } = {}) => { const end = Date.now() + timeout * 1000; const expired = new Error(`poll timed out after ${timeout}s`); const token = `poll:${Date.now()}:${Math.random().toString(36).slice(2)}`; let stopped = false; const deadline = (async () => { while (!stopped && Date.now() < end) await tools.sleep({ seconds: Math.min(300, Math.ceil((end - Date.now()) / 1000)), token }); return expired; })(); try { for (;;) { const v = await Promise.race([fn(), deadline]); if (v === expired) throw expired; if (v) return v; if (Date.now() + every * 1000 > end) throw expired; await sleep(every); } } finally { stopped = true; await tools.sleep({ cancel: token }).catch(() => {}); await deadline.catch(() => {}); } };",
 		"const mapLimit = async (items, n, fn) => { const out = new Array(items.length); let next = 0; await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); } })); return out; };",
@@ -63,7 +63,7 @@ function helpers(callable: string[]): string {
 - Text: lines(text) · page(text, from, count) · count(items, key?) → sorted [value, n] · unique · sum · median · p95.
 - Fresh scope each script. Use await put(key, value) / await get(key) for JSON across scripts. ${callable.includes("write") ? "Large values spill automatically in saved sessions." : "Large values over 64 KiB cannot spill in this read-only child; keep them in variables."} Failed scripts commit nothing to this store. await put(key, undefined) deletes a key.
 - tools.<tool>.<op>(args) calls a tool that takes an op or action: tools.github.pr_view({ pr: "12" }) is tools.github({ op: "pr_view", pr: "12" }).
-- settle(promises) → successful values unchanged; rejected calls become {ok:false, error}. Check exit_code or status for operational failures. mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
+- settle(promises) → successful values unchanged; rejected calls become {ok:false, error}, whose output, text, and lines read as empty and stderr as the error. Check exit_code or status for operational failures. mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 - The sandbox declares ${HELPER_NAMES.slice(0, -1).join(", ")}, and ${HELPER_NAMES.at(-1)}: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
 A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it calls pr_watch, run_watch, a job wait, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
 A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. A script that has only waited for two minutes (sleep, job waits, CI watches, a subagent) moves there by itself. One of ${workerStatus().limit} workers is reserved for foreground work; excess background scripts are refused. For CI use the watch’s background: true instead.
@@ -111,6 +111,9 @@ export function withPrelude(code: string, spill = "", methods = ""): string {
 	const options = fields && !("timeout_ms" in fields) ? `// @options: ${JSON.stringify({ ...fields, timeout_ms: WAITS.test(body) ? WAIT_TIMEOUT_MS : DEFAULT_TIMEOUT_MS })}` : line;
 	return `${options ? `${options}\n` : ""}${prelude(spill)} ${methods} {${body}\n}`;
 }
+
+/** `text` with a failed script's line numbers as the model wrote them: `withPrelude` puts its own options line above a script without one. */
+const ownLines = (text: string, code: string) => (/^[ \t]*\/\/ @options:/.test(code) ? text : text.replace(/\bcodemode\.js:(\d+)/g, (_all, line) => `codemode.js:${Math.max(1, Number(line) - 1)}`));
 
 /** The fields of an options line, or undefined when it is absent or not the object pi parses; pi reports that error itself. */
 function optionsFields(line: string): Record<string, unknown> | undefined {
@@ -190,8 +193,10 @@ export default function (pi: ExtensionAPI) {
 		execute: async (id, params: { code: string }, signal, onUpdate, ctx) => {
 			const owner = ctx.sessionManager.getSessionId();
 			const background = /^\/\/ @background[^\n]*\n/.exec(params.code);
+			const code = background ? params.code.slice(background[0].length) : params.code;
 			// A script that returns a read image part would inline its base64 into the result; the note keeps the tokens for the work.
-			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? elideImages(part.text) : "")).join("");
+			const shown = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? { ...part, text: elideImages(result.isError ? ownLines(part.text, code) : part.text) } : part));
+			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => shown(result).map((part) => (part.type === "text" ? part.text : "")).join("");
 			const cwd = sessionDir(ctx);
 			const report = (running: ReturnType<typeof original.execute>, script: Script, kill: () => void) => {
 				const job = trackJob(owner, id, "script", `script: ${doing(script)}`, cwd, running.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
@@ -204,14 +209,13 @@ export default function (pi: ExtensionAPI) {
 			const spill = spillDir(ctx);
 			const methods = opMethods(pi.getAllTools());
 			if (!background) {
-				const code = withPrelude(params.code, spill, methods);
 				const interrupted = new AbortController();
 				// A script moved to the background outlives its tool call, so only session shutdown or a job kill cancels it then.
 				let script: Script | undefined;
 				let unwatch: (() => void) | undefined;
 				let waited: string | undefined;
 				const outcome = await untilInterrupt(id, signal, (own, attached, detach) => {
-					const running = runScript(false, async () => original.execute(id, { code }, AbortSignal.any([own, interrupted.signal, shutdown.signal]), (update) => {
+					const running = runScript(false, async () => original.execute(id, { code: withPrelude(code, spill, methods) }, AbortSignal.any([own, interrupted.signal, shutdown.signal]), (update) => {
 						if (attached()) onUpdate?.(update);
 					}, ctx));
 					const tracked = scripts.track(id, running);
@@ -222,7 +226,7 @@ export default function (pi: ExtensionAPI) {
 					});
 					return running;
 				}).finally(() => unwatch?.());
-				if ("value" in outcome) return { ...outcome.value, content: outcome.value.content.map((part) => (part.type === "text" ? { ...part, text: elideImages(part.text) } : part)) };
+				if ("value" in outcome) return { ...outcome.value, content: shown(outcome.value) };
 				report(outcome.background, script!, () => interrupted.abort());
 				const why = waited
 					? `Script ${id} has only waited for two minutes, now on ${waited}. It moved to the background and carries on; you are woken with its result. Do work that does not depend on it, or say what you are waiting for and end your turn. Do not poll it or start it again.`
@@ -231,7 +235,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			// A background script outlives its tool call, so only session shutdown or a job kill cancels it.
 			const own = new AbortController();
-			const script = runScript(true, async () => original.execute(id, { code: withPrelude(params.code.slice(background[0].length), spill, methods) }, AbortSignal.any([own.signal, shutdown.signal]), undefined, ctx));
+			const script = runScript(true, async () => original.execute(id, { code: withPrelude(code, spill, methods) }, AbortSignal.any([own.signal, shutdown.signal]), undefined, ctx));
 			inBackground(id, script);
 			report(script, scripts.track(id, script), () => own.abort());
 			return { content: [{ type: "text", text: `Started script ${id} in the background; you are woken with its result, or job waits on it as ${id}.` }], details: undefined, structuredContent: { job: id, status: "running" } };
