@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { DocumentSymbol, Location, Position, SymbolInformation } from "vscode-languageserver-protocol";
@@ -43,8 +43,7 @@ export type LspOutput = Static<typeof lspOutput>;
 type Located = { route: Route; client: LspClient; path: string; uri: string; text: string };
 
 /** The first server for the file whose capabilities pass `supports`, synced with the file on disk. */
-async function open(service: Service, path: string, supports: (client: LspClient) => unknown, what: string): Promise<Located> {
-	const routes = service.routes(path);
+async function open(service: Service, path: string, supports: (client: LspClient) => unknown, what: string, routes = service.routes(path)): Promise<Located> {
 	if (routes.length === 0)
 		throw new Error(
 			`No language server covers ${displayPath(path, service.cwd)}: none is configured for its language, or the file lies outside every project root a server runs in, as a standard library does. Grep for the declaration and read those lines instead.`,
@@ -64,6 +63,12 @@ async function open(service: Service, path: string, supports: (client: LspClient
 		}
 	}
 	throw new Error(`No server can answer ${what} for ${displayPath(path, service.cwd)}: ${errors.join("; ")}`);
+}
+
+/** Opens a file for its outline, which needs only its text: a library file outside every root goes to this project's server. */
+function openOutline(service: Service, path: string): Promise<Located> {
+	const own = service.routes(path);
+	return open(service, path, (client) => client.capabilities.documentSymbolProvider, "document symbols", own.length ? own : service.routes(join(service.cwd, basename(path))));
 }
 
 async function symbolsOf(at: Located) {
@@ -171,7 +176,8 @@ async function diagnosticsOp(service: Service, targets: string[], severity: numb
 		for (const finding of shown.sort((a, b) => a.diagnostic.range.start.line - b.diagnostic.range.start.line)) rows.push(renderFinding(finding, report, service.cwd));
 		for (const outcome of report.outcomes)
 			if (outcome.status !== "fresh") notes.push(`${displayPath(report.path, service.cwd)}: ${outcome.server} ${outcome.status === "timeout" ? "timed out" : `unavailable (${outcome.detail})`}`);
-		if (shown.length === 0 && report.outcomes.every((o) => o.status === "fresh")) clean++;
+		if (report.outcomes.length === 0) notes.push(`${displayPath(report.path, service.cwd)}: no language server covers it`);
+		else if (shown.length === 0 && report.outcomes.every((o) => o.status === "fresh")) clean++;
 	}
 	const more = files.length > checked.length ? ` Checked the first ${checked.length} of ${files.length} files; name fewer paths for the rest.` : "";
 	return [`${rows.length} finding(s) in ${checked.length} file(s); ${clean} clean.${more}`, ...rows, ...notes].join("\n");
@@ -200,7 +206,7 @@ export function statusText(service: Service): string {
 
 /** 1-based inclusive lines of a declaration found by name, for read({ path, symbol }). */
 export async function symbolLines(service: Service, path: string, symbol: string): Promise<{ start: number; end: number }> {
-	const at = await open(service, path, (client) => client.capabilities.documentSymbolProvider, "document symbols");
+	const at = await openOutline(service, path);
 	const found = findSymbol(await symbolsOf(at), symbol);
 	return { start: found.range.start.line + 1, end: found.range.end.line + 1 };
 }
@@ -220,13 +226,15 @@ export async function runLsp(service: Service, input: LspParams, resolvePath: (p
 			return { text: found?.length ? await renderLocations(found, at.client, service.cwd) : "No references found." };
 		}
 		case "symbols": {
-			const at = await open(service, need(), (client) => client.capabilities.documentSymbolProvider, "document symbols");
+			const at = await openOutline(service, need());
 			// Locals inside functions and the fields of object literals are noise in an outline.
 			const symbols: FlatSymbol[] = [];
 			let hideBelow = Number.POSITIVE_INFINITY;
 			for (const s of await symbolsOf(at)) {
 				if (s.depth > hideBelow) continue;
-				hideBelow = LEAF_KINDS.has(s.kind) ? s.depth : Number.POSITIVE_INFINITY;
+				// A capitalized Zig function returns a type, and its children are that type's members.
+				const type = at.route.languageId === "zig" && /^[A-Z]/.test(s.name);
+				hideBelow = LEAF_KINDS.has(s.kind) && !type ? s.depth : Number.POSITIVE_INFINITY;
 				symbols.push(s);
 			}
 			return {
