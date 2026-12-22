@@ -42,9 +42,6 @@ test("plan mode blocks writes outside the plan and scratch directories and allow
 	assert.equal(reason("replace", { path: "/s/plans/a.md" }), undefined);
 	assert.equal(reason("edit", { path: "/s/plans/a.md", edits: [] }), undefined);
 	assert.match(reason("edit", { path: "/w/source.ts", edits: [] }) ?? "", /only files in/);
-	assert.equal(reason("substitute", { pattern: "a", replacement: "b", apply: true, paths: ["/s/plans/a.md"] }), undefined);
-	// A preview writes nothing.
-	assert.equal(reason("substitute", { pattern: "a", replacement: "b" }), undefined);
 });
 
 test("plan mode blocks renames, worktree changes, and pull requests, and leaves shell to the prompt", () => {

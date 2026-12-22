@@ -330,14 +330,12 @@ export function commandHints(command: string, context: Context): Hint[] {
 		} else if (prog === "ssh" && !host && !/(^|\s)-[A-Za-z]*[NLRDOfWMt]/.test(bare) && operands(args, /^-[pioFlJEcmbeSw]$/).length > 1) covered.add("`ssh host cmd` → run(cmd, { host }), over one shared connection");
 		else if (tools.has("transfer") && (prog === "scp" || (prog === "rsync" && !/--(?!archive|verbose|compress|recursive|progress|partial|human-readable)\w/.test(bare))) && args.some((arg) => /^[\w.@-]+:(?!\/\/)/.test(arg)))
 			covered.add(`\`${prog}\` → tools.transfer({ host, direction, local, remote })`);
-		else if (!host && tools.has("lsp") && prog === "git" && group === "mv" && args.some((arg) => /\.(?:[cm]?[jt]sx?|py|rs|go|zig)$/.test(arg)))
-			covered.add("For a source move that must update imports, preview tools.lsp.rename_file({ path, new_path }) before moving it");
 		else if (prog === "terminal-browser" && tools.has("browser")) covered.add("`terminal-browser` → tools.browser({ op, args }), which drives the same browser");
 		else if (!host && !part.wrappers.includes("sudo") && tools.has("write")) {
 			if (["echo", "printf", "cat"].includes(prog) && /(^|[^>&\d])>(?![>&])\s*(?!\/dev\/)\S/.test(bare)) covered.add("Write a file with fs.write(path, content), not a redirect or heredoc: nothing to quote, and the edit tools see the new content");
 			else if (prog === "tee" && !/a/.test(flags(args)) && operands(args, /^$/).some((arg) => !arg.startsWith("/dev/"))) covered.add("`| tee file` → the result already keeps the output as r.output and r.log; fs.write(path, r.output) when a file must exist");
 			else if (tools.has("replace") && ((prog === "sed" && (/i/.test(flags(args)) || /--in-place/.test(bare))) || (prog === "perl" && /i/.test(flags(args)) && /p/.test(flags(args)))))
-				covered.add(`\`${prog} -i\` → tools.replace({ path, old_string, new_string }) for one passage, tools.substitute({ pattern, replacement, glob }) for a pattern across files`);
+				covered.add(`\`${prog} -i\` → tools.replace({ path, old_string, new_string }) for one passage; for a pattern across files, fs.write(file, (await fs.text(file)).replace(/pattern/g, "new")) over tools.find's paths`);
 		}
 	}
 	if (covered.size > 0) add("covered", `${list(covered, ". ")}.`);

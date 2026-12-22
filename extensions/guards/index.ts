@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { split } from "../hints/rules.ts";
-import { previewPaths } from "../lsp/edits.ts";
 import { effectsOf } from "../workspace/effects.ts";
 import { sessionPatch } from "../workspace/hashline.ts";
 import { sessionDir, sessionPath } from "../workspace/cwd.ts";
@@ -21,7 +20,7 @@ interface Rule {
 }
 
 const COMMAND_TOOLS: Record<string, true> = { run: true };
-const PATH_TOOLS: Record<string, true> = { read: true, read_text: true, write: true, edit: true, replace: true, substitute: true, grep: true, find: true, ls: true };
+const PATH_TOOLS: Record<string, true> = { read: true, read_text: true, write: true, edit: true, replace: true, grep: true, find: true, ls: true };
 const READ_TOOLS: Record<string, true> = { read: true, read_text: true, grep: true, find: true, ls: true };
 
 const INSTALL = "Permanent installs are not allowed. Use `nix shell nixpkgs#<pkg> -c <cmd>` or `nix run`, or add the tool to the repository's devshell.";
@@ -431,7 +430,7 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		if (enabled && PATH_TOOLS[event.toolName]) {
-			const reads = READ_TOOLS[event.toolName] || (event.toolName === "substitute" && !input.apply);
+			const reads = READ_TOOLS[event.toolName];
 			const patch = event.toolName === "edit" && typeof input.input === "string"
 				? effectsOf("edit", { input: sessionPatch(ctx, input.input) }, sessionDir(ctx))
 				: undefined;
@@ -441,16 +440,6 @@ export default function (pi: ExtensionAPI) {
 				if (!folder || (reads && readableFolder(folder))) continue;
 				const guard = folderGuard(folder);
 				const verdict = await review(ctx, guard, `${event.toolName}: ${path}`);
-				if (!verdict.allowed) return refused(event, ctx, verdict, guard.guidance);
-			}
-		}
-		if (enabled && event.toolName === "lsp" && input.apply && typeof input.token === "string") {
-			// An lsp apply writes the files its preview named, sources and destinations of a move included.
-			for (const path of previewPaths(input.token) ?? []) {
-				const folder = restrictedFolder(path, sessionDir(ctx));
-				if (!folder) continue;
-				const guard = folderGuard(folder);
-				const verdict = await review(ctx, guard, `lsp apply: ${path}`);
 				if (!verdict.allowed) return refused(event, ctx, verdict, guard.guidance);
 			}
 		}

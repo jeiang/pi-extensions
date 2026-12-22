@@ -10,7 +10,6 @@ import { EditStore } from "@oh-my-pi/pi-natives";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Static, type TObject, Type } from "typebox";
-import { readableFolder, restrictedFolder } from "../guards/index.ts";
 import { sessionPath, setSessionDir } from "./cwd.ts";
 import { effectsOf } from "./effects.ts";
 import { applyEnv, type Devshell, devshellStamp, findRoot, resolveDevshell } from "./devshell.ts";
@@ -18,7 +17,6 @@ import { structuredGrep } from "./grep.ts";
 import { hashlineTools, sessionPatch } from "./hashline.ts";
 import { registerInterrupt } from "./interrupt.ts";
 import { trackedJob, trackedJobs } from "./jobs.ts";
-import { shareEditStore } from "./mutation.ts";
 import { readTextTool, structuredFind, structuredLs } from "./listing.ts";
 import { createProject } from "./project.ts";
 import { registerShell } from "./shell.ts";
@@ -26,7 +24,6 @@ import { registerSsh } from "./ssh.ts";
 import { ASK_ENV, CHILD_ENV, LINK_ENV, registerChildLink } from "./link.ts";
 import { trackedLike } from "./similar.ts";
 import { registerSubagent } from "./subagent.ts";
-import { substituteTool } from "./substitute.ts";
 import {
 	baseRef,
 	carryChanges,
@@ -164,22 +161,11 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const store = new EditStore();
-	shareEditStore(store);
 	const hashline = hashlineTools(store);
 	override(hashline.read);
 	override(hashline.edit);
 	override(hashline.replace);
 	override(hashline.write);
-	override(
-		substituteTool(store, (absolute, input) => {
-			if (needsWorktree() && inMainCheckout(absolute)) return NEEDS_WORKTREE;
-			// guards asks the user about restricted folders named in paths; one reached only by expanding a directory was never asked about.
-			const folder = restrictedFolder(absolute, cwd());
-			if (!folder || (!input.apply && readableFolder(folder)) || input.paths?.some((path) => restrictedFolder(path, cwd()) === folder)) return undefined;
-			return `${folder} is restricted; name it in paths so the user is asked.`;
-		}),
-		{ exposure: "codemode" },
-	);
 	override(structuredGrep);
 	override(structuredFind, { exposure: "codemode" });
 	override(structuredLs, { exposure: "codemode" });
@@ -283,7 +269,7 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("tool_call", (event, ctx) => {
 		const { toolCallId, toolName, parentToolCallId } = event;
-		if (["read", "read_text", "grep", "find", "ls", "edit", "write", "replace", "substitute", "run", "transfer", "worktree", "lsp", "nix", "github", "subagent"].includes(toolName)) {
+		if (["read", "read_text", "grep", "find", "ls", "edit", "write", "replace", "run", "transfer", "worktree", "lsp", "nix", "github", "subagent"].includes(toolName)) {
 			const changes = toolName === "worktree" && event.input.action !== "list";
 			if (transitioning) return { block: true, reason: "Another worktree action is still running; await that worktree action before this one." };
 			if (changes && usingCheckout.size)

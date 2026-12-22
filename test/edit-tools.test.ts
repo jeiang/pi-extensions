@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +8,6 @@ import workspace from "../extensions/workspace/index.ts";
 import { parseGrep, structuredGrep } from "../extensions/workspace/grep.ts";
 import { hashlineRead, hashlineTools, patchTargets } from "../extensions/workspace/hashline.ts";
 import { withFileLocks } from "../extensions/workspace/mutation.ts";
-import { substituteTool } from "../extensions/workspace/substitute.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
 const temp = () => realpathSync(mkdtempSync(join(tmpdir(), "edit-tools-")));
@@ -125,58 +123,6 @@ test("two names for one file take one lock and do not wait on each other", async
 		new Promise((_, fail) => setTimeout(() => fail(new Error("the same file was locked twice")), 2000)),
 	]);
 	assert.equal(ran, true);
-});
-
-test("substitute previews without writing, refuses a stale token, and searches gitignored files only when named", async () => {
-	const dir = temp();
-	execFileSync("git", ["init", "-q"], { cwd: dir });
-	writeFileSync(join(dir, ".gitignore"), "build/\n");
-	mkdirSync(join(dir, "build"));
-	writeFileSync(join(dir, "a.ts"), "foo(1); foo(2);\n");
-	writeFileSync(join(dir, "b.ts"), "bar\n");
-	writeFileSync(join(dir, "build", "gen.ts"), "foo(3);\n");
-	const tool = substituteTool(new EditStore())(dir);
-	const call = async (input: Record<string, unknown>) => {
-		const result = await tool.execute("id", { pattern: "foo\\((\\d)\\)", replacement: "baz($1)", ...input } as never, undefined, undefined, undefined as never);
-		return result.structuredContent as { applied: boolean; token: string; total: number; files: { path: string; count: number }[] };
-	};
-
-	const preview = await call({ glob: "*.ts" });
-	assert.equal(preview.applied, false);
-	assert.deepEqual(
-		preview.files.map((f) => [f.path, f.count]),
-		[["a.ts", 2]],
-	);
-	assert.equal(readFileSync(join(dir, "a.ts"), "utf8"), "foo(1); foo(2);\n");
-
-	const named = await call({ paths: ["a.ts", "build/gen.ts"] });
-	assert.equal(named.total, 3);
-
-	writeFileSync(join(dir, "b.ts"), "bar changed\n");
-	await assert.rejects(call({ glob: "*.ts", apply: true, token: preview.token }), /token/);
-	assert.equal(readFileSync(join(dir, "a.ts"), "utf8"), "foo(1); foo(2);\n");
-
-	const fresh = await call({ glob: "*.ts" });
-	const applied = await call({ glob: "*.ts", apply: true, token: fresh.token });
-	assert.equal(applied.applied, true);
-	assert.equal(readFileSync(join(dir, "a.ts"), "utf8"), "baz(1); baz(2);\n");
-	assert.equal(readFileSync(join(dir, "build", "gen.ts"), "utf8"), "foo(3);\n");
-});
-
-test("substitute writes nothing when any file it would change is refused, even one reached through a parent directory", async () => {
-	const parent = temp();
-	const dir = join(parent, "repo");
-	mkdirSync(dir);
-	writeFileSync(join(parent, "outside.ts"), "foo\n");
-	writeFileSync(join(dir, "inside.ts"), "foo\n");
-	const tool = substituteTool(new EditStore(), (absolute) => (absolute.startsWith(`${dir}/`) ? "main checkout" : undefined))(dir);
-	const call = (input: Record<string, unknown>) =>
-		tool.execute("id", { pattern: "foo", replacement: "bar", paths: [".."], include_ignored: true, ...input } as never, undefined, undefined, undefined as never);
-	const preview = (await call({})).structuredContent as { token: string; total: number };
-	assert.equal(preview.total, 2);
-	await assert.rejects(call({ apply: true, token: preview.token }), /main checkout/);
-	assert.equal(readFileSync(join(parent, "outside.ts"), "utf8"), "foo\n");
-	assert.equal(readFileSync(join(dir, "inside.ts"), "utf8"), "foo\n");
 });
 
 test("grep's structured result follows pi's grep output", async () => {
