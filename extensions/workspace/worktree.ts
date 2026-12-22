@@ -201,6 +201,12 @@ export async function deleteBranch(root: string, branch: string, tip: string): P
 	return (await tryGit(root, "update-ref", "-d", `refs/heads/${branch}`, tip)) !== undefined;
 }
 
+/** Whether `branch` was created in the last day and has not moved since: a session's worktree before its first commit, which looks merged. */
+async function untouched(root: string, branch: string): Promise<boolean> {
+	const moves = ((await tryGit(root, "reflog", "show", "--date=unix", "--format=%gd", `refs/heads/${branch}`)) ?? "").split("\n").filter(Boolean);
+	return moves.length === 1 && Date.now() / 1000 - Number(/@\{(\d+)\}/.exec(moves[0] ?? "")?.[1] ?? 0) < 24 * 60 * 60;
+}
+
 /**
  * Removes clean worktrees, and their branches, whose work is merged into one of `bases`; a detached
  * worktree loses only its checkout. `before` runs just before a worktree is removed, so the caller can
@@ -219,7 +225,7 @@ export async function pruneWorktrees(
 		const merged = (await Promise.all(bases.map((base) => mergedInto(root, base, tip)))).some(Boolean);
 		if (!merged) continue;
 		if ((await tryGit(w.path, "status", "--porcelain")) !== "") continue;
-		const reason = options.busy?.(w.path);
+		const reason = options.busy?.(w.path) ?? (w.branch && (await untouched(root, w.branch)) ? "new, no commits yet" : undefined);
 		if (reason) {
 			kept.push(`${w.path} (${reason})`);
 			continue;
