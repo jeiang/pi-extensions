@@ -87,11 +87,8 @@ When a harness tool, guard, skill, or this file fails you, lacks a
 feature you expected, or misleads you, report it with `papercut` as it
 happens, every time, repeats included, then carry on.
 
-Delegate only to save context: `scout` to find code you cannot locate in
-two searches, `researcher` for a question that needs web sources or
-judgment. Review a finished branch once before a pull request with
-`check` and its goal. Children never edit files. Put the paths and facts you have in
-the task.
+Review a finished branch once before a pull request with `check` and its
+goal.
 
 ## Communication
 

@@ -783,6 +783,15 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		pi.registerTool({ ...tool, description: describe(on), promptSnippet: snippet(on), parameters: paramsFor(on) });
 	};
 
+	// The prompt's advice on delegating follows the agents the user left on, so it never sends the agent to one that is off.
+	if (!process.env[CHILD_ENV])
+		pi.on("before_agent_start", (event, ctx) => {
+			const delegation = listed.some((agent) => !agentOff(ctx, agent.name))
+				? "Delegate to the agents `subagent` lists only to save context: to find code you cannot locate in two searches, or for a question that needs web sources or judgment. Children never edit files. Put the paths and facts you have in the task."
+				: `The user turned subagents off for this session: explore, research, and do the whole task yourself, and launch no child agents.${agentOff(ctx, "checker") ? "" : " `check` still works."}`;
+			event.systemPromptOptions.sections = { ...event.systemPromptOptions.sections, delegation };
+		});
+
 	let available: string[] = [];
 	// pi restores session state per branch, so the saved overrides are re-read on every branch change.
 	const restore = (_event: unknown, ctx: ExtensionContext) => {
