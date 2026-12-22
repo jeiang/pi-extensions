@@ -148,6 +148,22 @@ export function commandGuard(command: string): Guard | undefined {
 	return COMMAND_RULES.find((rule) => rule.pattern.test(text))?.guard;
 }
 
+const SIGNING = "An unsigned commit can only be signed later by rewriting history. When signing fails, tell the user: their key may be locked.";
+const UNSIGNED_GUARD: Guard = { key: "unsigned", title: "Allow commits without a signature?", guidance: SIGNING };
+const COMMITS = "(?:commit|merge|cherry-pick|revert|am)";
+const OFF = String.raw`["']?(?:false|no|off|0)\b`;
+const UNSIGNED = [
+	new RegExp(String.raw`${GIT}${COMMITS}\b[^|;&]*\s--no-gpg-sign\b`),
+	new RegExp(String.raw`\bgit\b[^|;&\n]*\s-c\s+["']?commit\.gpgsign=${OFF}[^|;&\n]*\s${COMMITS}\b`, "i"),
+	new RegExp(String.raw`\bgit\b[^|;&\n]*\sconfig\b[^|;&\n]*\scommit\.gpgsign\s+${OFF}`, "i"),
+];
+
+/** Whether `command` commits with signing off, or turns it off, in `dir`. A test repository, new or without a remote, is free to. */
+export function unsignedCommit(command: string, dir: string): boolean {
+	const text = withoutQuotedText(command);
+	return UNSIGNED.some((pattern) => pattern.test(text)) && !/\bgit\b[^|;&\n]*\sinit\b/.test(text) && Boolean(inRepo(dir, "remote"));
+}
+
 const expand = (path: string) => (path.startsWith("~/") ? `${homedir()}${path.slice(1)}` : path);
 const variants = (folder: string) => (folder.startsWith("~/") ? [folder, `$HOME${folder.slice(1)}`, `${homedir()}${folder.slice(1)}`] : [folder]);
 const escaped = (text: string) => text.replace(/[$.]/g, "\\$&");
@@ -274,6 +290,7 @@ export function guardsPrompt(): string {
 		"- Permanent installs (brew or port install, npm -g, cargo or go install, pip --user, pipx, uv tool, nix profile, nix-env). Use nix shell, nix run, or the devshell.",
 		"- History rewrites: git commit --amend, rebase, reset --hard/--soft/--keep/--merge or to HEAD~, force pushes.",
 		"- Switching the main checkout off its branch, or checking out the default branch anywhere else. Other branch switches in a worktree are fine; fast-forward the default branch with worktree ff_main.",
+		"- Commits with signing off in a repository that has a remote: -c commit.gpgsign=false, --no-gpg-sign, git config commit.gpgsign false.",
 		"- Decrypting secrets: sops -d, decrypt, exec-env, exec-file.",
 		"- sudo, doas, run0, pkexec. Once allowed, sudo over ssh on the NixOS hosts needs no password; elsewhere, without tty it fails at once.",
 		`- Restricted folders: ${folders}.`,
@@ -410,6 +427,10 @@ export default function (pi: ExtensionAPI) {
 			if (switching) {
 				const verdict = await review(ctx, SWITCH_GUARD, command);
 				if (!verdict.allowed) return refused(event, ctx, verdict, switching);
+			}
+			if (unsignedCommit(command, dir)) {
+				const verdict = await review(ctx, UNSIGNED_GUARD, command);
+				if (!verdict.allowed) return refused(event, ctx, verdict, SIGNING);
 			}
 			const folder = commandMentionsRestricted(command) ?? (typeof input.cwd === "string" ? restrictedFolder(input.cwd, sessionDir(ctx)) : undefined);
 			if (folder && (!readableFolder(folder) || writesInto(command, folder))) {
