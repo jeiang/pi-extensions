@@ -25,6 +25,11 @@ test("blocks permanent installs and history rewrites", () => {
 		"git push --force-with-lease origin feat",
 		"git push origin +feat",
 		"cd repo && git push -f",
+		"git -C ../erdtree push --force-with-lease origin master",
+		"git -C '/tmp/my repo' reset --hard origin/main",
+		"git -c user.name=x --no-pager rebase main",
+		"sops -d secrets.yaml",
+		"key=$(nix run nixpkgs#sops -- --config /dev/null --decrypt --extract '[\"a\"]' s.yaml)",
 	]) {
 		assert.ok(commandGuard(command), command);
 	}
@@ -39,6 +44,10 @@ test("allows ordinary installs and git commands", () => {
 		"git push origin feat",
 		"git push -u origin feat",
 		"git commit -m 'fix: amend parser'",
+		"git -C repo commit -m 'docs: when git rebase asks'",
+		"rg 'git push --force' src",
+		"git -C repo status",
+		"sops updatekeys secrets.yaml",
 	]) {
 		assert.equal(commandGuard(command), undefined, command);
 	}
@@ -47,6 +56,7 @@ test("allows ordinary installs and git commands", () => {
 test("each rule names the guard its grant covers", () => {
 	assert.equal(commandGuard("brew install jq")?.key, "install");
 	assert.equal(commandGuard("git rebase -i HEAD~3")?.key, "history");
+	assert.equal(commandGuard("sops -d s.yaml")?.key, "secrets");
 });
 
 test("a grant written to the session comes back until its end, a session grant without one", () => {
@@ -60,10 +70,10 @@ test("a grant written to the session comes back until its end, a session grant w
 });
 
 test("finds sudo however it is wrapped, not words that only contain it", () => {
-	for (const command of ["sudo systemctl restart nginx", "ls && sudo -n true", "bash -c 'sudo rm x'", "/run/wrappers/bin/sudo true", "doas ls", "run0 id", "pkexec id", "x |sudo tee f"]) {
+	for (const command of ["sudo systemctl restart nginx", "ls && sudo -n true", "bash -c 'sudo rm x'", "/run/wrappers/bin/sudo true", "doas ls", "run0 id", "pkexec id", "x |sudo tee f", "rg 'sudo' src && sudo reboot", "git commit -m \"$(sudo id)\"", "git -c core.editor='sudo rm' commit"]) {
 		assert.equal(usesSudo(command), true, command);
 	}
-	for (const command of ["cat /etc/sudoers", "visudo-check", "nixos-rebuild switch --sudo", "pseudo x", "ls sudo.conf"]) {
+	for (const command of ["cat /etc/sudoers", "visudo-check", "nixos-rebuild switch --sudo", "pseudo x", "ls sudo.conf", "rg -l 'sudo call got swallowed|other' ~/.pi", "git commit -q -m \"feat: let sudo -n pass\""]) {
 		assert.equal(usesSudo(command), false, command);
 	}
 });
@@ -152,6 +162,16 @@ test("a refusal inside a nested call aborts the run only when a user can be aske
 	const top = { toolName: "run", toolCallId: "call", input: { command: "sudo reboot" } };
 	assert.equal((await onToolCall(top, ctx)).block, true);
 	assert.equal(aborted, 1);
+	// Nobody answers: the dialog closes only once its time is up.
+	const now = Date.now;
+	const silent = { ...ctx, ui: { select: async () => void (Date.now = () => now() + 120_000) } };
+	const unanswered = await onToolCall({ ...nested, parentToolCallId: "loop" }, silent);
+	Date.now = now;
+	assert.match(unanswered.reason, /Nobody answered/);
+	assert.equal(aborted, 1);
+	const later = { toolName: "sleep", toolCallId: "next", input: { seconds: 15 } };
+	assert.match((await onToolCall({ ...later, parentToolCallId: "loop" }, ctx)).reason, /stopped at an earlier call.*Nobody answered/);
+	assert.equal(await onToolCall({ ...later, parentToolCallId: "other" }, ctx), undefined);
 	const headless = { ...nested, parentToolCallId: undefined };
 	assert.equal((await onToolCall(headless, { ...ctx, hasUI: false })).block, true);
 	assert.equal(aborted, 1);
@@ -232,4 +252,10 @@ test("masks secrets and keeps other text", () => {
 	const token = `ghp_${"a".repeat(36)}`;
 	assert.equal(maskSecrets(`token=${token} ok`), "token=[redacted secret] ok");
 	assert.equal(maskSecrets("sha256-abc ghp_short"), "sha256-abc ghp_short");
+	const key = `Ab3${"xY9/".repeat(10)}=`;
+	for (const line of [`AWS_SECRET_ACCESS_KEY=${key}`, `    password: ${key}`, `artemis-private-key: "${key}"`, `PresharedKey = ${key}`]) assert.doesNotMatch(maskSecrets(line), /xY9/, line);
+	assert.equal(maskSecrets(`AKIA${"A7".repeat(20)}`), "[redacted secret]");
+	assert.equal(maskSecrets(`AGE-PLUGIN-SE-1${"Q7".repeat(20)}`), "[redacted secret]");
+	for (const text of ["password: ENC[AES256_GCM,data:Ab3x]", "const token = process.env.API_TOKEN_FOR_CI1a", "tokenFile = /run/secrets/Atrium1/db-key-long", "password: correct-horse-battery-staple", `rev = "${"0a1b".repeat(10)}"`])
+		assert.equal(maskSecrets(text), text);
 });
