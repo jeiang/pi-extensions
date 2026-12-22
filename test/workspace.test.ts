@@ -230,7 +230,7 @@ test("remove refuses a worktree with uncommitted changes and keeps the branch", 
 	execFileSync("git", ["rev-parse", "--verify", "refs/heads/rm"], { cwd: dir });
 });
 
-test("prune removes merged, squash-merged, fast-forwarded, unused, and detached worktrees only, never unmerged, extended, dirty, or nested ones", async () => {
+test("prune removes merged, squash-merged, fast-forwarded, abandoned, and detached worktrees only, never new, unmerged, extended, dirty, or nested ones", async () => {
 	const dir = repo();
 	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
 	const commit = (cwd: string, file: string) => {
@@ -273,6 +273,10 @@ test("prune removes merged, squash-merged, fast-forwarded, unused, and detached 
 	const fastForwarded = await createWorktree(dir, "fast-forwarded");
 	commit(fastForwarded.path, "ff");
 	git(dir, "merge", "-q", "--ff-only", "fast-forwarded");
+	// Another session may have just created this one; only an old branch without commits is abandoned.
+	const fresh = await createWorktree(dir, "fresh");
+	const reflog = join(dir, ".git/logs/refs/heads/unused");
+	writeFileSync(reflog, readFileSync(reflog, "utf8").replace(/> \d+ /, "> 1000000000 "));
 	const detached = join(dir, ".worktrees", "detached");
 	git(dir, "worktree", "add", "-q", "--detach", detached, "main");
 	const tip = (branch: string) => git(dir, "rev-parse", "--short=12", branch).trim();
@@ -289,7 +293,7 @@ test("prune removes merged, squash-merged, fast-forwarded, unused, and detached 
 			`${detached} (detached at ${detachedTip})`,
 		].sort(),
 	);
-	for (const kept of [dirty.path, unmerged.path, extended.path, trimmed.path, nested]) assert.equal(existsSync(kept), true);
+	for (const kept of [fresh.path, dirty.path, unmerged.path, extended.path, trimmed.path, nested]) assert.equal(existsSync(kept), true);
 	assert.equal(git(dir, "branch", "--list", "merged", "squashed", "unused", "fast-forwarded"), "");
 });
 
@@ -331,6 +335,8 @@ test("prune retains changes to a different section, binary payload, or advancing
 	save(binary.path, "data", "\0branch");
 	save(dir, "flags", "first\nno\nsecond\nyes\n");
 	save(dir, "data", "\0main");
+	save(advancing.path, "early", "merged");
+	git(dir, "merge", "-q", "--no-ff", "-m", "merge", "advancing");
 	await pruneWorktrees(dir, ["main"], {
 		before: (path) => {
 			if (path === advancing.path) save(path, "unique", "late");
