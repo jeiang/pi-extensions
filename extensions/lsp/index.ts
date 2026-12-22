@@ -96,6 +96,11 @@ export default function (pi: ExtensionAPI) {
 	const checked = (service: Service, paths: string[]) => [...new Set(paths)].filter((path) => service.routes(path).length > 0 || settings.astGrep);
 
 	// Pull the findings the files have before the call, so the result lists only the ones it introduced; it never blocks the call.
+	// A server's open pipes keep a one-shot run's process alive until its idle stop; a hung server must not hold up a quit.
+	pi.on("session_shutdown", async (event) => {
+		if (event.reason === "quit") await within(stopInstances(), 2000);
+	});
+
 	pi.on("tool_call", async (event, ctx) => {
 		const service = serviceFor(ctx);
 		const paths = checked(service, targetsOf(event.toolName, event.input as Record<string, unknown>, ctx));
