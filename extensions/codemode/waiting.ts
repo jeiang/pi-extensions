@@ -34,7 +34,7 @@ function callOf(name: string, args: Record<string, unknown>, owner: string): Omi
 		const about = trackedJob(owner, String(args.job))?.label;
 		return { label: clip(`${args.job}${about ? `: ${about}` : ""}`, 80), waits: true };
 	}
-	if (name === "github" && String(args.op).endsWith("_watch") && !args.background) return { label: `${args.op} ${args.pr ?? args.run ?? args.ref ?? "of this branch"}`, waits: true };
+	if (name === "github" && /^ship$|_watch$/.test(String(args.op)) && !args.background) return { label: `${args.op} ${args.pr ?? args.run ?? args.ref ?? "this branch"}`, waits: true };
 	if (name === "subagent" && !args.action && !args.background) return { label: `subagent ${args.agent ?? "briefs"}`, waits: true };
 	return { label: clip(`${name} ${summaryOf(args) ?? ""}`, 80), waits: false };
 }

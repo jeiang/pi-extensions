@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -80,10 +81,52 @@ return [h.status, jobs[0].kind, workers.background, done.result.conclusion, done
 	}
 });
 
+test("ship merges nothing when a check of the pushed commit fails, and returns that check's log", async () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "github-ship-")));
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: join(dir, "repo"), stdio: "pipe", encoding: "utf8" });
+	execFileSync("git", ["init", "-q", "--bare", "-b", "main", join(dir, "origin.git")]);
+	execFileSync("git", ["init", "-q", "-b", "main", join(dir, "repo")]);
+	git("remote", "add", "origin", join(dir, "origin.git"));
+	const commit = (message: string) => git("-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", message);
+	commit("init");
+	git("push", "-q", "origin", "main");
+	git("switch", "-q", "-c", "feat");
+	commit("feat: x");
+	writeFileSync(join(dir, "gh"), `#!/bin/sh
+echo "$*" >> ${dir}/calls
+case "$*" in
+  *actions/jobs/77/logs*) echo "expected 1, got 2";;
+  api*) echo '{"default_branch":"main"}';;
+  "pr list"*) echo '[]';;
+  "pr create"*) echo 'https://example.test/pull/5';;
+  "pr view"*) echo '{"number":5,"title":"x","state":"OPEN","url":"https://example.test/pull/5","headRefName":"feat","headRefOid":"${git("rev-parse", "HEAD").trim()}","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","autoMergeRequest":null,"reviewDecision":null,"mergedAt":null,"statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://example.test/actions/runs/1/job/77"},{"name":"lint","status":"COMPLETED","conclusion":"SUCCESS"}]}';;
+  *) exit 1;;
+esac
+`, { mode: 0o755 });
+	const path = process.env.PATH;
+	process.env.PATH = `${dir}:${path}`;
+	try {
+		const { session } = await createTestSession({
+			cwd: join(dir, "repo"),
+			model: ["p1", "m"],
+			extensions: [scriptedProviders((_m, _c, i) => i ? { text: "done" } : { tool: "github", args: { op: "ship", title: "feat: x" } }, []), github],
+		});
+		await session.prompt("ship");
+		session.dispose();
+		const result = session.messages.find((m) => m.role === "toolResult");
+		assert.ok(result?.isError);
+		assert.match(JSON.stringify(result.content), /Not merged: a check failed.*expected 1, got 2/);
+		assert.doesNotMatch(readFileSync(join(dir, "calls"), "utf8"), /pr merge/);
+		assert.equal(git("rev-parse", "origin/feat"), git("rev-parse", "HEAD"));
+	} finally {
+		process.env.PATH = path;
+	}
+});
+
 test("a subagent's github tool offers and runs only the ops that read", async () => {
 	const child = registered(true);
 	assert.deepEqual(opsOf(child), [...GITHUB_READS]);
-	assert.doesNotMatch(child.parameters.properties.op.description + child.description, /pr_merge|pr_create|pr_comment|pr_close|pr_edit|pr_ready|run_rerun|run_cancel|workflow_run|repo_create/);
+	assert.doesNotMatch(child.parameters.properties.op.description + child.description, /ship|pr_merge|pr_create|pr_comment|pr_close|pr_edit|pr_ready|run_rerun|run_cancel|workflow_run|repo_create/);
 	// The schema is the first gate; execute holds when a call gets past it.
 	for (const op of Object.keys(GITHUB_OPS).filter((name) => !(GITHUB_READS as readonly string[]).includes(name))) {
 		await assert.rejects(child.execute("id", { op }), /a subagent only reads/, op);

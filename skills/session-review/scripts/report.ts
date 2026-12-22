@@ -225,7 +225,7 @@ section("Codemode worker contention", table([
 const waitOf = (made: Nested): string | undefined => {
 	const input = parse(made.args);
 	if (made.name === "sleep") return "sleep";
-	if (made.name === "github" && (input.op === "pr_watch" || input.op === "run_watch")) return `github ${String(input.op)}`;
+	if (made.name === "github" && /^ship$|_watch$/.test(String(input.op))) return `github ${String(input.op)}`;
 	if (made.name === "job" && input.action === "wait") return "job wait";
 	if (made.name === "subagent") return "subagent";
 	if (made.name === "questionnaire") return "questionnaire";

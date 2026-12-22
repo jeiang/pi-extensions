@@ -18,7 +18,7 @@ const WAIT_TIMEOUT_MS = 65 * 60_000;
 /** pi's default of two workers lets background scripts that wait on long jobs starve the foreground. */
 const WORKERS = "4";
 /** A call that waits on CI, a job, or a child. */
-const WAITS = /\b(pr_watch|run_watch)\b|\.wait\(|["']wait["']|\btools\.subagent\b/;
+const WAITS = /\b(pr_watch|run_watch)\b|\bgithub\.ship\b|\bop:\s*["']ship["']|\.wait\(|["']wait["']|\btools\.subagent\b/;
 
 /**
  * Helpers every script gets. One line each, so the script's own line numbers do not move.
@@ -67,7 +67,7 @@ function helpers(callable: string[]): string {
 - tools.<tool>.<op>(args) calls a tool that takes an op or action: tools.github.pr_view({ pr: "12" }) is tools.github({ op: "pr_view", pr: "12" }).
 - settle(promises) → successful values unchanged; rejected calls become {ok:false, error}, whose output, text, and lines read as empty and stderr as the error. Check exit_code or status for operational failures. mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 - The sandbox declares ${HELPER_NAMES.slice(0, -1).join(", ")}, and ${HELPER_NAMES.at(-1)}: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
-A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it calls pr_watch, run_watch, a job wait, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
+A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it calls github.ship, pr_watch, run_watch, a job wait, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
 A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. A script that has only waited for two minutes (sleep, job waits, CI watches, a subagent) moves there by itself. One of ${workerStatus().limit} workers is reserved for foreground work; excess background scripts are refused. For CI use the watch’s background: true instead.
 
 The script is the program; a command runs one external program:

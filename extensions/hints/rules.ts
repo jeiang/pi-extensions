@@ -165,7 +165,7 @@ const GH: Record<string, string> = {
 	"pr checks": 'pr_view({ pr }) lists the checks and pr_watch({ pr, until: "checks" }) waits for them',
 	"pr list": "pr_list({ head, state })",
 	"pr create": "pr_create({ title, body, push: true })",
-	"pr merge": "pr_merge({ pr, expect_head, delete_branch })",
+	"pr merge": "ship({ title, body }) for the current branch, checks included, or pr_merge({ pr, expect_head, delete_branch }) for the merge alone",
 	"pr comment": "pr_comment({ pr, body })",
 	"pr close": "pr_close({ pr })",
 	"pr edit": "pr_edit({ pr, title, body })",
