@@ -255,10 +255,11 @@ export async function carryChanges(root: string, worktree: string, paths: string
 	return git(worktree, "status", "--short", "--", ...paths);
 }
 
-/** Fast-forwards the main checkout to `base` when it is on that branch; a local edit that conflicts leaves it as is. */
-export async function fastForwardMain(root: string, base: string) {
-	if (!base.startsWith("origin/") || (await tryGit(root, "branch", "--show-current")) !== base.slice("origin/".length)) return;
-	await tryGit(root, "merge", "--ff-only", "--quiet", base);
+/** Fast-forwards the main checkout to `base` when it is on that branch; a local edit that conflicts leaves it as is. Returns the commit that branch is at. */
+export async function fastForwardMain(root: string, base: string): Promise<string | undefined> {
+	const name = base.replace(/^origin\//, "");
+	if (base !== name && (await tryGit(root, "branch", "--show-current")) === name) await tryGit(root, "merge", "--ff-only", "--quiet", base);
+	return tryGit(root, "rev-parse", "--verify", "-q", `refs/heads/${name}`);
 }
 
 /**

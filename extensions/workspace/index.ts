@@ -287,14 +287,18 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
-		if (event.toolName !== "github" || event.isError || !repo || repo.linked) return;
+		if (event.toolName !== "github" || event.isError) return;
 		const { op, cwd: dir, until } = event.input;
 		const result = event.structuredContent as { pr?: { mergedAt?: string | null; url?: string }; conclusion?: string } | undefined;
-		if (op !== "pr_merge" && !(op === "pr_watch" && until !== "checks" && result?.conclusion === "merged")) return;
+		if (op !== "pr_merge" && !((op === "ship" || (op === "pr_watch" && until !== "checks")) && result?.conclusion === "merged")) return;
 		if (!result?.pr?.mergedAt || !result.pr.url) return;
-		const target = await detectRepo(sessionPath(ctx, typeof dir === "string" ? dir : "."));
-		if (target?.mainRoot !== repo.root || !(await matchesOrigin(repo.root, result.pr.url))) return;
-		await fastForwardMain(repo.root, await baseRef(repo.root));
+		const root = (await detectRepo(sessionPath(ctx, typeof dir === "string" ? dir : ".")))?.mainRoot;
+		// A session opened in someone else's worktree leaves the main checkout to its owner.
+		if (!root || (repo?.linked && root === repo.mainRoot) || !(await matchesOrigin(root, result.pr.url))) return;
+		const base = await baseRef(root);
+		const main = await fastForwardMain(root, base);
+		if (!main) return;
+		return { content: [...event.content, { type: "text" as const, text: `\n${base.replace(/^origin\//, "")} in ${root} is at ${main.slice(0, 12)}; worktree prune removes the merged worktree.` }], structuredContent: { ...result, main } };
 	});
 
 const worktreeParams = Type.Object({
@@ -345,6 +349,7 @@ const worktreeParams = Type.Object({
 			structuredContent: { output, cwd: cwd(), ...identity(path, target?.branch, target?.commit), ...(message === undefined ? { worktrees } : {}) },
 		};
 	};
+	const startOf = (w: Worktree) => `branch ${w.branch} (from ${w.base} at ${w.commit}${existsSync(join(w.path, ".pre-commit-config.yaml")) ? ", with the .pre-commit-config.yaml of the main checkout" : ""})`;
 	/** The branches prune treats as merged: origin's default branch and its local copy. */
 	const mergeBases = (base: string) => (base.startsWith("origin/") ? [base, base.slice("origin/".length)] : [base]);
 	const pruneText = (removed: string[], kept: string[]) =>
@@ -373,7 +378,7 @@ const worktreeParams = Type.Object({
 				if (!input.name) throw new Error(`${input.action} needs a name.`);
 				const made = input.action === "create" ? await createWorktree(root, input.name) : await enterWorktree(root, input.name);
 				if (input.action === "create") await fastForwardMain(root, made.base);
-				return reply(`Worktree ${made.path} on branch ${made.branch} (from ${made.base} at ${made.commit}). ${hint}`, root, made);
+				return reply(`Worktree ${made.path} on ${startOf(made)}. ${hint}`, root, made);
 			}
 			case "remove": {
 				if (!input.name) throw new Error("remove with repo needs the branch name of the worktree.");
@@ -431,7 +436,7 @@ const worktreeParams = Type.Object({
 					// A repository that had no commits when the session started is guarded too, once the session works in worktrees.
 					guarded = true;
 					if (input.action === "create") await fastForwardMain(root, next.base);
-					return reply(`Now in worktree ${next.path} on branch ${next.branch} (from ${next.base} at ${next.commit}). All paths resolve there; the main checkout stays untouched.`, root, next);
+					return reply(`Now in worktree ${next.path} on ${startOf(next)}. All paths resolve there; the main checkout stays untouched.`, root, next);
 				}
 				case "remove": {
 					if (input.name && input.name !== worktree?.branch) return removeNamed(root, input.name, input.force ?? false);

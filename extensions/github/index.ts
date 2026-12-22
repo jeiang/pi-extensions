@@ -61,20 +61,20 @@ const paramsFor = (ops: readonly GithubOp[]) => Type.Object({
 	run: Type.Optional(Type.String({ description: "run_watch, run_log, run_rerun, run_cancel: run id." })),
 	job: Type.Optional(Type.String({ description: "run_log: job id, instead of a whole run. run_rerun: the job to rerun." })),
 	ref: Type.Optional(Type.String({ description: "run_watch: commit or branch whose runs to watch (default HEAD). workflow_run: branch or tag. repo_file, repo_tree: commit, branch, or tag (default the default branch)." })),
-	title: Type.Optional(Type.String({ description: "pr_create, pr_edit, issue_create: title; pr_create without it takes the first commit's subject and body." })),
-	body: Type.Optional(Type.String({ description: "pr_create, pr_edit, pr_comment, pr_close (as its comment), issue_create: text." })),
-	base: Type.Optional(Type.String({ description: "pr_create, pr_edit: base branch; default the repository's default branch." })),
+	title: Type.Optional(Type.String({ description: "ship, pr_create, pr_edit, issue_create: title; a new PR without it takes the first commit's subject and body." })),
+	body: Type.Optional(Type.String({ description: "ship, pr_create, pr_edit, pr_comment, pr_close (as its comment), issue_create: text." })),
+	base: Type.Optional(Type.String({ description: "ship, pr_create, pr_edit: base branch; default the repository's default branch." })),
 	head: Type.Optional(Type.String({ description: "pr_create: head branch, default the current one. pr_list: only PRs from this branch." })),
 	push: Type.Optional(Type.Boolean({ description: "pr_create: push the current branch to origin first. repo_create: push the new repository's HEAD." })),
 	draft: Type.Optional(Type.Boolean({ description: "pr_create: open as a draft." })),
 	visibility: Type.Optional(Type.Union([Type.Literal("public"), Type.Literal("private")], { description: "repo_create: default private." })),
-	method: Type.Optional(Type.Union([Type.Literal("merge"), Type.Literal("squash")], { description: "pr_merge: merge (default) or squash; GitHub signs both, and cannot sign a rebase merge." })),
+	method: Type.Optional(Type.Union([Type.Literal("merge"), Type.Literal("squash")], { description: "ship, pr_merge: merge (default) or squash; GitHub signs both, and cannot sign a rebase merge." })),
 	auto: Type.Optional(Type.Boolean({ description: "pr_merge: merge once required checks pass; a PR already mergeable merges now." })),
-	delete_branch: Type.Optional(Type.Boolean({ description: "pr_merge, pr_close: delete the head branch." })),
+	delete_branch: Type.Optional(Type.Boolean({ description: "pr_merge, pr_close: delete the head branch. ship deletes it unless this is false." })),
 	expect_head: Type.Optional(Type.String({ description: "pr_merge: refuse unless the PR's head commit starts with this sha." })),
-	background: Type.Optional(Type.Boolean({ description: "pr_watch, run_watch: return a job now without holding a script worker." })),
+	background: Type.Optional(Type.Boolean({ description: "ship, pr_watch, run_watch: return a job now without holding a script worker." })),
 	until: Type.Optional(Type.Union([Type.Literal("merged"), Type.Literal("checks")], { description: "pr_watch: merged (default; also ends when closed) or checks (every check finished)." })),
-	timeout: Type.Optional(Type.Number({ description: "pr_watch: seconds before it gives up with conclusion pending (default 3600)." })),
+	timeout: Type.Optional(Type.Number({ description: "ship, pr_watch: seconds before it gives up with conclusion pending (default 3600)." })),
 	state: Type.Optional(Type.Union([Type.Literal("open"), Type.Literal("closed"), Type.Literal("merged"), Type.Literal("all")], { description: "pr_list: default open." })),
 	branch: Type.Optional(Type.String({ description: "run_list: only runs on this branch." })),
 	commit: Type.Optional(Type.String({ description: "run_list: only runs for this commit sha." })),
@@ -105,6 +105,7 @@ const prShape = Type.Object({
 	auto_merge: Type.Boolean({ description: "Whether auto-merge is on." }),
 	reviewDecision: Type.Union([Type.String(), Type.Null()]),
 	mergedAt: Type.Union([Type.String(), Type.Null()]),
+	merge_sha: Type.Optional(Type.String({ description: "The commit the merge made." })),
 	checks: Type.Array(check),
 });
 const outputSchema = Type.Object({
@@ -116,7 +117,7 @@ const outputSchema = Type.Object({
 	conclusion: Type.Optional(
 		Type.String({
 			description:
-				"run_watch, pr_watch: success, failure, merged, closed, pending (stopped before the end), none (no runs or checks yet), or background (the user interrupted; you are woken later).",
+				"run_watch, pr_watch: success, failure, merged, closed, pending (stopped before the end), none (no runs or checks yet), or background (the user interrupted; you are woken later). ship: merged, or why nothing merged: failure, none, blocked, conflict, closed, or pending.",
 		}),
 	),
 	runs: Type.Optional(
@@ -134,8 +135,9 @@ const outputSchema = Type.Object({
 		),
 	),
 	failed_log: Type.Optional(Type.String({ description: "The failed job's log tail." })),
-	output: Type.Optional(Type.String({ description: "run_log, repo_file, api: the text; pr_comment: the comment URL; issue_create: the issue URL; workflow_run: gh's message." })),
+	output: Type.Optional(Type.String({ description: "ship: what merged, or why nothing did; run_log, repo_file, api: the text; pr_comment: the comment URL; issue_create: the issue URL; workflow_run: gh's message." })),
 	paths: Type.Optional(Type.Array(Type.String(), { description: "repo_tree: file paths." })),
+	main: Type.Optional(Type.String({ description: "After a merge of this repository's PR: the commit the main checkout's default branch is at." })),
 });
 type Output = Static<typeof outputSchema>;
 
@@ -152,9 +154,10 @@ interface PrView {
 	autoMergeRequest: unknown;
 	reviewDecision: string | null;
 	mergedAt: string | null;
+	mergeCommit?: { oid: string } | null;
 	statusCheckRollup?: { name?: string; context?: string; status?: string; state?: string; conclusion?: string | null; detailsUrl?: string; targetUrl?: string }[];
 }
-const PR_FIELDS = "number,title,state,url,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,autoMergeRequest,reviewDecision,mergedAt,statusCheckRollup";
+const PR_FIELDS = "number,title,state,url,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,autoMergeRequest,reviewDecision,mergedAt,mergeCommit,statusCheckRollup";
 
 /** CheckRuns and commit StatusContexts in one shape. */
 function checksOf(pr: PrView): Static<typeof check>[] {
@@ -284,6 +287,7 @@ function prOf(found: PrView): Static<typeof prShape> {
 		auto_merge: Boolean(found.autoMergeRequest),
 		reviewDecision: found.reviewDecision,
 		mergedAt: found.mergedAt,
+		...(found.mergeCommit ? { merge_sha: found.mergeCommit.oid } : {}),
 		checks: checksOf(found),
 	};
 }
@@ -351,14 +355,14 @@ export default function (pi: ExtensionAPI) {
 		onCompletion(job, () => {
 			if (!shutdown.signal.aborted) sendWake(pi, "github", `${label} ${job.status === "done" ? "finished" : "failed"}:\n${job.result}`, { error: job.status !== "done" });
 		});
-		return reply(input.op, `${label} is running in the background. You are woken with the outcome, or job waits on it as ${id}.`, { conclusion: "background", job: id, status: "running" });
+		return reply(input.op, `${label} is running in the background${input.op === "ship" ? " and merges once the checks pass; job kill stops it" : ""}. You are woken with the outcome, or job waits on it as ${id}.`, { conclusion: "background", job: id, status: "running" });
 	};
 
 	// A subagent reads GitHub and never changes it.
 	const reads = Boolean(process.env[CHILD_ENV]);
 	const ops = reads ? GITHUB_READS : ALL_OPS;
 	const waits =
-		"Waits: pr_watch waits for a PR to merge or close, or with until: checks for its checks to finish, failing fast on a failed check, without merging anything; run_watch watches a commit's or PR's runs with the failed log tail. With background: true or on interrupt, a watch returns a job and wakes you on completion. GitHub's transient errors are retried.";
+		`Waits: ${reads ? "" : "ship does a whole merge and stops before it when a check fails; "}pr_watch waits for a PR to merge or close, or with until: checks for its checks to finish, failing fast on a failed check, without merging anything; run_watch watches a commit's or PR's runs with the failed log tail. With background: true or on interrupt, a watch returns a job and wakes you on completion. GitHub's transient errors are retried.`;
 	pi.registerTool<typeof params, Details>({
 		name: "github",
 		label: "GitHub",
@@ -376,7 +380,7 @@ export default function (pi: ExtensionAPI) {
 			if (!existsSync(cwd)) throw new Error(`No directory ${cwd}`);
 			const target: Target = { cwd, repo: input.repo };
 			const op = input.op;
-			if (input.background && op !== "pr_watch" && op !== "run_watch") throw new Error("background is only for pr_watch and run_watch.");
+			if (input.background && op !== "ship" && op !== "pr_watch" && op !== "run_watch") throw new Error("background is only for ship, pr_watch, and run_watch.");
 			const need = (field: keyof Params) => {
 				const value = input[field];
 				if (value === undefined || value === "") throw new Error(`${op} needs ${field}.`);
@@ -389,7 +393,96 @@ export default function (pi: ExtensionAPI) {
 				return reply(op, `${note}${JSON.stringify({ ...rest, checks: checksOf(found) }, null, 2)}`, { pr: prOf(found) });
 			};
 
+			const git = async (...args: string[]) => (await run("git", args, { cwd })).stdout.trim();
+			const push = (refspec: string) =>
+				run("git", ["push", "-u", "origin", refspec], { cwd }).catch(async (error: unknown) => {
+					throw await withAgentState(error);
+				});
+			/** The open PR of branch `head`, if any. */
+			const openPr = async (head: string) => (head ? (await gh<{ url: string }[]>(target, ["pr", "list", "--head", head, "--json", "url"]))[0]?.url : undefined);
+			/** Opens a PR for `head` and returns its URL; a create that timed out may have opened it, so it is looked up before a second try. */
+			const createPr = async (head: string, args: string[] = []) => {
+				const fill = input.title ? ["--title", input.title, "--body", input.body ?? ""] : ["--fill-first", ...(input.body !== undefined ? ["--body", input.body] : [])];
+				const { stdout } = await ghRun(target, ["pr", "create", ...fill, ...(input.base ? ["--base", input.base] : []), ...args], { settled: async () => Boolean(await openPr(head)) });
+				return stdout.trim().split("\n").at(-1) || (await openPr(head));
+			};
+			/** Polls a PR until it merges, closes, or fails a check, or with `checks` until they finish. With `sha` only that head counts, and its checks must have finished twice in a row: a workflow can register after another one's end. */
+			const watchPr = async (ref: string | undefined, want: { checks: boolean; sha?: string; registerMs?: number }, watching: AbortSignal, show: (status: string) => void) => {
+				const started = Date.now();
+				let finished = 0;
+				for (;;) {
+					const pr = prOf(await fetchPr(ref));
+					const failing = pr.checks.filter(failedCheck);
+					const pending = pr.checks.filter((c) => c.status !== "COMPLETED");
+					const status = `PR #${pr.number} ${pr.state}, merge state ${pr.merge_state}${pr.auto_merge ? ", auto-merge on" : ""}; checks: ${pr.checks.length - pending.length}/${pr.checks.length} done${failing.length ? `, failed: ${failing.map((c) => c.name).join(", ")}` : ""}`;
+					show(status);
+					const done = (conclusion: string) => ({ pr, status, conclusion, failing });
+					if (pr.state === "MERGED") return done("merged");
+					if (pr.state === "CLOSED") return done("closed");
+					if (!want.sha || pr.head_sha === want.sha) {
+						// GitHub starts no pull_request workflow for a PR that conflicts.
+						if (want.sha && pr.mergeable === "CONFLICTING") return done("conflict");
+						if (failing.length > 0) return done("failure");
+						finished = pr.checks.length > 0 && pending.length === 0 ? finished + 1 : 0;
+						if (want.checks && finished >= (want.sha ? 2 : 1)) return done("success");
+						if (want.checks && pr.checks.length === 0 && Date.now() - started > (want.registerMs ?? REGISTER_MS)) return done("none");
+					} else if (Date.now() - started > REGISTER_MS) return done("moved");
+					if (Date.now() - started > (input.timeout ?? 3600) * 1000 || watching.aborted) return done("pending");
+					await sleep(POLL_MS, undefined, { signal: watching }).catch(() => undefined);
+				}
+			};
+
 			switch (op) {
+				case "ship": {
+					if (input.repo) throw new Error("ship pushes a checkout: pass its directory as cwd instead of repo.");
+					const branch = await git("branch", "--show-current");
+					const base = input.base ?? (await gh<{ default_branch: string }>(target, ["api", "repos/{owner}/{repo}"])).default_branch;
+					if (!branch || branch === base) throw new Error(`ship needs a branch to merge into ${base}; this checkout is on ${branch || "a detached HEAD"}.`);
+					// In a linked worktree every file is the session's; a main checkout can hold the user's own untracked ones.
+					const [gitDir, commonDir] = (await git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")).split("\n");
+					const dirty = await git("status", "--porcelain", ...(gitDir === commonDir ? ["--untracked-files=no"] : []));
+					if (dirty) throw new Error(`Commit or drop these changes first; ship merges only what is committed:\n${dirty}`);
+					const sha = await git("rev-parse", "HEAD");
+					await push(branch);
+					const url = (await openPr(branch)) ?? (await createPr(branch));
+					if ((await fetchPr(url)).isDraft) throw new Error(`${url} is a draft; pr_ready it first.`);
+					// The last merged PR shows whether anything checks this repository's PRs, Actions or another service.
+					const last = await gh<Pick<PrView, "statusCheckRollup">[]>(target, ["pr", "list", "--state", "merged", "--limit", "1", "--json", "statusCheckRollup"]);
+					const checked = Boolean(last[0]?.statusCheckRollup?.length);
+					return detachable(ctx.sessionManager.getSessionId(), id, cwd, `ship ${branch}`, input, async (watchSignal, attached) => {
+						const seen = await watchPr(url, { checks: true, sha, registerMs: checked ? REGISTER_MS : 30_000 }, watchSignal, (status) => {
+							if (attached()) onUpdate?.({ content: [{ type: "text", text: status }], details: { runs: [] } });
+						});
+						const stop = (conclusion: string, why: string, failedLog?: string): Result => {
+							const output = `${seen.status}\n${url}\nNot merged: ${why}`;
+							return { ...reply(op, `${output}${failedLog ? `\n\nFailed log tail:\n${failedLog}` : ""}`, { output, pr: seen.pr, conclusion, ...(failedLog ? { failed_log: failedLog } : {}) }), isError: conclusion !== "pending" };
+						};
+						if (seen.conclusion === "failure") {
+							const job = seen.failing.map((c) => /\/job\/(\d+)/.exec(c.url ?? "")?.[1]).find(Boolean);
+							const log = job ? await jobLog(target, job).then((text) => filterLog(text, undefined, LOG_LINES), (error: Error) => error.message) : undefined;
+							return stop("failure", `a check failed${log ? "" : ` (${seen.failing.map((c) => c.url ?? c.name).join(", ")})`}. Fix it, commit, and ship again.`, log);
+						}
+						if (seen.conclusion === "conflict") return stop("conflict", "it conflicts with its base. Merge the base branch into this one, resolve, commit, and ship again.");
+						if (seen.conclusion === "closed") return stop("closed", "the pull request is closed.");
+						if (seen.conclusion === "pending") return stop("pending", "its checks still run. Ship again to go on waiting.");
+						if (seen.conclusion === "moved") return stop("blocked", `its head is ${seen.pr.head_sha.slice(0, 12)}, not the ${sha.slice(0, 12)} this call pushed. Ship again for the new head.`);
+						if (seen.conclusion === "none" && checked) return stop("none", "no check started, though the last merged pull request had some. pr_merge merges it when that is right.");
+						if (seen.conclusion === "merged" && seen.pr.head_sha !== sha) return stop("closed", `it merged without ${sha.slice(0, 12)}. Ship again to open another for that.`);
+						if (seen.conclusion !== "merged") {
+							if (watchSignal.aborted) return stop("pending", "the call was cancelled.");
+							const args = ["pr", "merge", url as string, `--${input.method ?? "merge"}`, "--match-head-commit", sha, ...(input.delete_branch === false ? [] : ["--delete-branch"])];
+							try {
+								await ghRun(target, args, { settled: async () => Boolean((await fetchPr(url)).mergedAt) });
+							} catch (error) {
+								// gh can fail after the merge, while it deletes the branch.
+								if (!(await fetchPr(url)).mergedAt) return stop("blocked", (error as Error).message);
+							}
+						}
+						const merged = prOf(await fetchPr(url));
+						const output = `PR #${merged.number} merged as ${merged.merge_sha ?? "a commit GitHub does not name yet"}.\n${url}`;
+						return reply(op, output, { output, pr: merged, conclusion: "merged" });
+					}, signal);
+				}
 				case "pr_view":
 					return view(input.pr);
 				case "pr_ready": {
@@ -397,21 +490,10 @@ export default function (pi: ExtensionAPI) {
 					return view(input.pr);
 				}
 				case "pr_create": {
-					if (input.push)
-						await run("git", ["push", "-u", "origin", input.head ?? "HEAD"], { cwd }).catch(async (error: unknown) => {
-							throw await withAgentState(error);
-						});
-					const args = ["pr", "create", ...(input.title ? ["--title", input.title, "--body", input.body ?? ""] : ["--fill-first", ...(input.body !== undefined ? ["--body", input.body] : [])])];
-					if (input.base) args.push("--base", input.base);
-					if (input.head) args.push("--head", input.head);
-					if (input.draft) args.push("--draft");
-					// A create that timed out may have opened the PR; find it before opening a second one.
-					const head = input.head ?? (await run("git", ["branch", "--show-current"], { cwd }).then((r) => r.stdout.trim(), () => ""));
-					const existing = async () => (head ? (await gh<{ url: string }[]>(target, ["pr", "list", "--head", head, "--json", "url"]))[0]?.url : undefined);
+					if (input.push) await push(input.head ?? "HEAD");
+					const head = input.head ?? (await git("branch", "--show-current").catch(() => ""));
 					try {
-						const { stdout } = await ghRun(target, args, { settled: async () => Boolean(await existing()) });
-						const url = stdout.trim().split("\n").at(-1) || (await existing());
-						return view(url);
+						return view(await createPr(head, [...(input.head ? ["--head", input.head] : []), ...(input.draft ? ["--draft"] : [])]));
 					} catch (error) {
 						const message = (error as Error).message;
 						if (/must first push|--head flag/.test(message)) throw new Error(`${message}\nPass push: true to push the branch first.`);
@@ -441,26 +523,12 @@ export default function (pi: ExtensionAPI) {
 					return view(input.pr, notes.trim() ? `${notes.trim()}\n` : "");
 				}
 				case "pr_watch": {
-					const until = input.until ?? "merged";
-					const deadline = Date.now() + (input.timeout ?? 3600) * 1000;
-					const started = Date.now();
+					const checks = input.until === "checks";
 					return detachable(ctx.sessionManager.getSessionId(), id, cwd, `pr_watch ${input.pr ?? "current branch"}`, input, async (watchSignal, attached) => {
-						for (;;) {
-							const found = await fetchPr(input.pr);
-							const pr = prOf(found);
-							const failing = pr.checks.filter(failedCheck);
-							const pending = pr.checks.filter((c) => c.status !== "COMPLETED");
-							const status = `PR #${pr.number} ${pr.state}, merge state ${pr.merge_state}${pr.auto_merge ? ", auto-merge on" : ""}; checks: ${pr.checks.length - pending.length}/${pr.checks.length} done${failing.length ? `, failed: ${failing.map((c) => c.name).join(", ")}` : ""}`;
+						const { pr, status, conclusion } = await watchPr(input.pr, { checks }, watchSignal, (status) => {
 							if (attached()) onUpdate?.({ content: [{ type: "text", text: status }], details: { runs: [] } });
-							const done = (conclusion: string, isError = false): Result => ({ ...reply(op, `${status}\n${pr.url}`, { pr, conclusion }), isError });
-							if (pr.state === "MERGED") return done("merged");
-							if (pr.state === "CLOSED") return done("closed", until === "merged");
-							if (failing.length > 0) return done("failure", true);
-							if (until === "checks" && pr.checks.length > 0 && pending.length === 0) return done("success");
-							if (until === "checks" && pr.checks.length === 0 && Date.now() - started > 120_000) return done("none");
-							if (Date.now() > deadline || watchSignal.aborted) return done("pending");
-							await sleep(POLL_MS, undefined, { signal: watchSignal }).catch(() => undefined);
-						}
+						});
+						return { ...reply(op, `${status}\n${pr.url}`, { pr, conclusion }), isError: conclusion === "failure" || (conclusion === "closed" && !checks) };
 					}, signal);
 				}
 				case "pr_list": {
