@@ -15,6 +15,8 @@ printf 'Return runs it. Ctrl-C closes this without running it. '
 status blocked
 trap 'exit 130' INT
 IFS= read -r _ || exit 130
+# Whoever makes this directory decides: this Return, or pi withdrawing the command.
+mkdir "$events.claim" 2>/dev/null || exit 130
 
 # Ctrl-C now goes to the command; this script outlives it to report the exit code.
 trap : INT

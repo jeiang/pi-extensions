@@ -854,10 +854,11 @@ test("a pane's launch script passes hostile arguments and environment through th
 
 test("a hand-off runs the command it shows, unchanged, and only after Return", () => {
 	const why = "it's \"why\" $(touch pwned) `id` %s \\n";
-	const hand = (command: string, input: string) => {
+	const hand = (command: string, input: string, withdrawn = false) => {
 		const dir = mkdtempSync(join(tmpdir(), "ws-handoff-"));
 		const events = join(dir, "events");
 		writeFileSync(events, "");
+		if (withdrawn) mkdirSync(`${events}.claim`);
 		const launch = writeLaunch(dir, ["/bin/sh", HANDOFF_SCRIPT, events, why, command], { PATH: process.env.PATH, KEEP: "kept" }, events);
 		const out = execFileSync(launch.command[0]!, launch.command.slice(1), { cwd: dir, input, encoding: "utf8" });
 		return { dir, out, events: readFileSync(events, "utf8").trim().split("\n") };
@@ -871,10 +872,13 @@ test("a hand-off runs the command it shows, unchanged, and only after Return", (
 	assert.equal(existsSync(join(ran.dir, "pwned")), false);
 	assert.deepEqual(ran.events, ['{"type":"started"}', '{"type":"ran","code":3}', '{"type":"exit","code":0}']);
 
-	// A pane that loses its terminal before Return runs nothing.
-	const closed = hand("touch ran", "");
-	assert.equal(existsSync(join(closed.dir, "ran")), false);
-	assert.deepEqual(closed.events, ['{"type":"exit","code":130}']);
+	// A pane that loses its terminal before Return runs nothing, nor does a Return after pi withdrew the command.
+	for (const stopped of [hand("touch ran", ""), hand("touch ran", "\n\n", true)]) {
+		assert.equal(existsSync(join(stopped.dir, "ran")), false);
+		assert.deepEqual(stopped.events, ['{"type":"exit","code":130}']);
+	}
+	// Once the command runs, the claim is taken and pi can no longer withdraw it.
+	assert.throws(() => mkdirSync(join(ran.dir, "events.claim")), /EEXIST/);
 });
 
 test("a hand-off refuses a command the pane could not show whole and as it is", () => {

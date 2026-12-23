@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,11 +76,8 @@ export function registerHandoff(pi: ExtensionAPI, options: HandoffOptions) {
 			const ended = Promise.withResolvers<number | undefined>();
 			const unfollow = follow(events, (line) => {
 				const event = JSON.parse(line) as { type: string; code?: number };
-				if (event.type === "started") {
-					started = true;
-					// Stopping a switch or a deploy halfway is the user's call.
-					job.kill = undefined;
-				} else ended.resolve(event.type === "ran" ? event.code : undefined);
+				if (event.type === "started") started = true;
+				else ended.resolve(event.type === "ran" ? event.code : undefined);
 			});
 			// A pane the user closed writes nothing.
 			const watch = setInterval(() => void pane.alive().then((alive) => alive || ended.resolve(undefined)), 5000);
@@ -90,14 +87,24 @@ export function registerHandoff(pi: ExtensionAPI, options: HandoffOptions) {
 					if (!started) return { text: `The user closed \`${input.command}\` without running it.`, failed: true, value };
 					if (code === undefined) return { text: `The pane of \`${input.command}\` closed while it ran, so its outcome is unknown. Check before you repeat it.`, failed: true, value };
 					if (code === 0) return { text: `The user ran \`${input.command}\`: exit 0.`, value };
-					return { text: `The user ran \`${input.command}\`: exit ${code}. Its pane stays open until they close it. Unless the command may have printed a secret, \`rex capture -b ${pane.block} --trim\` reads it.`, failed: true, value };
+					return { text: `The user ran \`${input.command}\`: exit ${code}. Its pane stays open until they close it. Only if the command touches no secret, login, or token, read it with \`rex capture -b ${pane.block} --trim\`; otherwise ask the user what it says.`, failed: true, value };
 				})
 				.finally(() => {
 					clearInterval(watch);
 					unfollow();
 					discard();
 				});
-			const job = trackJob(ctx.sessionManager.getSessionId(), `handoff${next++}`, "handoff", `for you to run: ${input.command}`, cwd, work, () => void pane.close().finally(() => ended.resolve(undefined)));
+			const withdraw = () => {
+				try {
+					mkdirSync(`${events}.claim`);
+				} catch {
+					// The user's Return came first. Stopping a switch or a deploy halfway is their call, and its result still wakes the session.
+					job.claimed = false;
+					throw new Error(`\`${input.command}\` is running; only the user can stop it, in its pane.`);
+				}
+				void pane.close().finally(() => ended.resolve(undefined));
+			};
+			const job = trackJob(ctx.sessionManager.getSessionId(), `handoff${next++}`, "handoff", `for you to run: ${input.command}`, cwd, work, withdraw);
 			onCompletion(job, () => sendWake(pi, "handoff", job.result ?? "", { error: job.status !== "done" }));
 			return {
 				content: [{ type: "text", text: `Waiting in a floating pane for the user's Return, as ${job.id}: ${input.command}\nYou are woken when it ends. Carry on with work that does not depend on it, or say in your report that it waits there.` }],

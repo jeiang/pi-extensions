@@ -100,8 +100,9 @@ export function trackJob(owner: string, id: string, kind: Task["kind"], label: s
 	if (kind === "subagent") job.attention = Promise.withResolvers<void>();
 	let stopped = false;
 	if (kill) job.kill = () => {
-		stopped = true;
+		// A kill that throws refused, and the job goes on.
 		kill();
+		stopped = true;
 	};
 	job.done = work.then(
 		(value) => {
