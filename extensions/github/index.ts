@@ -117,7 +117,7 @@ const outputSchema = Type.Object({
 	conclusion: Type.Optional(
 		Type.String({
 			description:
-				"run_watch, pr_watch: success, failure, merged, closed, pending (stopped before the end), none (no runs or checks yet), or background (the user interrupted; you are woken later). ship: merged, or why nothing merged: failure, none, blocked, conflict, closed, or pending.",
+				"run_watch, pr_watch: success, failure, merged, closed, pending (stopped before the end), none (no runs or checks yet), or background (the user interrupted; you are woken later). ship: merged, or why nothing merged: failure, none (a usual check did not start), blocked, conflict, closed, or pending.",
 		}),
 	),
 	runs: Type.Optional(
@@ -155,9 +155,20 @@ interface PrView {
 	reviewDecision: string | null;
 	mergedAt: string | null;
 	mergeCommit?: { oid: string } | null;
-	statusCheckRollup?: { name?: string; context?: string; status?: string; state?: string; conclusion?: string | null; detailsUrl?: string; targetUrl?: string }[];
+	statusCheckRollup?: { name?: string; context?: string; workflowName?: string; status?: string; state?: string; conclusion?: string | null; detailsUrl?: string; targetUrl?: string }[];
 }
 const PR_FIELDS = "number,title,state,url,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,autoMergeRequest,reviewDecision,mergedAt,mergeCommit,statusCheckRollup";
+
+type Rollup = Pick<PrView, "statusCheckRollup">;
+/** What runs a PR's checks: a workflow, or a check outside Actions under its own name. */
+const sourcesOf = (pr: Rollup) => (pr.statusCheckRollup ?? []).map((c) => c.workflowName || c.name || c.context || "");
+
+/** What ran checks on `any` or on `every` one of the `recent` PRs and has started none on `pr`. */
+export function missingChecks(pr: Rollup, recent: Rollup[]): { any: string[]; every: string[] } {
+	const started = new Set(sourcesOf(pr));
+	const any = [...new Set(recent.flatMap(sourcesOf))].filter((source) => !started.has(source));
+	return { any, every: any.filter((source) => recent.every((other) => sourcesOf(other).includes(source))) };
+}
 
 /** CheckRuns and commit StatusContexts in one shape. */
 function checksOf(pr: PrView): Static<typeof check>[] {
@@ -406,26 +417,36 @@ export default function (pi: ExtensionAPI) {
 				const { stdout } = await ghRun(target, ["pr", "create", ...fill, ...(input.base ? ["--base", input.base] : []), ...args], { settled: async () => Boolean(await openPr(head)) });
 				return stdout.trim().split("\n").at(-1) || (await openPr(head));
 			};
-			/** Polls a PR until it merges, closes, or fails a check, or with `checks` until they finish. With `sha` only that head counts, and its checks must have finished twice in a row: a workflow can register after another one's end. */
-			const watchPr = async (ref: string | undefined, want: { checks: boolean; sha?: string; registerMs?: number }, watching: AbortSignal, show: (status: string) => void) => {
+			/**
+			 * Polls a PR until it merges, closes, or fails a check, or with `checks` until they finish. With `sha` only that
+			 * head counts, what ran checks on the `recent` PRs gets REGISTER_MS to start here too, and all must have finished
+			 * twice in a row: a job can register after the one it needs has ended.
+			 */
+			const watchPr = async (ref: string | undefined, want: { checks: boolean; sha?: string; recent?: Rollup[] }, watching: AbortSignal, show: (status: string) => void) => {
 				const started = Date.now();
+				const recent = want.recent ?? [];
+				// Checks show up within seconds, or GitHub is slow; a repository that has none needs no full wait.
+				const registerMs = recent.length > 0 && recent.every((other) => sourcesOf(other).length === 0) ? 30_000 : REGISTER_MS;
 				let finished = 0;
 				for (;;) {
-					const pr = prOf(await fetchPr(ref));
+					const found = await fetchPr(ref);
+					const pr = prOf(found);
+					const missing = missingChecks(found, recent);
+					const registered = Date.now() - started > registerMs;
 					const failing = pr.checks.filter(failedCheck);
 					const pending = pr.checks.filter((c) => c.status !== "COMPLETED");
-					const status = `PR #${pr.number} ${pr.state}, merge state ${pr.merge_state}${pr.auto_merge ? ", auto-merge on" : ""}; checks: ${pr.checks.length - pending.length}/${pr.checks.length} done${failing.length ? `, failed: ${failing.map((c) => c.name).join(", ")}` : ""}`;
+					const status = `PR #${pr.number} ${pr.state}, merge state ${pr.merge_state}${pr.auto_merge ? ", auto-merge on" : ""}; checks: ${pr.checks.length - pending.length}/${pr.checks.length} done${failing.length ? `, failed: ${failing.map((c) => c.name).join(", ")}` : ""}${missing.any.length && !registered ? `; waiting for ${missing.any.join(", ")} to start` : ""}`;
 					show(status);
-					const done = (conclusion: string) => ({ pr, status, conclusion, failing });
+					const done = (conclusion: string) => ({ pr, status, conclusion, failing, missing });
 					if (pr.state === "MERGED") return done("merged");
 					if (pr.state === "CLOSED") return done("closed");
 					if (!want.sha || pr.head_sha === want.sha) {
 						// GitHub starts no pull_request workflow for a PR that conflicts.
 						if (want.sha && pr.mergeable === "CONFLICTING") return done("conflict");
 						if (failing.length > 0) return done("failure");
-						finished = pr.checks.length > 0 && pending.length === 0 ? finished + 1 : 0;
+						finished = pr.checks.length > 0 && pending.length === 0 && (missing.any.length === 0 || registered) ? finished + 1 : 0;
 						if (want.checks && finished >= (want.sha ? 2 : 1)) return done("success");
-						if (want.checks && pr.checks.length === 0 && Date.now() - started > (want.registerMs ?? REGISTER_MS)) return done("none");
+						if (want.checks && pr.checks.length === 0 && registered) return done("none");
 					} else if (Date.now() - started > REGISTER_MS) return done("moved");
 					if (Date.now() - started > (input.timeout ?? 3600) * 1000 || watching.aborted) return done("pending");
 					await sleep(POLL_MS, undefined, { signal: watching }).catch(() => undefined);
@@ -446,11 +467,9 @@ export default function (pi: ExtensionAPI) {
 					await push(branch);
 					const url = (await openPr(branch)) ?? (await createPr(branch));
 					if ((await fetchPr(url)).isDraft) throw new Error(`${url} is a draft; pr_ready it first.`);
-					// The last merged PR shows whether anything checks this repository's PRs, Actions or another service.
-					const last = await gh<Pick<PrView, "statusCheckRollup">[]>(target, ["pr", "list", "--state", "merged", "--limit", "1", "--json", "statusCheckRollup"]);
-					const checked = Boolean(last[0]?.statusCheckRollup?.length);
+					const recent = await gh<Rollup[]>(target, ["pr", "list", "--state", "merged", "--limit", "3", "--json", "statusCheckRollup"]);
 					return detachable(ctx.sessionManager.getSessionId(), id, cwd, `ship ${branch}`, input, async (watchSignal, attached) => {
-						const seen = await watchPr(url, { checks: true, sha, registerMs: checked ? REGISTER_MS : 30_000 }, watchSignal, (status) => {
+						const seen = await watchPr(url, { checks: true, sha, recent }, watchSignal, (status) => {
 							if (attached()) onUpdate?.({ content: [{ type: "text", text: status }], details: { runs: [] } });
 						});
 						const stop = (conclusion: string, why: string, failedLog?: string): Result => {
@@ -466,9 +485,9 @@ export default function (pi: ExtensionAPI) {
 						if (seen.conclusion === "closed") return stop("closed", "the pull request is closed.");
 						if (seen.conclusion === "pending") return stop("pending", "its checks still run. Ship again to go on waiting.");
 						if (seen.conclusion === "moved") return stop("blocked", `its head is ${seen.pr.head_sha.slice(0, 12)}, not the ${sha.slice(0, 12)} this call pushed. Ship again for the new head.`);
-						if (seen.conclusion === "none" && checked) return stop("none", "no check started, though the last merged pull request had some. pr_merge merges it when that is right.");
 						if (seen.conclusion === "merged" && seen.pr.head_sha !== sha) return stop("closed", `it merged without ${sha.slice(0, 12)}. Ship again to open another for that.`);
 						if (seen.conclusion !== "merged") {
+							if (seen.missing.every.length > 0) return stop("none", `${seen.missing.every.join(", ")} did not start in ${REGISTER_MS / 1000} s, though it ran on the last merged pull requests. When this change needs no such check, pr_merge merges it.`);
 							if (watchSignal.aborted) return stop("pending", "the call was cancelled.");
 							const args = ["pr", "merge", url as string, `--${input.method ?? "merge"}`, "--match-head-commit", sha, ...(input.delete_branch === false ? [] : ["--delete-branch"])];
 							try {
