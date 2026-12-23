@@ -252,7 +252,7 @@ async function ask(ctx: ExtensionContext, title: string, detail: string): Promis
 	if (!ctx.hasUI) return { allowed: false, why: "No user is attached to approve it." };
 	const started = Date.now();
 	const allows = [ALLOW, ...GRANTS.map((grant) => grant.choice)];
-	const choice = await ctx.ui.select(`${title}\n\n${detail}`, [...allows, DENY, DENY_WITH_REASON], { timeout: WAIT_SECONDS * 1000 });
+	const choice = await ctx.ui.select(`${title}\n\n${detail}`, [...allows, DENY, DENY_WITH_REASON], { timeout: WAIT_SECONDS * 1000, blockedKind: "permission" });
 	if (choice !== undefined && allows.includes(choice)) return { allowed: true, choice };
 	// Escape also returns nothing; only a dialog that ran its full time went unanswered.
 	if (choice === undefined && Date.now() - started >= WAIT_SECONDS * 1000 - 500)

@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import { type Static, Type } from "typebox";
 import { editDistance } from "./distance.ts";
 import { type JobState, type Task, type TrackedJob, jobInfo, onCompletion, registerJob, releaseJobs, trackedJob, trackedJobs, workerStatus } from "./jobs.ts";
+import { watchNix } from "./nixwatch.ts";
 import { clip } from "./subagent.ts";
 import { registerWakeRenderer, sendWake } from "./wake.ts";
 
@@ -407,11 +408,12 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			if (added.length > 0) stderr.push(decoder.write(added));
 		};
 		const pumping = setInterval(pump, ERR_POLL_MS);
+		const nix = start.remote ? undefined : watchNix(clip(label, 60), cwd, env);
 		const job: Job = { owner, kind: "command", id, label, log, kill: () => stop(job, "killed by job kill"), cwd, started: Date.now(), status: "running", controller, cursor: 0, errFile, errCursor: 0, listeners, pidFile, remoteStop: start.remoteStop, done: Promise.resolve(), stdin: stdinFd };
 		job.done = ops
 			.exec(jobCommand(command, errFile, tty, pidFile, stdinFile), cwd, {
 				signal: controller.signal,
-				env: { ...env, PYTHONUNBUFFERED: "1" },
+				env: { ...env, PYTHONUNBUFFERED: "1", ...nix?.env },
 				onData: (data) => {
 					// The pty's own EOF marker and CRLF would otherwise reach the log and every parsed line.
 					const text = tty ? ttyOutput(data.toString("utf8")) : data.toString("utf8");
@@ -430,6 +432,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			.finally(() => {
 			job.ended = Date.now();
 			clearInterval(pumping);
+			nix?.stop();
 			// The log holds both streams for reading later; the two fields keep them apart for parsing.
 			job.stdoutBytes = existsSync(log) ? statSync(log).size : 0;
 			if (job.remoteStop && (job.exitCode === 255 || brokenMux(readFrom(errFile, 0).toString("utf8")))) {

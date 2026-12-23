@@ -14,6 +14,7 @@ import { sessionPath, setSessionDir } from "./cwd.ts";
 import { effectsOf } from "./effects.ts";
 import { applyEnv, type Devshell, devshellStamp, findRoot, resolveDevshell } from "./devshell.ts";
 import { structuredGrep } from "./grep.ts";
+import { registerHandoff } from "./handoff.ts";
 import { hashlineTools, sessionPatch } from "./hashline.ts";
 import { registerInterrupt } from "./interrupt.ts";
 import { trackedJob, trackedJobs } from "./jobs.ts";
@@ -176,6 +177,7 @@ export default function (pi: ExtensionAPI) {
 	const ssh = registerSsh(pi, () => env(cwd()), (path) => cwd(path));
 	registerShell(pi, { cwd, env, devshellError: (dir, name) => devshellErrors.get(name ? `${dir}#${name}` : dir), sshCommand: ssh.command });
 	registerSubagent(pi, { cwd: () => cwd(), env });
+	registerHandoff(pi, { cwd, env });
 	/** Why prune must keep a worktree: a running job has its directory. */
 	const busyWith = (path: string) => {
 		const dirs = trackedJobs().filter((job) => job.status === "running").map((job) => job.cwd);

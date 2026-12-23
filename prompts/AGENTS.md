@@ -121,6 +121,11 @@ numbered item each, your recommendation first, and none when there is
 nothing to do. Where no questionnaire UI exists, as in a subagent, the
 choice goes there instead.
 
+Where the `handoff` tool exists, a command only the user may run goes
+through it as soon as it is needed, not into the report: it opens in a
+pane, the user's Return runs it, and you are woken with the exit code.
+A report written while it waits says so under **Needs you**.
+
 The terminal draws `mermaid` and `svg` code blocks, math, and linked
 local images. To show a diagram, write the block in the reply. Never
 rasterize a diagram to show it.

@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { type ExtensionAPI, truncateHead } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { sessionDir } from "../workspace/cwd.ts";
+import { type Float, hostBlock, openFloat } from "../workspace/pane.ts";
 
 const exec = promisify(execFile);
 const BIN = "terminal-browser";
@@ -24,11 +25,9 @@ interface Listing {
 	browsers: { key: string; pane?: { pane: string } }[];
 }
 
-async function run(bin: string, args: string[], options: { cwd?: string; signal?: AbortSignal; input?: unknown } = {}): Promise<string> {
-	const child = exec(bin, args, { cwd: options.cwd, signal: options.signal, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-	if (options.input !== undefined) child.child.stdin?.end(JSON.stringify(options.input));
+async function run(bin: string, args: string[], options: { cwd?: string; signal?: AbortSignal } = {}): Promise<string> {
 	try {
-		return (await child).stdout;
+		return (await exec(bin, args, { cwd: options.cwd, signal: options.signal, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 })).stdout;
 	} catch (error) {
 		const failed = error as Error & { code?: string; stderr?: string; stdout?: string };
 		if (failed.code === "ENOENT") throw new Error(`${bin} is not installed or not on PATH.`);
@@ -37,43 +36,26 @@ async function run(bin: string, args: string[], options: { cwd?: string; signal?
 }
 
 const cli = (args: string[], cwd?: string, signal?: AbortSignal) => run(BIN, args, { cwd, signal });
-const rex = (args: string[], input?: unknown) => run("rex", args, { input });
 
 const browsers = async () => (JSON.parse(await cli(["ls", "--all", "--json"])) as Listing).browsers;
 
 /** A `browser` tool that drives terminal-browser; in Rex it opens in a floating pane closed at session end. */
 export default function (pi: ExtensionAPI) {
 	let key: string | undefined;
-	let layer: { session: string; id: string } | undefined;
+	let float: Float | undefined;
 	let acted = false;
 
-	const closeLayer = async () => {
-		if (!layer) return;
-		const { session, id } = layer;
-		try {
-			await rex(["api", "call", "-s", session, "session.close_layer", "-"], { layer_id: id });
-		} catch (error) {
-			if (!/code=(?:not_found|session_not_found)\b/.test((error as Error).message)) throw error;
-		}
-		layer = undefined;
+	const closeFloat = async () => {
+		if (!float) return;
+		await float.close();
+		float = undefined;
 		key = undefined;
 	};
 
-	const openInRex = async (url: string, cwd: string, signal?: AbortSignal): Promise<string> => {
-		const { session_id: session, block: { window_id: window } } = JSON.parse(await rex(["block", "inspect", process.env.REX_BLOCK!, "--json"])) as { session_id: string; block: { window_id: string } };
-		if (!session || !window) throw new Error("Rex could not locate pi's pane; no browser opened.");
-		const created = JSON.parse(
-			await rex(["api", "call", "-s", session, "session.new_layer", "-"], {
-				bounds: BOUNDS,
-				window_id: window,
-				focus: false,
-				layout: { block: { flavor: "com.superlogical.terminal.shell", label: "browser", options: { command: [BIN, "open", url, "--no-merge"], cwd } } },
-			}),
-		) as { layer_id: string; block_ids: string[] };
-		layer = { session, id: created.layer_id };
+	const openInRex = async (host: string, url: string, cwd: string, signal?: AbortSignal): Promise<string> => {
+		float = await openFloat(host, "browser", BOUNDS, { command: [BIN, "open", url], cwd });
+		const { block } = float;
 		try {
-			const [block] = created.block_ids;
-			if (!block) throw new Error("Rex created the floating layer without a pane.");
 			const deadline = Date.now() + REGISTER_MS;
 			while (Date.now() < deadline) {
 				signal?.throwIfAborted();
@@ -81,23 +63,24 @@ export default function (pi: ExtensionAPI) {
 				if (found) return found.key;
 				await sleep(250, undefined, { signal });
 			}
-			const screen = await rex(["capture", "-b", block, "--trim"]).catch(() => "");
+			const screen = await run("rex", ["capture", "-b", block, "--trim"]).catch(() => "");
 			throw new Error(`The browser did not start within ${REGISTER_MS / 1000}s.${screen.trim() ? `\nIts pane showed:\n${screen.trim()}` : ""}`);
 		} catch (error) {
-			await closeLayer();
+			await closeFloat();
 			throw error;
 		}
 	};
 
 	const open = async (url: string, cwd: string, signal?: AbortSignal): Promise<string> => {
 		if (key && (await browsers()).some((browser) => browser.key === key)) return cli(["new-tab", "--browser", key, url], cwd, signal);
-		await closeLayer();
+		await closeFloat();
 		key = undefined;
-		if (process.env.REX_BLOCK) {
-			key = await openInRex(url, cwd, signal);
+		const host = hostBlock();
+		if (host) {
+			key = await openInRex(host, url, cwd, signal);
 			return `opened ${url} in a floating pane (browser ${key})`;
 		}
-		const out = await cli(["open", url, "--split", "right", "--no-merge"], cwd);
+		const out = await cli(["open", url, "--split", "right"], cwd);
 		key = /opened (?:tab \S+ in )?(\S+)/.exec(out)?.[1];
 		if (!key) throw new Error(`terminal-browser did not identify the opened browser.\n${out}`);
 		return out;
@@ -112,7 +95,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_end", async () => {
 		if (acted && key) await handBack(key).catch(() => undefined);
 	});
-	pi.on("session_shutdown", closeLayer);
+	pi.on("session_shutdown", closeFloat);
 
 	pi.registerTool({
 		name: "browser",
@@ -131,8 +114,8 @@ export default function (pi: ExtensionAPI) {
 				if (!input.url || input.url.startsWith("-") || input.url.includes("\0")) throw new Error("open needs a url or html path, not a CLI option.");
 				text = await open(input.url, cwd, signal);
 			} else if (input.op === "close") {
-				if (!layer) throw new Error("No floating Rex pane owned by this session. Use tab close to close the active browser tab.");
-				await closeLayer();
+				if (!float) throw new Error("No floating Rex pane owned by this session. Use tab close to close the active browser tab.");
+				await closeFloat();
 				text = "Closed the browser.";
 			} else {
 				if (!key) throw new Error("Use browser open first; this session has no browser.");
