@@ -5,6 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { split } from "../hints/rules.ts";
 import { effectsOf } from "../workspace/effects.ts";
 import { sessionPatch } from "../workspace/hashline.ts";
+import { CHILD_ENV } from "../workspace/link.ts";
 import { sessionDir, sessionPath } from "../workspace/cwd.ts";
 
 interface Guard {
@@ -319,11 +320,13 @@ export default function (pi: ExtensionAPI) {
 	const granted = (key: string) => (grants.get(key) ?? 0) > Date.now();
 	/** Scripts with a request nobody answered, by call id, and what their later calls are told. */
 	const halted = new Map<string, string>();
-	/** A script that catches the refusal would keep running: a denial ends the run, an unanswered request only the script. */
+	/** A subagent whose run ends without an answer leaves its parent waiting. */
+	const child = Boolean(process.env[CHILD_ENV]);
+	/** A script that catches the refusal would keep running: a denial ends the run, an unanswered request or a subagent's denial only the script. */
 	const refused = (event: { parentToolCallId?: string }, ctx: ExtensionContext, verdict: { why: string; unanswered?: true }, guidance: string) => {
 		const refusal = block(verdict.why, guidance);
 		if (event.parentToolCallId && ctx.hasUI) {
-			if (verdict.unanswered) halted.set(event.parentToolCallId, refusal.reason);
+			if (verdict.unanswered || child) halted.set(event.parentToolCallId, refusal.reason);
 			else ctx.abort();
 		}
 		return refusal;

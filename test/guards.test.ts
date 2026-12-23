@@ -152,16 +152,19 @@ test("finds restricted folders for relative and home paths", () => {
 });
 
 test("a refusal inside a nested call aborts the run only when a user can be asked", async () => {
-	let onToolCall: ((event: any, ctx: any) => Promise<any>) | undefined;
-	const pi = {
-		on(event: string, handler: (event: any, ctx: any) => Promise<any>) {
-			if (event === "tool_call") onToolCall = handler;
-		},
-		registerCommand() {},
-		appendEntry() {},
-	} as unknown as Parameters<typeof guards>[0];
-	guards(pi);
-	assert.ok(onToolCall);
+	const load = () => {
+		let handle: ((event: any, ctx: any) => Promise<any>) | undefined;
+		guards({
+			on(event: string, handler: (event: any, ctx: any) => Promise<any>) {
+				if (event === "tool_call") handle = handler;
+			},
+			registerCommand() {},
+			appendEntry() {},
+		} as unknown as Parameters<typeof guards>[0]);
+		assert.ok(handle);
+		return handle;
+	};
+	const onToolCall = load();
 	let aborted = 0;
 	const ctx = {
 		hasUI: true,
@@ -187,6 +190,12 @@ test("a refusal inside a nested call aborts the run only when a user can be aske
 	assert.equal(await onToolCall({ ...later, parentToolCallId: "other" }, ctx), undefined);
 	const headless = { ...nested, parentToolCallId: undefined };
 	assert.equal((await onToolCall(headless, { ...ctx, hasUI: false })).block, true);
+	assert.equal(aborted, 1);
+	process.env.PI_SUBAGENT = "1";
+	const inChild = load();
+	delete process.env.PI_SUBAGENT;
+	assert.match((await inChild(nested, ctx)).reason, /The user denied it/);
+	assert.match((await inChild({ ...later, parentToolCallId: "parent" }, ctx)).reason, /stopped at an earlier call/);
 	assert.equal(aborted, 1);
 });
 
