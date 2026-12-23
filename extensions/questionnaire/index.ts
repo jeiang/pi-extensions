@@ -109,6 +109,8 @@ export default function questionnaire(pi: ExtensionAPI) {
 
 			const isMulti = questions.length > 1;
 			const totalTabs = questions.length + 1; // questions + Submit
+			// The terminal shows this as what pi waits for, as plain text.
+			const asking = (questions[0]?.prompt.trim().split("\n")[0] ?? "").replace(/[*_`#]+/g, "").trim().slice(0, 160);
 
 			const result = await ctx.ui.custom<QuestionnaireResult>(
 				(tui, theme, _kb, done) => {
@@ -426,7 +428,7 @@ export default function questionnaire(pi: ExtensionAPI) {
 						handleInput,
 					};
 				},
-				{ blocked: { kind: "question", message: "Waiting for your answer" } },
+				{ blocked: { kind: "question", message: asking || "Waiting for your answer" } },
 			);
 
 			if (result.cancelled) {
