@@ -8,6 +8,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { sessionDir } from "../workspace/cwd.ts";
 import { nearest } from "../workspace/distance.ts";
+import { watchNix } from "../workspace/nixwatch.ts";
 import { readableJson } from "../workspace/readable.ts";
 
 const SEARCH_API = "https://search.nixos.org/backend";
@@ -134,11 +135,11 @@ interface Run {
 /** Where a nix installed outside pi's PATH lives; the CLI is not part of every devshell. */
 const NIX_PATHS = ["/run/current-system/sw/bin/nix", "/nix/var/nix/profiles/default/bin/nix", join(homedir(), ".nix-profile/bin/nix")];
 
-function nix(args: string[], cwd: string, signal: AbortSignal | undefined): Promise<Run> {
+function nix(args: string[], cwd: string, signal: AbortSignal | undefined, env?: NodeJS.ProcessEnv): Promise<Run> {
 	return new Promise((done) => {
 		// pi may be started outside a nix shell, so a missing nix on PATH falls back to the usual install paths.
 		const attempt = (bin: string, retry: boolean) => {
-			execFile(bin, args, { cwd, maxBuffer: 256 * 1024 * 1024, signal }, (error, stdout, stderr) => {
+			execFile(bin, args, { cwd, env: { ...process.env, ...env }, maxBuffer: 256 * 1024 * 1024, signal }, (error, stdout, stderr) => {
 				if (retry && (error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
 					const found = NIX_PATHS.find((path) => existsSync(path));
 					if (found) return attempt(found, false);
@@ -549,7 +550,8 @@ async function build(input: Params, flake: string, cwd: string, signal: AbortSig
 	if (!input.outputs?.length) throw new Error("build needs outputs.");
 	const { ok, errors } = await resolveEach(input.outputs, (output) => installableOf(output, flake, cwd, signal));
 	if (ok.length === 0) throw new Error(`build resolved no output:\n${errors.map((entry) => `${entry.output}: ${entry.error}`).join("\n")}`);
-	const run = await nix(buildArgs(ok.map((entry) => buildable(entry.value)), input.store), cwd, signal);
+	const watched = watchNix(`nix build ${ok.map((entry) => entry.output).join(" ")}`, cwd, process.env);
+	const run = await nix(buildArgs(ok.map((entry) => buildable(entry.value)), input.store), cwd, signal, watched?.env).finally(watched?.stop);
 	if (run.code !== 0) throw failure(run, "nix build");
 	const parsed = JSON.parse(run.stdout || "[]") as { drvPath?: string; outputs?: Record<string, string> }[];
 	const built = ok.map(({ output }, index) => ({
