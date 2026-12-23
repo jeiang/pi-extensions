@@ -134,7 +134,7 @@ const outputSchema = Type.Object({
 			}),
 		),
 	),
-	failed_log: Type.Optional(Type.String({ description: "The failed job's log tail." })),
+	failed_log: Type.Optional(Type.String({ description: "The failed job's log tail; ship: or what a failed check outside Actions reported." })),
 	output: Type.Optional(Type.String({ description: "ship: what merged, or why nothing did; run_log, repo_file, api: the text; pr_comment: the comment URL; issue_create: the issue URL; workflow_run: gh's message." })),
 	paths: Type.Optional(Type.Array(Type.String(), { description: "repo_tree: file paths." })),
 	main: Type.Optional(Type.String({ description: "After a merge of this repository's PR: the commit the main checkout's default branch is at." })),
@@ -331,6 +331,16 @@ const reply = (op: string, text: string, structured: Omit<Output, "op"> = {}, ru
 /** A job's log from the jobs API: gh's own --log truncates a large job with "unexpected EOF". The API refuses a log with ANSI codes unless asked, and filterLog strips them. */
 const jobLog = (target: Target, id: string) => ghText(target, ["api", "--allow-escape-sequences", `repos/{owner}/{repo}/actions/jobs/${id}/logs`]);
 
+/** What failed checks outside Actions report, such as the file and commit where a scanner found a secret. */
+async function checkReport(target: Target, sha: string, names: string[]): Promise<string> {
+	const { check_runs } = await gh<{ check_runs: { name: string; output?: Record<"title" | "summary" | "text", string | null> }[] }>(target, ["api", `repos/{owner}/{repo}/commits/${sha}/check-runs`]);
+	return check_runs
+		.filter((run) => names.includes(run.name))
+		.flatMap(({ output }) => [output?.title, output?.summary, output?.text])
+		.filter(Boolean)
+		.join("\n");
+}
+
 /** A run's or job's log; when gh truncates one job of a run, each job's log comes from the API instead. */
 async function runLog(target: Target, input: Params): Promise<string> {
 	if (input.job) return jobLog(target, input.job);
@@ -478,8 +488,8 @@ export default function (pi: ExtensionAPI) {
 						};
 						if (seen.conclusion === "failure") {
 							const job = seen.failing.map((c) => /\/job\/(\d+)/.exec(c.url ?? "")?.[1]).find(Boolean);
-							const log = job ? await jobLog(target, job).then((text) => filterLog(text, undefined, LOG_LINES), (error: Error) => error.message) : undefined;
-							return stop("failure", `a check failed${log ? "" : ` (${seen.failing.map((c) => c.url ?? c.name).join(", ")})`}. Fix it, commit, and ship again.`, log);
+							const log = (job ? jobLog(target, job) : checkReport(target, sha, seen.failing.map((c) => c.name))).then((text) => filterLog(text, undefined, LOG_LINES), (error: Error) => error.message);
+							return stop("failure", "a check failed. Fix it, commit, and ship again.", (await log) || seen.failing.map((c) => c.url ?? c.name).join("\n"));
 						}
 						if (seen.conclusion === "conflict") return stop("conflict", "it conflicts with its base. Merge the base branch into this one, resolve, commit, and ship again.");
 						if (seen.conclusion === "closed") return stop("closed", "the pull request is closed.");
