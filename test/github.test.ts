@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { createTestSession, scriptedProviders } from "./harness.ts";
 import workspace from "../extensions/workspace/index.ts";
 import codemode from "../extensions/codemode/index.ts";
-import github from "../extensions/github/index.ts";
+import github, { missingChecks } from "../extensions/github/index.ts";
 import { GITHUB_OPS, GITHUB_READS } from "../extensions/github/ops.ts";
 
 interface Tool {
@@ -121,6 +121,14 @@ esac
 	} finally {
 		process.env.PATH = path;
 	}
+});
+
+test("ship knows a workflow that ran on recent pull requests and has not started on this one", () => {
+	const rollup = (...checks: [name: string, workflowName?: string][]) => ({ statusCheckRollup: checks.map(([name, workflowName]) => ({ name, workflowName })) });
+	const recent = [rollup(["build (a)", "CI"], ["plan", "DNS"], ["GitGuardian", ""]), rollup(["build (b)", "CI"], ["GitGuardian", ""])];
+	assert.deepEqual(missingChecks(rollup(["GitGuardian", ""]), recent), { any: ["CI", "DNS"], every: ["CI"] });
+	assert.deepEqual(missingChecks(rollup(["build (c)", "CI"], ["GitGuardian", ""]), recent), { any: ["DNS"], every: [] });
+	assert.deepEqual(missingChecks(rollup(), []), { any: [], every: [] });
 });
 
 test("a subagent's github tool offers and runs only the ops that read", async () => {
