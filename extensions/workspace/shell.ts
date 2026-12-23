@@ -266,8 +266,9 @@ export function progressBar(line: string): string | undefined {
 	return `${"█".repeat(filled)}${"░".repeat(BAR_CELLS - filled)} ${Math.round(fraction * 100)}%`;
 }
 
-/** What `file` holds past byte `from`. */
+/** What `file` holds past byte `from`; nothing once it is gone, since a throw in the poll that reads it would end pi. */
 function readFrom(file: string, from: number): Buffer {
+	if (!existsSync(file)) return Buffer.alloc(0);
 	const fd = openSync(file, "r");
 	try {
 		const buffer = Buffer.alloc(Math.max(0, fstatSync(fd).size - from));
@@ -431,7 +432,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			clearInterval(pumping);
 			// The log holds both streams for reading later; the two fields keep them apart for parsing.
 			job.stdoutBytes = existsSync(log) ? statSync(log).size : 0;
-			if (job.remoteStop && (job.exitCode === 255 || brokenMux(readFileSync(errFile, "utf8")))) {
+			if (job.remoteStop && (job.exitCode === 255 || brokenMux(readFrom(errFile, 0).toString("utf8")))) {
 				job.status = "failed";
 				job.reason = LOST;
 				if (job.exitCode === 0) job.exitCode = null;
@@ -440,7 +441,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			pump();
 			stdout.end();
 			stderr.end();
-			job.stderr = readFileSync(errFile, "utf8");
+			job.stderr = readFrom(errFile, 0).toString("utf8");
 			if (job.stderr.trim()) appendFileSync(log, `\n[stderr]\n${job.stderr}`);
 			job.stderr = job.stderr.slice(-STDERR_MAX_BYTES);
 			if (job.stdin !== undefined) closeSync(job.stdin);
