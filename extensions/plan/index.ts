@@ -1,13 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getMarkdownTheme, keyHint } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { askChecker, type Review } from "../check/review.ts";
 import { scratchDir } from "../scratch/index.ts";
 import { effectsOf } from "../workspace/effects.ts";
+import { type Float, hostBlock, openFloat } from "../workspace/pane.ts";
 import { LIST, registerTodo } from "./todo.ts";
 
 const ENTRY = "plan";
@@ -15,6 +16,10 @@ const CONTEXT = "plan-mode-context";
 const PROPOSAL = "plan-proposal";
 const PROPOSE = "propose";
 const REVIEW = "plan-review";
+/** The Markdown viewer; the package names its store path here. */
+const TREEMD = "treemd";
+/** Where the plan floats: the right half, so the prompt under the conversation stays in view. */
+const PREVIEW = [0.5, 0.03, 0.48, 0.94];
 const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /** Survives the extension reload of a new session, whose session_start applies it. */
 const HANDOFF = Symbol.for("pi-extensions.plan.handoff");
@@ -123,6 +128,13 @@ export default function (pi: ExtensionAPI) {
 	let checked = false;
 	/** The checker's nits on the proposed plan, shown on the review card. */
 	let notes = "";
+	/** The pane that shows the plan while its review is open. */
+	let preview: Float | undefined;
+	const closePreview = async () => {
+		const open = preview;
+		preview = undefined;
+		await open?.close().catch(() => undefined);
+	};
 
 	const save = (next: PlanState, ctx: ExtensionContext) => {
 		state = next;
@@ -163,10 +175,23 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify("No plan to review yet: the agent proposes one with the propose tool.", "warning");
 			return;
 		}
+		const host = hostBlock();
+		// Without a pane the card holds the whole plan.
+		preview = host ? await openFloat(host, `Plan: ${basename(file, ".md")}`, PREVIEW, { command: [TREEMD, file], cwd: dirname(file), shell: "none" }).catch(() => undefined) : undefined;
 		const card = notes ? `${readFileSync(file, "utf8")}\n\n---\n\n**Check**\n\n${notes}` : readFileSync(file, "utf8");
-		pi.sendMessage({ customType: PROPOSAL, content: card, display: true, details: { file } });
+		pi.sendMessage({ customType: PROPOSAL, content: card, display: true, details: { file, notes, pane: preview !== undefined } });
+		try {
+			await decide(ctx, file);
+		} finally {
+			await closePreview();
+		}
+	};
+
+	/** Asks what to do with the plan until the user settles it. */
+	const decide = async (ctx: ExtensionCommandContext, file: string) => {
 		for (;;) {
-			const choice = await ctx.ui.select(`Plan: ${file}`, [
+			// Rex shows the first line as what pi waits for.
+			const choice = await ctx.ui.select(`Plan: ${basename(file, ".md")}\n${file}`, [
 				"Approve and execute here",
 				"Approve and execute in a new session",
 				"Revise with feedback",
@@ -243,12 +268,17 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// The proposal reads like an assistant message, not the tinted box pi gives custom messages and compactions.
-	pi.registerMessageRenderer<{ file?: string }>(PROPOSAL, (message, { outputPad }, theme) => {
+	pi.registerMessageRenderer<{ file?: string; notes?: string; pane?: boolean }>(PROPOSAL, (message, { expanded, outputPad }, theme) => {
 		const body = typeof message.content === "string" ? message.content : message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
 		const title = `${theme.fg("accent", theme.bold("Plan"))}${message.details?.file ? ` ${theme.fg("muted", message.details.file)}` : ""}`;
 		const card = new Container();
 		card.addChild(new Text(title, outputPad, 0));
 		card.addChild(new Spacer(1));
+		if (message.details?.pane && !expanded) {
+			if (message.details.notes) card.addChild(new Markdown(`**Check**\n\n${message.details.notes}\n`, outputPad, 0, getMarkdownTheme()));
+			card.addChild(new Text(`${theme.fg("muted", "Shown in its own pane;")} ${keyHint("app.tools.expand", "to show it here")}`, outputPad, 0));
+			return card;
+		}
 		card.addChild(new Markdown(body, outputPad, 0, getMarkdownTheme()));
 		return card;
 	});
@@ -333,4 +363,5 @@ export default function (pi: ExtensionAPI) {
 		restore(event, ctx);
 	});
 	pi.on("session_tree", restore);
+	pi.on("session_shutdown", closePreview);
 }
