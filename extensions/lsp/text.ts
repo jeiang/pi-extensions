@@ -1,5 +1,5 @@
 import { isAbsolute, relative } from "node:path";
-import type { Diagnostic, DocumentSymbol, Position, Range, SymbolInformation } from "vscode-languageserver-protocol";
+import type { Diagnostic, DocumentSymbol, Range, SymbolInformation } from "vscode-languageserver-protocol";
 import type { Encoding } from "./client.ts";
 
 export const lines = (text: string) => text.split(/\r?\n|\r/);
@@ -33,20 +33,6 @@ export function toColumn(line: string, character: number, encoding: Encoding): n
 		column++;
 	}
 	return column;
-}
-
-/** The UTF-16 offset in `text` of a server position, clamped to the line. */
-export function offsetAt(text: string, position: Position, encoding: Encoding): number {
-	let offset = 0;
-	for (let line = 0; line < position.line; line++) {
-		const next = text.slice(offset).search(/\r\n|\n|\r/);
-		if (next < 0) return text.length;
-		offset += next + (text.startsWith("\r\n", offset + next) ? 2 : 1);
-	}
-	const end = text.slice(offset).search(/\r\n|\n|\r/);
-	const line = end < 0 ? text.slice(offset) : text.slice(offset, offset + end);
-	const column = toColumn(line, position.character, encoding);
-	return offset + [...line].slice(0, column).join("").length;
 }
 
 export const displayPath = (absolute: string, cwd: string) => {

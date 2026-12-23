@@ -20,20 +20,6 @@ import type { ServerDef, Timeouts } from "./config.ts";
 const MAX_OPEN = 100;
 const STDERR_TAIL = 4096;
 const CLEAR_WAIT_MS = 500;
-/** Requests that cover the whole workspace get the longer budget. */
-const WORKSPACE_METHODS = new Set([
-	"textDocument/references",
-	"textDocument/rename",
-	"textDocument/prepareRename",
-	"workspace/symbol",
-	"callHierarchy/incomingCalls",
-	"callHierarchy/outgoingCalls",
-	"workspace/willRenameFiles",
-	"textDocument/codeAction",
-	"codeAction/resolve",
-	"workspace/executeCommand",
-]);
-
 export type Encoding = "utf-8" | "utf-16" | "utf-32";
 
 interface OpenDoc {
@@ -155,7 +141,7 @@ export class LspClient {
 		connection.onRequest("workspace/diagnostic/refresh", () => null);
 		connection.onRequest("window/showMessageRequest", () => null);
 		// Edits reach files only through a preview the agent applies.
-		connection.onRequest("workspace/applyEdit", () => ({ applied: false, failureReason: "pi applies workspace edits only through an lsp preview" }));
+		connection.onRequest("workspace/applyEdit", () => ({ applied: false, failureReason: "pi only reads through language servers" }));
 		connection.onNotification("window/logMessage", () => undefined);
 		connection.onNotification("window/showMessage", () => undefined);
 		connection.onNotification("$/progress", () => undefined);
@@ -163,7 +149,6 @@ export class LspClient {
 
 	private async initialize() {
 		const rootUri = pathToFileURL(this.root).href;
-		const docs = ["markdown", "plaintext"];
 		const result = await this.request<InitializeResult>(
 			"initialize",
 			{
@@ -176,33 +161,16 @@ export class LspClient {
 					general: { positionEncodings: ["utf-8", "utf-16", "utf-32"] },
 					window: { workDoneProgress: true },
 					workspace: {
-						applyEdit: true,
 						configuration: true,
 						workspaceFolders: true,
 						diagnostics: { refreshSupport: true },
-						workspaceEdit: { documentChanges: true, resourceOperations: ["create", "rename", "delete"], failureHandling: "abort" },
-						symbol: { dynamicRegistration: true },
-						fileOperations: { willRename: true },
 					},
 					textDocument: {
 						synchronization: { didSave: true },
 						publishDiagnostics: { relatedInformation: true, versionSupport: true },
 						diagnostic: { dynamicRegistration: true, relatedDocumentSupport: true },
-						hover: { contentFormat: docs },
-						definition: { linkSupport: true },
-						typeDefinition: { linkSupport: true },
-						implementation: { linkSupport: true },
 						references: {},
 						documentSymbol: { hierarchicalDocumentSymbolSupport: true },
-						callHierarchy: {},
-						rename: { prepareSupport: true },
-						codeAction: {
-							isPreferredSupport: true,
-							resolveSupport: { properties: ["edit"] },
-							codeActionLiteralSupport: {
-								codeActionKind: { valueSet: ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"] },
-							},
-						},
 					},
 				},
 			},
@@ -219,7 +187,8 @@ export class LspClient {
 	/** A request with a timeout; a timed-out or aborted request is cancelled while the connection is open. */
 	async request<T>(method: string, params: unknown, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<T> {
 		if (this.failure) throw this.failure;
-		const budget = options.timeoutMs ?? (WORKSPACE_METHODS.has(method) ? this.timeouts.workspaceRequestMs : this.timeouts.requestMs);
+		// A references search covers the whole workspace.
+		const budget = options.timeoutMs ?? (method === "textDocument/references" ? this.timeouts.workspaceRequestMs : this.timeouts.requestMs);
 		const source = new CancellationTokenSource();
 		const cancel = () => {
 			if (this.alive) source.cancel();

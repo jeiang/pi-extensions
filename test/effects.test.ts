@@ -6,12 +6,9 @@ const cwd = "/w";
 const kind = (tool: string, input: Record<string, unknown> = {}) => effectsOf(tool, input, cwd).kind;
 
 test("reading leaves the working tree alone", () => {
-	for (const tool of ["read", "grep", "find", "ls", "read_text", "todo", "questionnaire", "sleep", "nix"]) {
+	for (const tool of ["read", "grep", "find", "ls", "read_text", "todo", "questionnaire", "sleep", "nix", "lsp"]) {
 		assert.equal(kind(tool), "read", tool);
 	}
-	// lsp names a path to look at; only apply writes.
-	assert.equal(kind("lsp", { op: "references", path: "src/main.rs" }), "read");
-	assert.equal(kind("lsp", { op: "rename", apply: true, token: "unknown" }), "opaque");
 });
 
 test("file tools write the paths they name", () => {
@@ -23,12 +20,6 @@ test("file tools write the paths they name", () => {
 	});
 	// pi's own edit names one path instead of a patch.
 	assert.deepEqual(effectsOf("edit", { path: "/w/source.ts", edits: [] }, cwd), { kind: "write", paths: ["/w/source.ts"] });
-	// A substitute without apply only previews.
-	assert.equal(kind("substitute", { pattern: "x", replacement: "y" }), "read");
-	assert.deepEqual(effectsOf("substitute", { pattern: "x", replacement: "y", apply: true, paths: ["src"] }, cwd), {
-		kind: "write",
-		paths: ["/w/src"],
-	});
 });
 
 test("calls outside the filesystem are either known to change state or opaque", () => {

@@ -56,18 +56,16 @@ export function newFindings(before: FileReport | undefined, after: FileReport): 
 }
 
 export interface Service {
-	sessionId: string;
 	settings: LspSettings;
 	cwd: string;
 	routes(path: string): Route[];
 	client(route: Route): Promise<LspClient>;
 }
 
-export function makeService(settings: LspSettings, cwd: string, sessionId: string, enabled: (id: string) => boolean, routes: (path: string) => Route[]): Service {
+export function makeService(settings: LspSettings, cwd: string, enabled: (id: string) => boolean, routes: (path: string) => Route[]): Service {
 	return {
 		settings,
 		cwd,
-		sessionId,
 		routes: (path) => routes(path).filter((route) => enabled(route.server.id)),
 		client: (route) => clientFor(route.server, route.root, settings.timeouts, settings.idleMinutes),
 	};

@@ -6,10 +6,9 @@ import { patchTargets, sessionPatch } from "../workspace/hashline.ts";
 import { provideSymbolLines } from "./bridge.ts";
 import { type LspSettings, parseSettings, routesFor } from "./config.ts";
 import { dependentErrors, type FileReport, makeService, newFindings, renderFinding, reports, type Service, visible } from "./diagnostics.ts";
-import { previewPaths } from "./edits.ts";
 import { stopInstances } from "./pool.ts";
 import { displayPath } from "./text.ts";
-import { type LspOutput, lspOutput, type LspParams, lspParams, runLsp, symbolLines } from "./tool.ts";
+import { type LspOutput, lspOutput, type LspParams, lspParams, runLsp, statusText, symbolLines } from "./tool.ts";
 
 const ENTRY = "lsp-enablement";
 /** Time a post-edit check may take before the edit, and again after it. */
@@ -35,10 +34,8 @@ export default function (pi: ExtensionAPI) {
 	const enabled = (id: string) => sessionChoice.get(id) ?? settings.enablement.get(id) ?? true;
 	const serviceFor = (ctx: ExtensionContext): Service => {
 		const cwd = sessionDir(ctx);
-		return makeService(settings, cwd, ctx.sessionManager.getSessionId(), enabled, (path) => routesFor(settings.servers.values(), path, cwd));
+		return makeService(settings, cwd, enabled, (path) => routesFor(settings.servers.values(), path, cwd));
 	};
-	/** Files a substitute preview would change, by its token, so its apply can be checked against them. */
-	const substitutePreviews = new Map<string, string[]>();
 	const baselines = new Map<string, Promise<Baseline>>();
 
 	pi.on("session_start", (_event, ctx) => {
@@ -63,8 +60,8 @@ export default function (pi: ExtensionAPI) {
 		name: "lsp",
 		label: "LSP",
 		description:
-			"Language-server navigation, diagnostics, and refactors. A position is path + line + character (1-based columns in characters), path + line + symbol (a name on that line, foo#2 for its second occurrence), or path + symbol (a declaration by name, Class.method). Locations come back as path:line:col and the source line. rename, rename_file (moves a file and updates the imports that name it), and code_actions preview first, writing nothing; call again with apply: true and the token, which refuses if a file changed since. Servers come from settings.json lsp.servers and start on first use.",
-		promptSnippet: "Definitions, references, hover, symbols, call hierarchy, diagnostics; rename, move files, code actions with preview and token",
+			"Language-server references, outlines, and diagnostics. A position is path + line + character (1-based columns in characters), path + line + symbol (a name on that line, foo#2 for its second occurrence), or path + symbol (a declaration by name, Class.method). Locations come back as path:line:col and the source line. read({ path, symbol }) shows a declaration. Servers come from settings.json lsp.servers and start on first use.",
+		promptSnippet: "Every use of a symbol, a file's outline, or diagnostics, from the language server",
 		parameters: lspParams,
 		outputSchema: lspOutput,
 		async execute(_id, input: LspParams, _signal, _onUpdate, ctx) {
@@ -86,14 +83,15 @@ export default function (pi: ExtensionAPI) {
 					: typeof input.path === "string"
 						? [sessionPath(ctx, input.path)]
 						: [];
-			case "substitute":
-				return input.apply && typeof input.token === "string" ? (substitutePreviews.get(input.token) ?? []) : [];
-			case "lsp":
-				return input.apply && typeof input.token === "string" ? (previewPaths(input.token) ?? []) : [];
 		}
 		return [];
 	};
 	const checked = (service: Service, paths: string[]) => [...new Set(paths)].filter((path) => service.routes(path).length > 0 || settings.astGrep);
+
+	// A server's open pipes keep a one-shot run's process alive until its idle stop; a hung server must not hold up a quit.
+	pi.on("session_shutdown", async (event) => {
+		if (event.reason === "quit") await within(stopInstances(), 2000);
+	});
 
 	// Pull the findings the files have before the call, so the result lists only the ones it introduced; it never blocks the call.
 	pi.on("tool_call", async (event, ctx) => {
@@ -111,12 +109,6 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
-		const input = event.input as Record<string, unknown>;
-		if (event.toolName === "substitute" && !input.apply && !event.isError) {
-			const structured = event.structuredContent as { token?: string; files?: { path: string }[] } | undefined;
-			if (structured?.token) substitutePreviews.set(structured.token, (structured.files ?? []).map((file) => sessionPath(ctx, file.path)));
-			return;
-		}
 		const pending = baselines.get(event.toolCallId);
 		if (!pending) return;
 		baselines.delete(event.toolCallId);
@@ -174,7 +166,7 @@ export default function (pi: ExtensionAPI) {
 			const say = (text: string) => ctx.ui.notify(text, "info");
 			switch (action) {
 				case "status":
-					return say((await runLsp(serviceFor(ctx), { op: "status" }, (p) => sessionPath(ctx, p))).text);
+					return say(statusText(serviceFor(ctx)));
 				case "stop":
 				case "restart": {
 					const count = await stopInstances(server);

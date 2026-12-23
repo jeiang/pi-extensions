@@ -1,4 +1,5 @@
-import { isAbsolute, relative, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { sessionDir, sessionRoot } from "../workspace/cwd.ts";
 
@@ -27,13 +28,34 @@ export interface Finding {
 	text: string;
 }
 
-/** Findings for added lines given as `[lineNumber, text]` pairs. */
-export function lintLines(lines: Iterable<[number, string]>): Finding[] {
+/** Findings for added lines given as `[lineNumber, text]` pairs; a line is at most `limit` characters. */
+export function lintLines(lines: Iterable<[number, string]>, limit = Number.POSITIVE_INFINITY): Finding[] {
 	const findings: Finding[] = [];
 	for (const [line, text] of lines) {
 		for (const rule of RULES) if (rule.pattern.test(text)) findings.push({ line, message: rule.message, text: text.trim() });
+		const length = [...text].length;
+		if (length > limit) findings.push({ line, message: `${length} characters, over the limit of ${limit}`, text: text.trim() });
 	}
 	return findings;
+}
+
+/** The `max_line_length` that the nearest `.editorconfig` to set one gives `file`, or Infinity. */
+export function lineLimit(file: string): number {
+	for (let dir = dirname(file); ; dir = dirname(dir)) {
+		const config = join(dir, ".editorconfig");
+		let root = dirname(dir) === dir;
+		let limit: string | undefined;
+		let applies = false;
+		for (const row of existsSync(config) ? readFileSync(config, "utf8").split("\n") : []) {
+			const glob = /^\s*\[(.+)\]\s*$/.exec(row)?.[1];
+			// A pattern without a slash matches the name in any directory below.
+			if (glob) applies = glob.includes("/") ? matchesGlob(relative(dir, file), glob.replace(/^\//, "")) : matchesGlob(basename(file), glob);
+			const [, key, value = ""] = /^\s*(root|max_line_length)\s*=\s*(\S+)/i.exec(row) ?? [];
+			if (key?.toLowerCase() === "root") root ||= value.toLowerCase() === "true";
+			else if (key && applies) limit = value;
+		}
+		if (limit !== undefined || root) return Number(limit) || Number.POSITIVE_INFINITY;
+	}
 }
 
 /** Added lines of a pi-format diff (`+12 text`). */
@@ -64,14 +86,17 @@ export default function (pi: ExtensionAPI) {
 			const rel = relative(root, resolve(sessionDir(ctx), path.replace(/^@/, "")));
 			return !rel.startsWith("..") && !isAbsolute(rel);
 		};
-		if (!changedPaths(event.toolName, event.input).some(inside)) return;
+		const changed = changedPaths(event.toolName, event.input).filter(inside);
+		if (changed.length === 0) return;
 		const lines =
 			event.toolName === "write"
 				? typeof event.input.content === "string"
 					? event.input.content.split("\n").map((text, i): [number, string] => [i + 1, text])
 					: []
 				: addedLines(diffOf(event.details) ?? "");
-		const findings = lintLines(lines);
+		// The diff of several files does not say which line is whose, so the widest limit holds.
+		const limit = Math.max(...changed.map((path) => lineLimit(resolve(sessionDir(ctx), path.replace(/^@/, "")))));
+		const findings = lintLines(lines, limit);
 		if (findings.length === 0) return;
 		const report = findings.map((f) => `L${f.line}: ${f.message}\n  ${f.text.slice(0, 160)}`).join("\n");
 		return { content: [...event.content, { type: "text", text: `\nLint (added lines):\n${report}` }] };

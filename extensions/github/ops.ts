@@ -1,5 +1,6 @@
 /** Every op of the github tool and what it does. */
 export const GITHUB_OPS = {
+	ship: "merge the current branch in one call, when the user asked for the merge: push it, open its PR or take the open one, wait for its checks, merge exactly that commit, and return pr.merge_sha; a failed check, a conflict, or a block stops it with the reason, and calling it again carries on",
 	pr_view: "state, checks, merge state",
 	pr_create: "open one (push: true pushes the branch first)",
 	pr_merge: "merge now, or with auto once checks pass",

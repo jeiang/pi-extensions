@@ -16,11 +16,11 @@ followed into the transcripts.
 
 ## 1. Extract
 
-Call `scratch` for the session's scratch directory. Its parent directory
-is named `<timestamp>_<session id>`.
+In a script, `SCRATCH` is the session's scratch directory. Its parent
+directory is named `<timestamp>_<session id>`.
 
 ```
-bun scripts/extract.ts <scratch>/corpus.jsonl --since 14d --exclude <session id>
+bun scripts/extract.ts <SCRATCH>/corpus.jsonl --since 14d --exclude <session id>
 ```
 
 `--since` takes a number of days or an ISO date. `--exclude` keeps this
@@ -44,7 +44,7 @@ Done when each change you mean to judge has a deploy date.
 ## 3. Report
 
 ```
-bun scripts/report.ts <scratch>/corpus.jsonl --split <deploy date>
+bun scripts/report.ts <SCRATCH>/corpus.jsonl --split <deploy date>
 ```
 
 Run it once per change you judge, with that change's date. Read the whole
@@ -87,8 +87,8 @@ holds each nested call's whole arguments. `details.calls[].args` is the
 same call cut at 200 characters.
 
 When `atel` is installed, the same evidence is also SQLite with the
-inputs and outputs unclipped. With `SCRATCH` set to the path `scratch`
-returned, the project's sessions directory is its grandparent:
+inputs and outputs unclipped. The project's sessions directory is the
+grandparent of `SCRATCH`:
 
 ```
 SESSIONS=$(dirname "$(dirname "$SCRATCH")")

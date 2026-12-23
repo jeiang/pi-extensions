@@ -42,7 +42,10 @@ export function structuredFind(dir: string): ReturnType<typeof createFindToolDef
 		async execute(id, input, signal, onUpdate, ctx) {
 			const result = await builtin.execute(id, input, signal, onUpdate, ctx);
 			const { items, notice } = parseListing(textOf(result.content), "No files found matching pattern");
-			return { ...result, structuredContent: { paths: items, ...(notice ? { notice } : {}) } };
+			// pi lists hidden files, and with them git's own.
+			const paths = `${input.path ?? ""}/${input.pattern}`.includes(".git") ? items : items.filter((path) => !/(^|\/)\.git(\/|$)/.test(path));
+			const text = `${paths.join("\n") || "No files found matching pattern"}${notice ? `\n\n[${notice}]` : ""}`;
+			return { ...result, content: [{ type: "text", text }], structuredContent: { paths, ...(notice ? { notice } : {}) } };
 		},
 	};
 }

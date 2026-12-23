@@ -76,22 +76,20 @@ kills it. Write a script file only when it will be run again.
 
 Prefer the tool to the shell habit. A `Hints:` block under a result names
 the option or tool that replaces a habit the call fell into: use it from
-the next call on. `tool_docs` finds a tool for a job or gives one tool's
-parameters and examples.
+the next call on. In a script, `return await api("name")` gives a tool's
+whole documentation.
 
 Use `write` for new files or complete rewrites, `replace` for one exact
-passage, `edit` for structural or line-based changes, `substitute` for
-a repeated transformation across files, and `lsp` for semantic renames.
+passage, and `edit` for structural or line-based changes. For a repeated
+transformation across files, rewrite them in the script with `fs.text` and
+`fs.write`.
 
 When a harness tool, guard, skill, or this file fails you, lacks a
 feature you expected, or misleads you, report it with `papercut` as it
 happens, every time, repeats included, then carry on.
 
-Delegate only to save context: `scout` to find code you cannot locate in
-two searches, `researcher` for a question that needs web sources or
-judgment. Review a finished branch once before a pull request with
-`check` and its goal. Children never edit files. Put the paths and facts you have in
-the task.
+Review a finished branch once before a pull request with `check` and its
+goal.
 
 ## Communication
 

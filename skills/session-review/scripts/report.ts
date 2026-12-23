@@ -16,7 +16,7 @@ if (args.includes("--split") && Number.isNaN(splitAt)) {
 const sessions = loadCorpus(file).filter((session) => session.start);
 
 /** Every tool the rules know a replacement for, so a rate means the same in every session. */
-const TOOLS = new Set(["run", "sleep", "job", "read", "read_text", "grep", "find", "ls", "write", "replace", "substitute", "github", "nix", "transfer", "browser", "lsp"]);
+const TOOLS = new Set(["run", "sleep", "job", "read", "read_text", "grep", "find", "ls", "write", "replace", "github", "nix", "transfer", "browser", "lsp"]);
 const RULES: Rule[] = ["multi", "cwd", "pipe", "stderr", "exit", "wait", "fs", "gh", "covered"];
 
 const count = <T>(items: T[], key: (item: T) => string) => {
@@ -225,7 +225,7 @@ section("Codemode worker contention", table([
 const waitOf = (made: Nested): string | undefined => {
 	const input = parse(made.args);
 	if (made.name === "sleep") return "sleep";
-	if (made.name === "github" && (input.op === "pr_watch" || input.op === "run_watch")) return `github ${String(input.op)}`;
+	if (made.name === "github" && /^ship$|_watch$/.test(String(input.op))) return `github ${String(input.op)}`;
 	if (made.name === "job" && input.action === "wait") return "job wait";
 	if (made.name === "subagent") return "subagent";
 	if (made.name === "questionnaire") return "questionnaire";

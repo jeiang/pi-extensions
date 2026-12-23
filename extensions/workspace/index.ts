@@ -10,7 +10,6 @@ import { EditStore } from "@oh-my-pi/pi-natives";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Static, type TObject, Type } from "typebox";
-import { readableFolder, restrictedFolder } from "../guards/index.ts";
 import { sessionPath, setSessionDir } from "./cwd.ts";
 import { effectsOf } from "./effects.ts";
 import { applyEnv, type Devshell, devshellStamp, findRoot, resolveDevshell } from "./devshell.ts";
@@ -18,7 +17,6 @@ import { structuredGrep } from "./grep.ts";
 import { hashlineTools, sessionPatch } from "./hashline.ts";
 import { registerInterrupt } from "./interrupt.ts";
 import { trackedJob, trackedJobs } from "./jobs.ts";
-import { shareEditStore } from "./mutation.ts";
 import { readTextTool, structuredFind, structuredLs } from "./listing.ts";
 import { createProject } from "./project.ts";
 import { registerShell } from "./shell.ts";
@@ -26,7 +24,6 @@ import { registerSsh } from "./ssh.ts";
 import { ASK_ENV, CHILD_ENV, LINK_ENV, registerChildLink } from "./link.ts";
 import { trackedLike } from "./similar.ts";
 import { registerSubagent } from "./subagent.ts";
-import { substituteTool } from "./substitute.ts";
 import {
 	baseRef,
 	carryChanges,
@@ -164,22 +161,11 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const store = new EditStore();
-	shareEditStore(store);
 	const hashline = hashlineTools(store);
 	override(hashline.read);
 	override(hashline.edit);
 	override(hashline.replace);
 	override(hashline.write);
-	override(
-		substituteTool(store, (absolute, input) => {
-			if (needsWorktree() && inMainCheckout(absolute)) return NEEDS_WORKTREE;
-			// guards asks the user about restricted folders named in paths; one reached only by expanding a directory was never asked about.
-			const folder = restrictedFolder(absolute, cwd());
-			if (!folder || (!input.apply && readableFolder(folder)) || input.paths?.some((path) => restrictedFolder(path, cwd()) === folder)) return undefined;
-			return `${folder} is restricted; name it in paths so the user is asked.`;
-		}),
-		{ exposure: "codemode" },
-	);
 	override(structuredGrep);
 	override(structuredFind, { exposure: "codemode" });
 	override(structuredLs, { exposure: "codemode" });
@@ -283,7 +269,7 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("tool_call", (event, ctx) => {
 		const { toolCallId, toolName, parentToolCallId } = event;
-		if (["read", "read_text", "grep", "find", "ls", "edit", "write", "replace", "substitute", "run", "transfer", "worktree", "lsp", "nix", "github", "subagent"].includes(toolName)) {
+		if (["read", "read_text", "grep", "find", "ls", "edit", "write", "replace", "run", "transfer", "worktree", "lsp", "nix", "github", "subagent"].includes(toolName)) {
 			const changes = toolName === "worktree" && event.input.action !== "list";
 			if (transitioning) return { block: true, reason: "Another worktree action is still running; await that worktree action before this one." };
 			if (changes && usingCheckout.size)
@@ -301,14 +287,18 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
-		if (event.toolName !== "github" || event.isError || !repo || repo.linked) return;
+		if (event.toolName !== "github" || event.isError) return;
 		const { op, cwd: dir, until } = event.input;
 		const result = event.structuredContent as { pr?: { mergedAt?: string | null; url?: string }; conclusion?: string } | undefined;
-		if (op !== "pr_merge" && !(op === "pr_watch" && until !== "checks" && result?.conclusion === "merged")) return;
+		if (op !== "pr_merge" && !((op === "ship" || (op === "pr_watch" && until !== "checks")) && result?.conclusion === "merged")) return;
 		if (!result?.pr?.mergedAt || !result.pr.url) return;
-		const target = await detectRepo(sessionPath(ctx, typeof dir === "string" ? dir : "."));
-		if (target?.mainRoot !== repo.root || !(await matchesOrigin(repo.root, result.pr.url))) return;
-		await fastForwardMain(repo.root, await baseRef(repo.root));
+		const root = (await detectRepo(sessionPath(ctx, typeof dir === "string" ? dir : ".")))?.mainRoot;
+		// A session opened in someone else's worktree leaves the main checkout to its owner.
+		if (!root || (repo?.linked && root === repo.mainRoot) || !(await matchesOrigin(root, result.pr.url))) return;
+		const base = await baseRef(root);
+		const main = await fastForwardMain(root, base);
+		if (!main) return;
+		return { content: [...event.content, { type: "text" as const, text: `\n${base.replace(/^origin\//, "")} in ${root} is at ${main.slice(0, 12)}; worktree prune removes the merged worktree.` }], structuredContent: { ...result, main } };
 	});
 
 const worktreeParams = Type.Object({
@@ -359,6 +349,7 @@ const worktreeParams = Type.Object({
 			structuredContent: { output, cwd: cwd(), ...identity(path, target?.branch, target?.commit), ...(message === undefined ? { worktrees } : {}) },
 		};
 	};
+	const startOf = (w: Worktree) => `branch ${w.branch} (from ${w.base} at ${w.commit}${existsSync(join(w.path, ".pre-commit-config.yaml")) ? ", with the .pre-commit-config.yaml of the main checkout" : ""})`;
 	/** The branches prune treats as merged: origin's default branch and its local copy. */
 	const mergeBases = (base: string) => (base.startsWith("origin/") ? [base, base.slice("origin/".length)] : [base]);
 	const pruneText = (removed: string[], kept: string[]) =>
@@ -387,7 +378,7 @@ const worktreeParams = Type.Object({
 				if (!input.name) throw new Error(`${input.action} needs a name.`);
 				const made = input.action === "create" ? await createWorktree(root, input.name) : await enterWorktree(root, input.name);
 				if (input.action === "create") await fastForwardMain(root, made.base);
-				return reply(`Worktree ${made.path} on branch ${made.branch} (from ${made.base} at ${made.commit}). ${hint}`, root, made);
+				return reply(`Worktree ${made.path} on ${startOf(made)}. ${hint}`, root, made);
 			}
 			case "remove": {
 				if (!input.name) throw new Error("remove with repo needs the branch name of the worktree.");
@@ -416,7 +407,7 @@ const worktreeParams = Type.Object({
 		label: "Worktree",
 		executionMode: "sequential",
 		description:
-			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree, or with name that branch's worktree, and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged, the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch unless origin already merged it, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. Await a worktree change on its own: not in settle() with commands or file tools, and wait for any background script or job using the checkout first; list is free. Writes in the main checkout are blocked until create or enter. Results include path, branch, commit, base, active, session cwd and output. list also returns worktrees.",
+			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree, or with name that branch's worktree, and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged (one without commits only after a day), the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch unless origin already merged it, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. Await a worktree change on its own: not in settle() with commands or file tools, and wait for any background script or job using the checkout first; list is free. Writes in the main checkout are blocked until create or enter. Results include path, branch, commit, base, active, session cwd and output. list also returns worktrees.",
 		promptSnippet: "Create, enter, exit, remove, list, or prune .worktrees/ worktrees; carry main-checkout changes in; fast-forward main. Create one before writing",
 		parameters: worktreeParams,
 		outputSchema: Type.Object({ ...checkout.properties, output: Type.String(), cwd: Type.String(), worktrees: Type.Optional(Type.Array(checkout)) }),
@@ -445,7 +436,7 @@ const worktreeParams = Type.Object({
 					// A repository that had no commits when the session started is guarded too, once the session works in worktrees.
 					guarded = true;
 					if (input.action === "create") await fastForwardMain(root, next.base);
-					return reply(`Now in worktree ${next.path} on branch ${next.branch} (from ${next.base} at ${next.commit}). All paths resolve there; the main checkout stays untouched.`, root, next);
+					return reply(`Now in worktree ${next.path} on ${startOf(next)}. All paths resolve there; the main checkout stays untouched.`, root, next);
 				}
 				case "remove": {
 					if (input.name && input.name !== worktree?.branch) return removeNamed(root, input.name, input.force ?? false);

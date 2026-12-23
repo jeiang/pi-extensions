@@ -9,7 +9,7 @@ import { commandHints, type Rule, split } from "../extensions/hints/rules.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
-const TOOLS = new Set(["run", "sleep", "job", "read", "read_text", "grep", "find", "ls", "write", "replace", "substitute", "github", "nix", "transfer", "browser"]);
+const TOOLS = new Set(["run", "sleep", "job", "read", "read_text", "grep", "find", "ls", "write", "replace", "github", "nix", "transfer", "browser"]);
 const rules = (command: string, host?: string, tools: ReadonlySet<string> = TOOLS) => commandHints(command, { host, tools }).map((hint) => hint.rule);
 const programs = (command: string) => split(command).map((part) => `${part.before}${part.prog}`);
 
