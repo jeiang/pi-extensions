@@ -53,7 +53,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const openInRex = async (host: string, url: string, cwd: string, signal?: AbortSignal): Promise<string> => {
-		float = await openFloat(host, "browser", BOUNDS, { command: [BIN, "open", url, "--no-merge"], cwd });
+		float = await openFloat(host, "browser", BOUNDS, { command: [BIN, "open", url], cwd });
 		const { block } = float;
 		try {
 			const deadline = Date.now() + REGISTER_MS;
@@ -80,7 +80,7 @@ export default function (pi: ExtensionAPI) {
 			key = await openInRex(host, url, cwd, signal);
 			return `opened ${url} in a floating pane (browser ${key})`;
 		}
-		const out = await cli(["open", url, "--split", "right", "--no-merge"], cwd);
+		const out = await cli(["open", url, "--split", "right"], cwd);
 		key = /opened (?:tab \S+ in )?(\S+)/.exec(out)?.[1];
 		if (!key) throw new Error(`terminal-browser did not identify the opened browser.\n${out}`);
 		return out;
