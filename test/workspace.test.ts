@@ -8,8 +8,9 @@ import { Type } from "typebox";
 import { cacheUsable, fromNulEnv } from "../extensions/workspace/devshell.ts";
 import codemode from "../extensions/codemode/index.ts";
 import workspace from "../extensions/workspace/index.ts";
+import { HANDOFF_SCRIPT, handoffProblem } from "../extensions/workspace/handoff.ts";
 import { releaseJobs, trackedJob, trackJob } from "../extensions/workspace/jobs.ts";
-import { launchScript } from "../extensions/workspace/pane.ts";
+import { launchScript, writeLaunch } from "../extensions/workspace/pane.ts";
 import { brokenMux, closestId, jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound } from "../extensions/workspace/shell.ts";
 import { childArgs, loadAgents, registerSubagent, sessionDigest, sessionExists, sessionTail } from "../extensions/workspace/subagent.ts";
 import { carryChanges, createWorktree, fastForwardBranch, pruneWorktrees, remapPath, removeWorktree } from "../extensions/workspace/worktree.ts";
@@ -849,6 +850,40 @@ test("a pane's launch script passes hostile arguments and environment through th
 	assert.equal(existsSync(join(dir, "pwned")), false);
 	assert.equal(existsSync(`${file}.env`), false);
 	assert.equal(readFileSync(events, "utf8"), '{"type":"exit","code":0}\n');
+});
+
+test("a hand-off runs the command it shows, unchanged, and only after Return", () => {
+	const why = "it's \"why\" $(touch pwned) `id` %s \\n";
+	const hand = (command: string, input: string) => {
+		const dir = mkdtempSync(join(tmpdir(), "ws-handoff-"));
+		const events = join(dir, "events");
+		writeFileSync(events, "");
+		const launch = writeLaunch(dir, ["/bin/sh", HANDOFF_SCRIPT, events, why, command], { PATH: process.env.PATH, KEEP: "kept" }, events);
+		const out = execFileSync(launch.command[0]!, launch.command.slice(1), { cwd: dir, input, encoding: "utf8" });
+		return { dir, out, events: readFileSync(events, "utf8").trim().split("\n") };
+	};
+
+	const command = `printf '<%s>' "a'b \\"q\\"" "$KEEP" '$HOME' '%s' '\\n' > ran; exit 3`;
+	assert.equal(handoffProblem(command, why), undefined);
+	const ran = hand(command, "\n\n");
+	assert.ok(ran.out.includes(`${why}\n\n  $ ${command}\n`), ran.out);
+	assert.equal(readFileSync(join(ran.dir, "ran"), "utf8"), `<a'b "q"><kept><$HOME><%s><\\n>`);
+	assert.equal(existsSync(join(ran.dir, "pwned")), false);
+	assert.deepEqual(ran.events, ['{"type":"started"}', '{"type":"ran","code":3}', '{"type":"exit","code":0}']);
+
+	// A pane that loses its terminal before Return runs nothing.
+	const closed = hand("touch ran", "");
+	assert.equal(existsSync(join(closed.dir, "ran")), false);
+	assert.deepEqual(closed.events, ['{"type":"exit","code":130}']);
+});
+
+test("a hand-off refuses a command the pane could not show whole and as it is", () => {
+	const ok = "just nh darwin switch";
+	assert.equal(handoffProblem(ok, "Switch zakkart to main"), undefined);
+	for (const bad of ["", "  ", "ls\nrm -rf x", "ls \r", "ls \x1b[8m; rm x\x1b[0m", "ls \u202e x", "ls\u200b", "ls \u2028 x", "x".repeat(301)]) {
+		assert.match(handoffProblem(bad, "why") ?? "", /^command /, JSON.stringify(bad));
+		assert.match(handoffProblem(ok, bad) ?? "", /^why /, JSON.stringify(bad));
+	}
 });
 
 test("a mistyped job id suggests the one it is closest to, and a tie suggests nothing", () => {
