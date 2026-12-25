@@ -15,7 +15,8 @@ import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import { type Static, Type } from "typebox";
 import { editDistance } from "./distance.ts";
-import { type JobState, type Task, type TrackedJob, jobInfo, onCompletion, registerJob, releaseJobs, trackedJob, trackedJobs, workerStatus } from "./jobs.ts";
+import { maskSecrets } from "../guards/index.ts";
+import { afterTurn, endTurn, type JobState, type Task, type TrackedJob, jobInfo, onCompletion, registerJob, releaseJobs, startTurn, trackedJob, trackedJobs, workerStatus } from "./jobs.ts";
 import { watchNix } from "./nixwatch.ts";
 import { clip } from "./subagent.ts";
 import { registerWakeRenderer, sendWake } from "./wake.ts";
@@ -23,9 +24,9 @@ import { registerWakeRenderer, sendWake } from "./wake.ts";
 /** A wait with no bound of its own returns after this many seconds; the job keeps running. */
 const DEFAULT_WAIT_S = 120;
 
-/** Seconds to wait for a job: the caller's bound, else the fallback when no pattern can end the wait. */
-export function waitBound(input: { wait_on?: string; wait_seconds?: number }, fallback = DEFAULT_WAIT_S): number | undefined {
-	return input.wait_seconds ?? (input.wait_on ? undefined : fallback);
+/** Seconds to wait for a job: the caller's bound, else the fallback when nothing else the caller named can end the wait. */
+export function waitBound(input: { wait_on?: string; wait_seconds?: number; until?: "exit"; idle_seconds?: number }, fallback = DEFAULT_WAIT_S): number | undefined {
+	return input.wait_seconds ?? (input.wait_on || input.until || input.idle_seconds !== undefined ? undefined : fallback);
 }
 const TAIL_LINES = 30;
 /** A shell command's stderr is captured separately, so a JSON payload on stdout stays parseable. */
@@ -80,18 +81,21 @@ export interface Job extends JobState {
 	kind: "command";
 	log: string;
 	exitCode?: number | null;
-	status: "running" | "exited" | "killed" | "failed";
+	/** `lost`: pi ended without stopping it. */
+	status: "running" | "exited" | "killed" | "failed" | "lost";
 	controller: AbortController;
-	/** Byte offset `read` has returned up to. */
+	/** Bytes written to the log. */
+	size: number;
+	/** The byte ranges of the log that are stderr; the rest is stdout. */
+	errors: [start: number, end: number][];
+	/** Byte offset of the log `read` has returned up to. */
 	cursor: number;
-	/** End of stdout in the log, before stderr is appended. */
-	stdoutBytes?: number;
-	/** Holds stderr while the job runs and after. */
+	/** When the command last printed something. */
+	heard: number;
+	/** The shell writes stderr here, and the log takes it from there. */
 	errFile: string;
-	/** Byte offset of `errFile` that `read` has returned up to. */
-	errCursor: number;
-	/** All of stderr, once the job has ended. */
-	stderr?: string;
+	/** It died with pi, and the agent has not been told. */
+	orphaned?: boolean;
 	/** A tty job's shell writes its pid here; it is the session `script`(1) made. */
 	pidFile?: string;
 	/** The local command that ends a host job's remote process group. */
@@ -142,11 +146,13 @@ const runParams = Type.Object({
 	tty: ttyParam,
 	stdin: Type.Optional(Type.String({ description: "Text for the command's standard input." })),
 	interactive: Type.Optional(Type.Boolean({ description: "Keep standard input open, so job write can send input while the command runs." })),
-	check: Type.Optional(Type.Boolean({ description: "Fail when the command exits non-zero (a script's call throws)." })),
+	check: Type.Optional(Type.Boolean({ description: "Fail when the command exits non-zero, or still runs when the wait ends (a script's call throws)." })),
 	timeout: Type.Optional(Type.Number({ description: "Seconds before the command is killed (default: never)." })),
 	wait_seconds: Type.Optional(
 		Type.Number({ description: `Seconds to wait before returning a job handle while the command keeps running (default ${DEFAULT_WAIT_S}; with background, none).` }),
 	),
+	until: Type.Optional(Type.Literal("exit", { description: "Wait until the command ends, however long it takes, instead of wait_seconds." })),
+	idle_seconds: Type.Optional(Type.Number({ description: "Return a job handle once the command has printed nothing for this many seconds: a hung build, a prompt." })),
 	wait_on: Type.Optional(Type.String({ description: "Regex: return a job handle as soon as a line of stdout or stderr matches; later matching lines wake you while it runs." })),
 	background: Type.Optional(Type.Boolean({ description: "Return a job handle at once; you are woken when it exits." })),
 	tail: Type.Optional(
@@ -158,11 +164,13 @@ type RunParams = Static<typeof runParams>;
 const jobParams = Type.Object({
 	action: Type.Union([Type.Literal("status"), Type.Literal("read"), Type.Literal("wait"), Type.Literal("kill"), Type.Literal("write")], {
 		description:
-			"status: structured jobs (optionally by job id) and worker use. read: new output since the last read. wait: until wait_on matches, wait_seconds pass, or the job ends, else 120s. kill: stop it. write: send input to an interactive command.",
+			"status: structured jobs (optionally by job id) and worker use. read: new output since the last read. wait: until wait_on matches, idle_seconds or wait_seconds pass, or the job ends, else 120s. kill: stop it. write: send input to an interactive command.",
 	}),
 	job: Type.Optional(Type.String({ description: "The job id a run handle, background subagent (its session), script, or watch named." })),
 	wait_on: Type.Optional(Type.String({ description: "wait: regex to return on when a line of stdout or stderr matches." })),
 	wait_seconds: Type.Optional(Type.Number({ description: "wait: return after this many seconds even if the job still runs." })),
+	until: Type.Optional(Type.Literal("exit", { description: "wait: until the job ends, however long it takes." })),
+	idle_seconds: Type.Optional(Type.Number({ description: "wait: return once a command has printed nothing for this many seconds." })),
 	input: Type.Optional(Type.String({ description: "write: text for the command's standard input; end it with a newline to send a line." })),
 	tail: Type.Optional(Type.Number({ description: "Return only the last N lines of output." })),
 });
@@ -236,12 +244,12 @@ const shellOutputSchema = Type.Object({
 	output_kind: Type.Optional(Type.String({ description: "incremental for new output, final for the complete result" })),
 	result: Type.Optional(Type.Unsafe<NonNullable<Task["value"]>>({ type: "object", description: "Structured result of a completed watch." })),
 	job: Type.Optional(Type.String({ description: "The job id; job waits on, reads, writes to, or kills it." })),
-	status: Type.Optional(Type.String({ description: "running, exited, killed, failed, or for other jobs done" })),
+	status: Type.Optional(Type.String({ description: "running, exited, killed, failed, lost (pi ended without stopping it), or for other jobs done" })),
 	exit_code: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
-	log: Type.Optional(Type.String({ description: "The full output; read or grep it." })),
+	log: Type.Optional(Type.String({ description: "Both streams as they came, from the start on; read or grep it." })),
 	output: Type.String({ description: "stdout shown (up to 1 MiB), or for action status the job summaries." }),
-	stderr: Type.Optional(Type.String({ description: "stderr alone, which the log also holds after the stdout." })),
-	truncated: Type.Optional(Type.Boolean({ description: "Whether output leaves out part of stdout; the log holds all of it." })),
+	stderr: Type.Optional(Type.String({ description: "stderr alone." })),
+	truncated: Type.Optional(Type.Boolean({ description: "Whether output or a read's stderr leaves out an earlier part; the log holds all of it." })),
 	wall_time_seconds: Type.Optional(Type.Number()),
 });
 type ShellResult = Static<typeof shellOutputSchema>;
@@ -283,10 +291,27 @@ function readFrom(file: string, from: number): Buffer {
 	}
 }
 
-function readLog(job: Job, from = 0, end?: number): string {
-	const buffer = readFileSync(job.log);
-	return buffer.subarray(from, end).toString("utf8");
+const readLog = (job: Job) => readFrom(job.log, 0).toString("utf8");
+
+/** What the log holds from byte `from` on, each stream alone. */
+function streams(job: Job, from = 0): { output: string; stderr: string } {
+	const bytes = readFrom(job.log, from);
+	const output: Buffer[] = [];
+	const stderr: Buffer[] = [];
+	let at = 0;
+	for (const range of job.errors) {
+		const [start, end] = [Math.max(range[0] - from, at), range[1] - from];
+		if (end <= at) continue;
+		output.push(bytes.subarray(at, start));
+		stderr.push(bytes.subarray(start, end));
+		at = end;
+	}
+	output.push(bytes.subarray(at));
+	return { output: Buffer.concat(output).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") };
 }
+
+/** A background command as a restart finds it. */
+type Kept = Pick<Job, "id" | "label" | "cwd" | "started" | "ended" | "log" | "errFile" | "status" | "exitCode" | "orphaned">;
 
 export interface ShellOptions {
 	/** The session directory, or `dir` resolved against it. */
@@ -318,8 +343,44 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	pi.on("session_start", (_event, ctx) => {
 		const file = ctx.sessionManager.getSessionFile();
 		logDir = file ? join(dirname(file), basename(file, ".jsonl"), "logs") : join(tmpdir(), "pi-shell", ctx.sessionManager.getSessionId());
+		restore(ctx.sessionManager.getSessionId());
 	});
+	pi.on("turn_start", (_event, ctx) => startTurn(ctx.sessionManager.getSessionId()));
+	pi.on("turn_end", (_event, ctx) => endTurn(ctx.sessionManager.getSessionId()));
 	let next = 1;
+	const keptFile = () => join(logDir, "jobs.json");
+	const save = (jobs: TrackedJob[]) => {
+		const kept = jobs.flatMap((job): Kept[] => {
+			if (job.kind !== "command" || !job.background) return [];
+			const { id, label, cwd, started, ended, log, errFile, status, exitCode, orphaned } = job;
+			return [{ id, label, cwd, started, ended, log, errFile, status, exitCode, orphaned }];
+		});
+		if (kept.length > 0) writeFileSync(keptFile(), JSON.stringify(kept));
+	};
+	/** Lists the background commands of the pi process before this one, which stopped them or left them behind. */
+	const restore = (owner: string) => {
+		if (!existsSync(keptFile())) return;
+		for (const kept of JSON.parse(readFileSync(keptFile(), "utf8")) as Kept[]) {
+			next = Math.max(next, Number(kept.id.slice("job".length)) + 1);
+			const lost = kept.status === "running";
+			const written = existsSync(kept.log) ? statSync(kept.log) : undefined;
+			registerJob({
+				...kept,
+				...(lost ? { status: "lost", ended: written?.mtimeMs ?? kept.started, orphaned: true } : {}),
+				owner, kind: "command", background: true, claimed: true, done: Promise.resolve(),
+				controller: new AbortController(), listeners: new Set(), size: written?.size ?? 0, errors: [], cursor: 0, heard: 0,
+			});
+		}
+	};
+	pi.on("before_agent_start", (_event, ctx) => {
+		const jobs = trackedJobs(ctx.sessionManager.getSessionId());
+		const dead = jobs.filter((job): job is Job => job.kind === "command" && job.orphaned === true);
+		if (dead.length === 0) return;
+		for (const job of dead) job.orphaned = false;
+		save(jobs);
+		const rows = dead.map((job) => `${summary(job)}${job.status === "lost" ? `\npi ended without stopping it, so its process may still run; all of its stderr is in ${job.errFile}` : ""}`);
+		return { message: { customType: "shell-job", content: maskSecrets(`These background commands ended with the last pi process:\n${rows.join("\n")}`), display: true, details: { error: true } } };
+	});
 	/** Directories whose devshell failure an earlier command already reported. */
 	const reported = new Set<string>();
 	const dirOf = (input?: string) => {
@@ -329,6 +390,9 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	};
 	/** The last `lines` lines of `output`, or pi's default tail truncation. */
 	const view = (output: string, lines?: number) => (lines === undefined ? truncateTail(output).content : lastLines(output, lines).content);
+	/** `output` for a script: whole up to 1 MiB, or its last `lines` lines; truncated says whether that left any of it out. */
+	const forScript = (output: string, lines?: number) =>
+		lines === undefined ? truncateTail(output, { maxBytes: STRUCTURED_MAX_BYTES, maxLines: Number.MAX_SAFE_INTEGER }) : lastLines(output, lines, STRUCTURED_MAX_BYTES);
 	const shape = (job: Job, output: string): ShellResult => ({
 		output_kind: "incremental",
 		...(job.status === "running" ? { job: job.id } : {}),
@@ -341,13 +405,12 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		const output = view(readLog(job), lines);
 		const status = job.status === "exited" ? (job.exitCode === 0 ? "" : `\nCommand exited with code ${job.exitCode}`) : `\n[${job.status}]`;
 		const body = `${output}${status}`.trim() || "(no output)";
-		const stdout = readLog(job, 0, job.stdoutBytes);
-		// `tail` is the agent's own cut; truncated says whether this output left out any of stdout.
-		const shown = lines === undefined ? truncateTail(stdout, { maxBytes: STRUCTURED_MAX_BYTES, maxLines: Number.MAX_SAFE_INTEGER }) : lastLines(stdout, lines, STRUCTURED_MAX_BYTES);
+		const { output: stdout, stderr } = streams(job);
+		const shown = forScript(stdout, lines);
 		const structuredContent: ShellResult = {
 			...shape(job, shown.content),
 			output_kind: "final",
-			stderr: lines === undefined ? (job.stderr ?? "") : lastLines(job.stderr ?? "", lines, STDERR_MAX_BYTES).content,
+			stderr: lines === undefined ? stderr.slice(-STDERR_MAX_BYTES) : lastLines(stderr, lines, STDERR_MAX_BYTES).content,
 			truncated: shown.truncated,
 			wall_time_seconds: Math.round(((job.ended ?? Date.now()) - job.started) / 100) / 10,
 		};
@@ -364,7 +427,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 
 	const summary = (job: Job) => {
 		const state = job.status === "exited" ? `exit ${job.exitCode}` : job.status;
-		return `${job.id} [${state}, ${duration((job.ended ?? Date.now()) - job.started)}] ${job.label}\nlog: ${job.log}`;
+		return `${job.id} [${state}, ${duration((job.ended ?? Date.now()) - job.started)}] ${clip(job.label, 200)}\nlog: ${job.log}`;
 	};
 
 	/** `label` stands in for `command` in summaries, for a command that is not worth reading. */
@@ -408,12 +471,22 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		// stderr goes to a file, so its lines reach a wait and the live view by polling it.
 		const pump = () => {
 			const added = readFrom(errFile, errBytes);
+			if (added.length === 0) return;
 			errBytes += added.length;
-			if (added.length > 0) stderr.push(decoder.write(added));
+			const last = job.errors.at(-1);
+			if (last?.[1] === job.size) last[1] += added.length;
+			else job.errors.push([job.size, job.size + added.length]);
+			append(added);
+			stderr.push(decoder.write(added));
+		};
+		const append = (data: Buffer) => {
+			appendFileSync(log, data);
+			job.size += data.length;
+			job.heard = Date.now();
 		};
 		const pumping = setInterval(pump, ERR_POLL_MS);
 		const nix = start.remote ? undefined : watchNix(clip(label, 60), cwd, env);
-		const job: Job = { owner, kind: "command", id, label, log, kill: () => stop(job, "killed by job kill"), cwd, started: Date.now(), status: "running", controller, cursor: 0, errFile, errCursor: 0, listeners, pidFile, remoteStop: start.remoteStop, done: Promise.resolve(), stdin: stdinFd };
+		const job: Job = { owner, kind: "command", id, label, log, kill: () => stop(job, "killed by job kill"), cwd, started: Date.now(), status: "running", controller, size: 0, errors: [], cursor: 0, heard: Date.now(), errFile, listeners, pidFile, remoteStop: start.remoteStop, done: Promise.resolve(), stdin: stdinFd };
 		job.done = ops
 			.exec(jobCommand(command, errFile, tty, pidFile, stdinFile, start.interactive), cwd, {
 				signal: controller.signal,
@@ -421,7 +494,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 				onData: (data) => {
 					// The pty's own EOF marker and CRLF would otherwise reach the log and every parsed line.
 					const text = tty ? ttyOutput(data.toString("utf8")) : data.toString("utf8");
-					appendFileSync(log, tty ? text : data);
+					append(tty ? Buffer.from(text) : data);
 					stdout.push(text);
 				},
 			})
@@ -431,14 +504,12 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			})
 			.catch((error: Error) => {
 				job.status = controller.signal.aborted ? "killed" : "failed";
-				appendFileSync(log, `\n[shell] ${job.reason ?? error.message}\n`);
+				append(Buffer.from(`\n[shell] ${job.reason ?? error.message}\n`));
 			})
 			.finally(() => {
 			job.ended = Date.now();
 			clearInterval(pumping);
 			nix?.stop();
-			// The log holds both streams for reading later; the two fields keep them apart for parsing.
-			job.stdoutBytes = existsSync(log) ? statSync(log).size : 0;
 			if (job.remoteStop && (job.exitCode === 255 || brokenMux(readFrom(errFile, 0).toString("utf8")))) {
 				job.status = "failed";
 				job.reason = LOST;
@@ -448,12 +519,9 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			pump();
 			stdout.end();
 			stderr.end();
-			job.stderr = readFrom(errFile, 0).toString("utf8");
-			if (job.stderr.trim()) appendFileSync(log, `\n[stderr]\n${job.stderr}`);
-			job.stderr = job.stderr.slice(-STDERR_MAX_BYTES);
 			if (job.stdin !== undefined) closeSync(job.stdin);
 			job.stdin = undefined;
-			for (const file of [pidFile, stdinFile])
+			for (const file of [errFile, pidFile, stdinFile])
 				if (file)
 					try {
 						unlinkSync(file);
@@ -467,11 +535,13 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		return job;
 	};
 
-	/** Resolves when a line matches `pattern`, after `seconds`, or when the job ends, whichever is first. */
-	const waitFor = (job: Job, pattern: RegExp | undefined, seconds: number | undefined, signal: AbortSignal | undefined) => {
-		type Why = "match" | "time" | "exit" | "abort";
+	/** Resolves when a line matches `pattern`, after `seconds`, once nothing was printed for `idle` seconds, or when the job ends, whichever is first. */
+	const waitFor = (job: Job, { pattern, seconds, idle }: { pattern?: RegExp; seconds?: number; idle?: number }, signal: AbortSignal | undefined) => {
+		type Why = "match" | "time" | "idle" | "exit" | "abort";
 		const { promise, resolve } = Promise.withResolvers<Why>();
+		const from = Date.now();
 		let timer: NodeJS.Timeout | undefined;
+		let quiet: NodeJS.Timeout | undefined;
 		const onLine = (line: string) => {
 			if (pattern?.test(line)) finish("match");
 		};
@@ -479,11 +549,13 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		const finish = (why: Why) => {
 			job.listeners.delete(onLine);
 			clearTimeout(timer);
+			clearInterval(quiet);
 			signal?.removeEventListener("abort", onAbort);
 			resolve(why);
 		};
 		if (pattern) job.listeners.add(onLine);
 		if (seconds !== undefined) timer = setTimeout(() => finish("time"), seconds * 1000);
+		if (idle !== undefined) quiet = setInterval(() => Date.now() - Math.max(from, job.heard) >= idle * 1000 && finish("idle"), ERR_POLL_MS);
 		signal?.addEventListener("abort", onAbort, { once: true });
 		void job.done.then(() => finish("exit"));
 		return promise;
@@ -507,7 +579,9 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		const onLine = (line: string) => {
 			if (!pattern.test(line) || job.status !== "running") return;
 			if (++wakes >= MAX_WAKES) job.listeners.delete(onLine);
-			wake(`Job ${job.id} output matched /${pattern.source}/ (still running):\n${line}`);
+			afterTurn(job.owner, () => {
+				if (job.status === "running") wake(`Job ${job.id} output matched /${pattern.source}/ (still running):\n${line}`);
+			});
 		};
 		job.listeners.add(onLine);
 		void job.done.then(() => job.listeners.delete(onLine));
@@ -515,6 +589,9 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 
 	const reportExit = (job: Job) => {
 		job.background = true;
+		save(trackedJobs(job.owner));
+		// One released by a shutdown is saved there, once all have stopped.
+		void job.done.then(() => trackedJob(job.owner, job.id) === job && save(trackedJobs(job.owner)));
 		onCompletion(job, () => {
 			if (job.status === "killed") return;
 			wake(`Job finished: ${summary(job)}\nLast lines:\n${tail(readLog(job))}`, jobInfo(job).status === "failed");
@@ -522,13 +599,16 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 	};
 
 	const progress = (job: Job, why: string, lines?: number) => {
-		const output = readLog(job, job.cursor, job.stdoutBytes);
-		job.cursor += Buffer.byteLength(output);
-		const shown = view(output, lines);
-		const errors = readFrom(job.errFile, job.errCursor);
-		job.errCursor += errors.length;
-		const stderr = view(errors.toString("utf8"), lines);
-		return { ...text(`${why}\n${summary(job)}\n${shown}${stderr ? `\n[stderr]\n${stderr}` : ""}`), structuredContent: { ...shape(job, shown), stderr } };
+		const fresh = streams(job, job.cursor);
+		job.cursor = job.size;
+		const [output, stderr] = [forScript(fresh.output, lines), forScript(fresh.stderr, lines)];
+		const [shown, errors] = [view(fresh.output, lines), view(fresh.stderr, lines)];
+		const whole = (seen: string, all: string) => seen.length >= all.replace(/\n$/, "").length;
+		const cut = whole(shown, fresh.output) && whole(errors, fresh.stderr) ? "" : "\n[only the end of the new output; the log has all of it]";
+		return {
+			...text(`${why}\n${summary(job)}\n${shown}${errors ? `\n[stderr]\n${errors}` : ""}${cut}`),
+			structuredContent: { ...shape(job, output.content), stderr: stderr.content, truncated: output.truncated || stderr.truncated },
+		};
 	};
 
 	const regex = (source: string | undefined) => (source ? new RegExp(source.replace(/^\(\?i\)/, ""), source.startsWith("(?i)") ? "i" : "") : undefined);
@@ -585,8 +665,17 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 
 	pi.on("session_shutdown", async (_event, ctx) => {
 		const owner = ctx.sessionManager.getSessionId();
+		const jobs = trackedJobs(owner);
 		releaseJobs(owner);
-		await Promise.all(trackedJobs(owner).map((job) => job.kind === "command" && job.status === "running" && stop(job, "killed: the session ended")));
+		endTurn(owner);
+		await Promise.all(
+			jobs.map((job) => {
+				if (job.kind !== "command" || job.status !== "running") return;
+				job.orphaned = job.background;
+				return stop(job, "killed: the session ended");
+			}),
+		);
+		save(jobs);
 	});
 
 	/** The exit result with stdout and stderr apart, for a script to parse. */
@@ -596,7 +685,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		const { structuredContent } = base;
 		if (input.check && (job.status !== "exited" || job.exitCode !== 0)) {
 			const why = job.status === "exited" ? `exit ${job.exitCode}` : (job.reason ?? job.status);
-			throw new Error(`${why}: ${input.command}\n${`${structuredContent.output}\n${job.stderr ?? ""}`.trim().slice(-2000)}\nlog: ${job.log}`);
+			throw new Error(`${why}: ${input.command}\n${`${structuredContent.output}\n${structuredContent.stderr}`.trim().slice(-2000)}\nlog: ${job.log}`);
 		}
 		return base;
 	};
@@ -611,7 +700,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		name: "run",
 		label: "Run",
 		description:
-			"Run a command: builds, tests, git, gh, nix, servers, or with host a command on another machine. Locally it runs in bash inside the directory's devshell. stdout and stderr are captured apart, so JSON on stdout stays parseable. timeout kills the command; a command still running after wait_seconds (default 120), a wait_on match, or at once with background returns a job handle and wakes you when it exits. check fails on a non-zero exit. Every result names the log holding both streams; pass tail for the end, then read the log. Scripts get { output, stderr, exit_code, status, log, truncated, wall_time_seconds, job }.",
+			"Run a command: builds, tests, git, gh, nix, servers, or with host a command on another machine. Locally it runs in bash inside the directory's devshell. stdout and stderr are captured apart, so JSON on stdout stays parseable. timeout kills the command; a command still running after wait_seconds (default 120), a wait_on match, idle_seconds of silence, or at once with background returns a job handle and wakes you when it exits; until: \"exit\" waits for the end instead. check fails on a non-zero exit, and on a command still running when the wait ends. Every result names the log holding both streams, live while the command runs; pass tail for the end, then read the log. Scripts get { output, stderr, exit_code, status, log, truncated, wall_time_seconds, job }.",
 		promptSnippet: "Run a command locally or on a host; background jobs with early return",
 		exposure: "codemode",
 		parameters: runParams,
@@ -656,9 +745,9 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 				reportExit(job);
 				return handle(job, "Started in the background; you are woken when it exits.", input.tail);
 			}
-			const seconds = input.wait_seconds ?? (input.background ? undefined : DEFAULT_WAIT_S);
+			const seconds = input.wait_seconds ?? (input.background || input.until ? undefined : DEFAULT_WAIT_S);
 			const unfollow = follow(job, onUpdate);
-			const why = await waitFor(job, pattern, seconds, signal);
+			const why = await waitFor(job, { pattern, seconds, idle: input.idle_seconds }, signal);
 			unfollow();
 			if (why === "abort") {
 				await stop(job, "killed: the call was cancelled");
@@ -667,7 +756,11 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			if (why === "exit") return result(job, input);
 			if (pattern) watchLater(job, pattern);
 			reportExit(job);
-			return handle(job, why === "match" ? "Matched; still running." : `Still running after ${seconds}s; moved to the background, and you are woken when it exits.`, input.tail);
+			const state = why === "idle" ? `No output for ${input.idle_seconds}s; still running` : `Still running after ${seconds}s`;
+			// A script that asked for the result must not go on without it.
+			if (input.check && !input.background && why !== "match")
+				throw new Error(`${state} as ${job.id}, so check cannot pass yet: ${clip(input.command, 200)}\nIt goes on in the background and wakes you when it exits. For a slow command pass until: "exit".\nlog: ${job.log}`);
+			return handle(job, why === "match" ? "Matched; still running." : `${state}; moved to the background, and you are woken when it exits.`, input.tail);
 		},
 	});
 
@@ -726,14 +819,14 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		name: "job",
 		label: "Job",
 		description:
-			"Reach work that runs past its call: commands run returned as a handle, background subagents (by session), background scripts, and CI watches. status lists them; read returns new output; wait returns on wait_on, after wait_seconds, or at the end, else after 120s with the job still running; kill stops it; write sends input to an interactive command. status returns jobs and workers. read returns increments, wait the final result. Receiving a result suppresses its wake-up.",
+			"Reach work that runs past its call: commands run returned as a handle, background subagents (by session), background scripts, and CI watches. status lists them, ended ones too; read returns new output; wait returns on wait_on, after wait_seconds, or at the end, else after 120s with the job still running; kill stops it; write sends input to an interactive command. status returns jobs and workers. read returns increments, wait the final result. Receiving a result suppresses its wake-up.",
 		promptSnippet: "Wait on, read, write to, or kill background jobs",
 		parameters: jobParams,
 		outputSchema: shellOutputSchema,
 		async execute(_id, input: JobParams, signal, _onUpdate, ctx) {
 			const owner = ctx.sessionManager.getSessionId();
 			if (input.action === "status") {
-				const jobs = input.job ? [findJob(owner, input.job)] : trackedJobs(owner).filter((job) => job.kind !== "command" || job.status === "running" || !job.claimed);
+				const jobs = input.job ? [findJob(owner, input.job)] : trackedJobs(owner).filter((job) => job.kind !== "command" || job.status === "running" || job.background);
 				const output = jobs.map((job) => job.kind === "command" ? summary(job) : externalSummary(job)).join("\n") || "No jobs.";
 				return { ...text(output), structuredContent: { output, jobs: jobs.map(jobInfo), workers: workerStatus() } };
 			}
@@ -750,7 +843,8 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 				if (input.action === "write") throw new Error(`${job.id} is a ${job.kind}, not an interactive command.`);
 				if (input.action === "wait" && job.status === "running" && !job.question) {
 					const timer = Promise.withResolvers<void>();
-					const handle = setTimeout(timer.resolve, (input.wait_seconds ?? DEFAULT_WAIT_S) * 1000);
+					const seconds = waitBound({ wait_seconds: input.wait_seconds, until: input.until });
+					const handle = seconds === undefined ? undefined : setTimeout(timer.resolve, seconds * 1000);
 					const aborted = () => timer.resolve();
 					signal?.addEventListener("abort", aborted, { once: true });
 					await Promise.race([job.done, timer.promise, job.attention?.promise ?? job.done]);
@@ -774,12 +868,12 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			}
 			// An unbounded wait is a turn that never returns; without a selector, bound it and let the job run on.
 			const seconds = waitBound(input);
-			const why = await waitFor(job, regex(input.wait_on), seconds, signal);
+			const why = await waitFor(job, { pattern: regex(input.wait_on), seconds, idle: input.idle_seconds }, signal);
 			if (why === "exit") {
 				job.claimed = true;
 				return finished(job, input.tail);
 			}
-			const note = why === "time" ? `Still running after ${seconds}s; wait again or keep working.` : `Wait ended: ${why}.`;
+			const note = why === "time" ? `Still running after ${seconds}s; wait again or keep working.` : why === "idle" ? `No output for ${input.idle_seconds}s; still running.` : `Wait ended: ${why}.`;
 			return progress(job, note, input.tail);
 		},
 	});

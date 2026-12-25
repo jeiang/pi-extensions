@@ -18,7 +18,7 @@ const WAIT_TIMEOUT_MS = 65 * 60_000;
 /** pi's default of two workers lets background scripts that wait on long jobs starve the foreground. */
 const WORKERS = "4";
 /** A call that waits on CI, a job, or a child. */
-const WAITS = /\b(pr_watch|run_watch)\b|\bgithub\.ship\b|\bop:\s*["']ship["']|\.wait\(|["']wait["']|\btools\.subagent\b/;
+const WAITS = /\b(pr_watch|run_watch)\b|\bgithub\.ship\b|\bop:\s*["']ship["']|\.wait\(|["']wait["']|\btools\.subagent\b|\buntil:\s*["']exit["']/;
 
 /**
  * Helpers every script gets. One line each, so the script's own line numbers do not move.
@@ -59,16 +59,16 @@ function prelude(spill: string, scratch: string): string {
 function helpers(callable: string[]): string {
 	const covered = ["github", "nix"].filter((name) => callable.includes(name));
 	return `Helpers defined in every script:
-- run(cmd, opts) → { output, stderr, exit_code, status, log, truncated, wall_time_seconds }, even on nonzero exit. check: true rejects on failure. Chain .json(), .jsonErr(), .text() or .lines(). Options include cwd, host, timeout (seconds), tail and stdin. tools.run takes { command, ...opts }.
-- A command still running after wait_seconds (default 120), on a wait_on match, or at once with background: true returns a handle { job, status: "running", output }: handle.wait({ wait_on, wait_seconds }), read(), write(text) (start it with interactive: true), kill(). tools.job reaches the same jobs, background subagents, and scripts; you are woken when one exits. tools.transfer copies files to or from a host.
+- run(cmd, opts) → { output, stderr, exit_code, status, log, truncated, wall_time_seconds }, even on nonzero exit. check: true rejects on failure, and when the command still runs at the end of the wait. Chain .json(), .jsonErr(), .text() or .lines(). Options include cwd, host, timeout (seconds), tail and stdin. tools.run takes { command, ...opts }.
+- A command still running after wait_seconds (default 120), on a wait_on match, after idle_seconds without output, or at once with background: true returns a handle { job, status: "running", output }; until: "exit" waits for the end however long it takes. handle.wait({ wait_on, wait_seconds, idle_seconds, until }), read(), write(text) (start it with interactive: true), kill(). tools.job reaches the same jobs, background subagents, and scripts; you are woken when one exits. tools.transfer copies files to or from a host.
 - fs, each awaited: text(path) → raw file text; rows(path, from = 1, count = 200) → numbered window;${callable.includes("write") ? " write(path, content);" : ""} glob(pattern); ls(path) → names.
 - Text: lines(text) · page(text, from, count) · count(items, key?) → sorted [value, n] · unique · sum · median · p95.
 - Fresh scope each script. Use await put(key, value) / await get(key) for JSON across scripts. ${callable.includes("write") ? "Large values spill automatically in saved sessions." : "Large values over 64 KiB cannot spill in this read-only child; keep them in variables."} Failed scripts commit nothing to this store. await put(key, undefined) deletes a key.${callable.includes("write") ? "\n- SCRATCH: the path of this session's own directory, for notes and data that must outlive the context: facts from a large codebase, a corpus to analyze, work for a later agent. It is outside the working tree, so nothing in it reaches a commit, and it is deleted a week after the session's last use." : ""}
 - tools.<tool>.<op>(args) calls a tool that takes an op or action: tools.github.pr_view({ pr: "12" }) is tools.github({ op: "pr_view", pr: "12" }).
 - settle(promises) → successful values unchanged; rejected calls become {ok:false, error}, whose output, text, and lines read as empty and stderr as the error. Check exit_code or status for operational failures. mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 - The sandbox declares ${HELPER_NAMES.slice(0, -1).join(", ")}, and ${HELPER_NAMES.at(-1)}: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
-A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it runs in the background or calls github.ship, pr_watch, run_watch, a job wait, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
-A line \`// @background\` at the top, before or after the options, runs the whole script in the background: the call returns at once and you are woken with its output. A script without its own \`timeout_ms\` that has only waited for two minutes (sleep, job waits, CI watches, a subagent) moves there by itself. One of ${workerStatus().limit} workers is reserved for foreground work; excess background scripts are refused. For CI use the watch’s background: true instead.
+A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it runs in the background or calls github.ship, pr_watch, run_watch, a job wait, a run until exit, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
+A line \`// @background\` at the top, before or after the options, runs the whole script in the background: the call returns at once and you are woken with its output. A script without its own \`timeout_ms\` that has only waited for two minutes (sleep, job waits, a run until exit, CI watches, a subagent) moves there by itself. One of ${workerStatus().limit} workers is reserved for foreground work; excess background scripts are refused. For CI use the watch’s background: true instead.
 
 The script is the program; a command runs one external program:
 - One program per run(). Independent commands go in separate calls under settle(), so each keeps its own exit code and output and one failure does not hide the rest.

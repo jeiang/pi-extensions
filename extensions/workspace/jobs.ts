@@ -31,9 +31,15 @@ export interface Task extends JobState {
 export type TrackedJob = Command | Task;
 
 // pi loads extensions separately, but the sandbox worker pool is process-wide.
-const KEY = Symbol.for("pi-extensions.workspace.jobs.v2");
-const store = globalThis as typeof globalThis & { [KEY]?: { jobs: Map<string, TrackedJob>; active: number } };
-const pool = (store[KEY] ??= { jobs: new Map<string, TrackedJob>(), active: 0 });
+const KEY = Symbol.for("pi-extensions.workspace.jobs.v3");
+interface Pool {
+	jobs: Map<string, TrackedJob>;
+	active: number;
+	/** The sessions in the middle of a turn, each with the wake-ups held for its end. */
+	turns: Map<string, (() => void)[]>;
+}
+const store = globalThis as typeof globalThis & { [KEY]?: Pool };
+const pool = (store[KEY] ??= { jobs: new Map(), active: 0, turns: new Map() });
 export const trackedJob = (owner: string, id: string) => pool.jobs.get(`${owner}:${id}`);
 export const trackedJobs = (owner?: string) => [...pool.jobs.values()].filter((job) => owner === undefined || job.owner === owner);
 
@@ -123,9 +129,28 @@ export function trackJob(owner: string, id: string, kind: Task["kind"], label: s
 	return job;
 }
 
+export function startTurn(owner: string) {
+	if (!pool.turns.has(owner)) pool.turns.set(owner, []);
+}
+
+/** Sends the wake-ups held for the end of `owner`'s turn. */
+export function endTurn(owner: string) {
+	const held = pool.turns.get(owner);
+	pool.turns.delete(owner);
+	for (const send of held ?? []) send();
+}
+
+/** Runs `send` once the turn under way ends: pi delivers a message no earlier, and until then a call of that turn may return the job's result itself. */
+export function afterTurn(owner: string, send: () => void) {
+	const held = pool.turns.get(owner);
+	if (held) held.push(send);
+	else send();
+}
+
 /** Give a concurrent wait time to claim the result before sending a wake-up. */
 export function onCompletion(job: TrackedJob, notify: () => void) {
-	void job.done.then(() => setTimeout(() => {
+	const announce = () => {
 		if (!job.claimed) notify();
-	}, 200));
+	};
+	void job.done.then(() => setTimeout(() => afterTurn(job.owner, announce), 200));
 }
