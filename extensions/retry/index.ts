@@ -61,14 +61,18 @@ export default function (pi: ExtensionAPI) {
 	let wait: Wait | undefined;
 	let failures = 0;
 
-	const show = (ctx: ExtensionContext, current: Wait) =>
+	const show = (ctx: ExtensionContext, current: Wait) => {
 		ctx.ui.setStatus(STATUS, `retry at ${clock(current.until)} (${current.why})`);
+		// `awake` keeps the Mac awake for it.
+		pi.events.emit("retry:at", current.until);
+	};
 
 	const stop = (ctx: ExtensionContext) => {
 		if (!wait) return;
 		clearInterval(wait.timer);
 		wait = undefined;
 		ctx.ui.setStatus(STATUS, undefined);
+		pi.events.emit("retry:at", undefined);
 	};
 
 	const resume = (ctx: ExtensionContext) => {
