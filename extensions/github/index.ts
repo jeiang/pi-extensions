@@ -524,6 +524,7 @@ export default function (pi: ExtensionAPI) {
 					if ((await fetchPr(url)).isDraft) throw new Error(`${url} is a draft; pr_ready it first.`);
 					const recent = await recentPrs();
 					return detachable(ctx.sessionManager.getSessionId(), id, cwd, `ship ${branch}`, input, async (watchSignal, attached) => {
+						const from = { ...target, repo: repoOf(url as string) };
 						const seen = await watchPr(url, { checks: true, sha, recent }, watchSignal, (status) => {
 							if (attached()) onUpdate?.({ content: [{ type: "text", text: status }], details: { runs: [] } });
 						});
@@ -533,7 +534,7 @@ export default function (pi: ExtensionAPI) {
 						};
 						if (seen.conclusion === "failure") {
 							const job = seen.failing.map((c) => /\/job\/(\d+)/.exec(c.url ?? "")?.[1]).find(Boolean);
-							const log = (job ? jobLog(target, job) : checkReport(target, sha, seen.failing.map((c) => c.name))).then((text) => filterLog(text, undefined, LOG_LINES), (error: Error) => error.message);
+							const log = (job ? jobLog(from, job) : checkReport(from, sha, seen.failing.map((c) => c.name))).then((text) => filterLog(text, undefined, LOG_LINES), (error: Error) => error.message);
 							return stop("failure", "a check failed. Fix it, commit, and ship again.", (await log) || seen.failing.map((c) => c.url ?? c.name).join("\n"));
 						}
 						if (seen.conclusion === "conflict") return stop("conflict", "it conflicts with its base. Merge the base branch into this one, resolve, commit, and ship again.");
@@ -546,13 +547,13 @@ export default function (pi: ExtensionAPI) {
 							if (watchSignal.aborted) return stop("pending", "the call was cancelled.");
 							const args = ["pr", "merge", url as string, `--${input.method ?? "merge"}`, "--match-head-commit", sha, ...(input.delete_branch === false ? [] : ["--delete-branch"])];
 							try {
-								await ghRun(target, args, { settled: async () => Boolean((await fetchPr(url)).mergedAt) });
+								await ghRun(from, args, { settled: async () => Boolean((await fetchPr(url, from)).mergedAt) });
 							} catch (error) {
 								// gh can fail after the merge, while it deletes the branch.
-								if (!(await fetchPr(url)).mergedAt) return stop("blocked", (error as Error).message);
+								if (!(await fetchPr(url, from)).mergedAt) return stop("blocked", (error as Error).message);
 							}
 						}
-						const merged = prOf(await fetchPr(url));
+						const merged = prOf(await fetchPr(url, from));
 						const output = `PR #${merged.number} merged as ${merged.merge_sha ?? "a commit GitHub does not name yet"}.\n${url}`;
 						return reply(op, output, { output, pr: merged, conclusion: "merged" });
 					}, signal);
