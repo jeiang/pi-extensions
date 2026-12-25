@@ -23,3 +23,6 @@ the prompt templates; cornn-flaek links all four into `~/.pi/agent`.
   guideline, and inserts helpers after the `// @options` line;
   `test/codemode.test.ts` fails if the capture breaks.
 - Conventional Commits.
+- Merge finished work without asking: once `npm run check` and one `check`
+  review of the branch pass, call `github` `ship`. This covers this
+  repository only, never cornn-flaek's pin or a deploy.
