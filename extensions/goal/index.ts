@@ -1,6 +1,7 @@
 import { type ExtensionAPI, type ExtensionContext, getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { CONTINUED } from "../runlog/index.ts";
 import { wakePending } from "../workspace/jobs.ts";
 
 const ENTRY = "goal";
@@ -27,6 +28,8 @@ interface GoalState {
 	/** The command that has to pass before the goal counts as complete. */
 	check?: string;
 	status: Status;
+	/** Paused by the end of its run, not by the user's /goal. */
+	stopped?: boolean;
 	/** Continuations the harness has sent for this goal. */
 	turns: number;
 	/** The last three lines of the response that stopped the run, so the continuation can answer it. */
@@ -199,7 +202,7 @@ export default function (pi: ExtensionAPI) {
 					return;
 				}
 				if (state.status === "paused") {
-					save({ ...state, status: "active" }, ctx);
+					save({ ...state, status: "active", stopped: undefined }, ctx);
 					ctx.ui.notify(`Goal resumed: ${state.objective}`, "info");
 					pi.sendUserMessage("Resume the goal.", ctx.isIdle() ? undefined : { deliverAs: "steer" });
 					return;
@@ -260,8 +263,13 @@ export default function (pi: ExtensionAPI) {
 	// Esc stops the run, not the goal: the goal waits for /goal instead of continuing the next prompt.
 	pi.on("agent_settled", (event, ctx) => {
 		if (!event.aborted || state?.status !== "active") return;
-		save({ ...state, status: "paused" }, ctx);
+		save({ ...state, status: "paused", stopped: true }, ctx);
 		ctx.ui.notify("Goal paused: Esc stopped the run. /goal resumes it.", "info");
+	});
+	// Quitting stops the run as Esc does; a session that takes the run up again takes up its goal.
+	let context: ExtensionContext | undefined;
+	pi.events.on(CONTINUED, () => {
+		if (context && state?.status === "paused" && state.stopped) save({ ...state, status: "active", stopped: undefined }, context);
 	});
 
 	// A paused or finished goal's instructions would mislead the next run, so they leave the context.
@@ -280,7 +288,8 @@ export default function (pi: ExtensionAPI) {
 		const data = entry?.data;
 		const goal = data && typeof data.objective === "string" && data.status !== "complete" ? data : undefined;
 		// A goal restored by a reload keeps running; a reopened or forked session waits for /goal.
-		state = goal && event?.reason && event.reason !== "reload" ? { ...goal, status: "paused" } : goal;
+		state = goal && event?.reason && event.reason !== "reload" ? { ...goal, status: "paused", stopped: goal.status === "active" || goal.stopped } : goal;
+		context = ctx;
 		setTool(state !== undefined);
 		showStatus(ctx);
 	};
