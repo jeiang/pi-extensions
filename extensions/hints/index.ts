@@ -65,6 +65,7 @@ const SKILLS: [RegExp, string][] = [
 	[/\.nix$|(^|\/)flake\.lock$/, "nixos-change-validation"],
 	[/(^|\/)\.github\/workflows\/[^/]+\.ya?ml$/, "gha-security-review"],
 	[/\.(svelte|css|html|tsx|astro)$/, "modern-web-guidance"],
+	[/(^|\/)(AGENTS|CLAUDE|SKILL)\.md$/, "writing-for-agents"],
 ];
 
 /** What one script did, kept until its result returns. */
