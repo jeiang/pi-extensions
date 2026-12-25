@@ -232,6 +232,8 @@ export default function (pi: ExtensionAPI) {
 
 	// The goal stays in view at the start of every run, and after a compaction or a restart.
 	pi.on("before_agent_start", (event, ctx) => {
+		// A run the paused goal has no part in does not take it up again either.
+		if (state?.stopped && state.status === "paused") save({ ...state, stopped: undefined }, ctx);
 		if (state?.status !== "active" || event.messageType !== "user" || planning(ctx)) return;
 		return { message: { customType: CONTEXT, content: goalPrompt(state, false), display: false } };
 	});
