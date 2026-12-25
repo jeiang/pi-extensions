@@ -339,6 +339,8 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 
 			signal?.throwIfAborted();
 			let answer = "";
+			/** What the child said each time it had finished; a background job of its own can wake it for a word more. */
+			const finals: string[] = [];
 			let partial = "";
 			let stop = "";
 			let error = "";
@@ -387,6 +389,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				answer = parts.flatMap((part) => (part.type === "text" && part.text ? [part.text] : [])).join("\n");
 				if (answer.trim()) partial = answer;
 				stop = event.message.stopReason ?? "";
+				if (stop === "stop" && answer.trim()) finals.push(answer);
 				error = event.message.errorMessage ?? "";
 			};
 
@@ -446,8 +449,9 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					pane?.release();
 					pane = undefined;
 				}
-				remember(session, { agent: agent.name, answer, failed: false });
-				return { text: answer, failed: false, usage };
+				const all = finals.join("\n\n") || answer;
+				remember(session, { agent: agent.name, answer: all, failed: false });
+				return { text: all, failed: false, usage };
 			}
 			const failure = timedOut ? `timed out after ${timeout}s` : exit;
 			const reason = [failure, stop === "error" || stop === "aborted" || stop === "length" ? `model ${stop}` : "", !answer ? "no answer" : ""].filter(Boolean).join(", ");
