@@ -1,9 +1,9 @@
 import { type ExtensionAPI, keyHint } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { maskSecrets } from "../guards/index.ts";
+import { hideSecrets } from "../guards/secrets.ts";
 
 export function sendWake(pi: ExtensionAPI, customType: string, content: string, details: { error?: boolean; usage?: unknown }) {
-	pi.sendMessage({ customType, content: maskSecrets(content), display: true, details }, { triggerTurn: true, deliverAs: "steer" });
+	pi.sendMessage({ customType, content: hideSecrets(content), display: true, details }, { triggerTurn: true, deliverAs: "steer" });
 }
 
 /** Body lines a collapsed wake-up shows. */

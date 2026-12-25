@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
+import { hasPlaceholder } from "../guards/secrets.ts";
 import { onCompletion, trackJob } from "./jobs.ts";
 import { CHILD_ENV, eventsFile, follow } from "./link.ts";
 import { type Float, hostBlock, openFloat, writeLaunch } from "./pane.ts";
@@ -26,6 +27,7 @@ export function handoffProblem(command: string, why: string): string | undefined
 		if (HIDDEN.test(value)) return `${name} has a line break or an invisible character. ${advice}`;
 		if (value.length > limit) return `${name} has ${value.length} characters. ${advice}`;
 	}
+	if (hasPlaceholder(command)) return "command has a secret's placeholder, and the pane would show the value. Hand over a command that reads the secret where it is kept.";
 	return undefined;
 }
 

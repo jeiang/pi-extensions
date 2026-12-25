@@ -15,7 +15,7 @@ import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import { type Static, Type } from "typebox";
 import { editDistance } from "./distance.ts";
-import { maskSecrets } from "../guards/index.ts";
+import { hideSecrets, revealSecrets } from "../guards/secrets.ts";
 import { afterTurn, endTurn, type JobState, type Task, type TrackedJob, jobInfo, onCompletion, registerJob, releaseJobs, startTurn, trackedJob, trackedJobs, workerStatus } from "./jobs.ts";
 import { watchNix } from "./nixwatch.ts";
 import { plainGit } from "./devshell.ts";
@@ -141,7 +141,7 @@ const sshParams = Type.Object({
 });
 
 const runParams = Type.Object({
-	command: Type.String({ description: "Shell command (bash). Runs inside the directory's devshell, or with host under the remote bash whatever its login shell." }),
+	command: Type.String({ description: "Shell command (bash). Runs inside the directory's devshell, or with host under the remote bash whatever its login shell. A <secret:N> that a result showed in place of a secret stands for its value here and in stdin." }),
 	cwd: cwdParam,
 	host: Type.Optional(
 		Type.String({ description: "Run on this host (Host alias, user@host) over one shared ssh connection per host for the session; cwd is then the remote directory." }),
@@ -386,7 +386,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		for (const job of dead) job.orphaned = false;
 		save(jobs);
 		const rows = dead.map((job) => `${summary(job)}${job.status === "lost" ? `\npi ended without stopping it, so its process may still run; all of its stderr is in ${job.errFile}` : ""}`);
-		return { message: { customType: "shell-job", content: maskSecrets(`These background commands ended with the last pi process:\n${rows.join("\n")}`), display: true, details: { error: true } } };
+		return { message: { customType: "shell-job", content: hideSecrets(`These background commands ended with the last pi process:\n${rows.join("\n")}`), display: true, details: { error: true } } };
 	});
 	/** Directories whose devshell failure an earlier command already reported. */
 	const reported = new Set<string>();
@@ -726,12 +726,13 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			if (input.host !== undefined && !input.host.trim()) throw new Error("host is empty; leave it out to run locally.");
 			if (input.ssh && !input.host) throw new Error("ssh options need a host.");
 			if (input.host && input.devshell && input.devshell !== "none") throw new Error("devshell applies to local commands; a host runs its own shell.");
+			const command = revealSecrets(input.command);
 			// A run on a host records its remote pid in a file named for this job, so stop can end it there.
 			const remotePid = input.host ? `/tmp/pi-run-${randomBytes(8).toString("hex")}` : undefined;
 			const remote = remotePid
 				? await options.sshCommand({
 						host: input.host as string,
-						command: remoteJob(input.command, remotePid),
+						command: remoteJob(command, remotePid),
 						stop: remoteKill(remotePid),
 						cwd: input.cwd,
 						tty: input.tty,
@@ -739,11 +740,11 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 						ssh: input.ssh,
 					})
 				: undefined;
-			const label = input.host ? `${input.host}${input.cwd ? ` (in ${input.cwd})` : ""}: ${input.command}` : input.command;
-			const job = await start(ctx.sessionManager.getSessionId(), remote?.command ?? input.command, input.host ? dirOf() : dirOf(input.cwd), {
+			const label = hideSecrets(input.host ? `${input.host}${input.cwd ? ` (in ${input.cwd})` : ""}: ${input.command}` : input.command);
+			const job = await start(ctx.sessionManager.getSessionId(), remote?.command ?? command, input.host ? dirOf() : dirOf(input.cwd), {
 				label,
 				tty: input.tty,
-				stdin: input.stdin,
+				stdin: input.stdin && revealSecrets(input.stdin),
 				interactive: input.interactive,
 				devshell: input.devshell,
 				remote: Boolean(input.host),
@@ -873,7 +874,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			if (input.action === "write") {
 				if (job.stdin === undefined) throw new Error(`${job.id} has no open stdin; start it with run interactive: true.`);
 				const fd = job.stdin;
-				const text = input.input ?? "";
+				const text = revealSecrets(input.input ?? "");
 				const sent = (job.written ?? Promise.resolve()).then(() => writeFd(fd, text));
 				job.written = sent.catch(() => undefined);
 				await sent;

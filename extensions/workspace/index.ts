@@ -7,10 +7,11 @@ import {
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { EditStore } from "@oh-my-pi/pi-natives";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { type Static, type TObject, Type } from "typebox";
+import { hasPlaceholder, revealFor } from "../guards/secrets.ts";
 import { sessionPath, setSessionDir } from "./cwd.ts";
 import { effectsOf } from "./effects.ts";
 import { applyEnv, type Devshell, devshellStamp, findRoot, intact, newerNixFile, resolveDevshell, withoutDirenv } from "./devshell.ts";
@@ -161,6 +162,15 @@ export default function (pi: ExtensionAPI) {
 		if (next && ctx.hasUI) ctx.ui.notify(`Worktree ${next.path} on ${next.branch}`, "info");
 	};
 
+	/** Gives a write whose text shows a secret as a placeholder the value back, when the file has it already. */
+	const keepSecrets = (tool: string, input: Record<string, unknown>, dir: string) => {
+		const texts = ["content", "old_string", "new_string", "input"].filter((key) => typeof input[key] === "string" && hasPlaceholder(input[key]));
+		if (READ_ONLY.has(tool) || texts.length === 0) return;
+		const effect = effectsOf(tool, input, dir);
+		const before = effect.kind === "write" ? effect.paths.map((path) => (existsSync(path) ? readFileSync(path, "utf8") : "")).join("\n") : "";
+		for (const key of texts) input[key] = revealFor(String(input[key]), before);
+	};
+
 	const override = <P extends TObject, D, S>(factory: (dir: string) => ToolDefinition<P, D, S>, options: { exposure?: "codemode" } = {}) => {
 		const template = factory(sessionCwd);
 		pi.registerTool({
@@ -172,6 +182,7 @@ export default function (pi: ExtensionAPI) {
 				if ("paths" in input && Array.isArray(input.paths)) Object.assign(input, { paths: input.paths.map(remap) });
 				if ("input" in input && typeof input.input === "string") Object.assign(input, { input: sessionPatch(ctx, input.input) });
 				const dir = cwd();
+				keepSecrets(template.name, input, dir);
 				try {
 					return await factory(dir).execute(id, input, signal, onUpdate, inCwd(ctx, dir));
 				} catch (error) {
