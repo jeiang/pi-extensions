@@ -221,7 +221,7 @@ return [r.json().a, r.jsonErr().b, r.output.includes("a"), r.stderr.includes("b"
 test("background completions redact secrets before reaching the transcript", async () => {
 	const run = await script('// @background\nreturn "ghp_" + "a".repeat(36)', { tool: "codemode", args: { code: "await sleep(1)" } });
 	const wake = run.woken.join("\n");
-	assert.ok(wake.includes("[redacted secret]"));
+	assert.match(wake, /\[redacted secret\]|<secret:\d+>/);
 	assert.ok(!wake.includes("ghp_"));
 });
 

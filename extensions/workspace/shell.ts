@@ -1,6 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, write, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, write, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
@@ -15,7 +16,7 @@ import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import { type Static, Type } from "typebox";
 import { editDistance } from "./distance.ts";
-import { maskSecrets } from "../guards/index.ts";
+import { hideSecrets, revealInShell, revealSecrets } from "../guards/secrets.ts";
 import { afterTurn, endTurn, type JobState, type Task, type TrackedJob, jobInfo, onCompletion, registerJob, releaseJobs, startTurn, trackedJob, trackedJobs, workerStatus } from "./jobs.ts";
 import { watchNix } from "./nixwatch.ts";
 import { plainGit } from "./devshell.ts";
@@ -39,6 +40,15 @@ const SLOW_DEVSHELL_MS = 10_000;
 /** A pipe write that waits off the event loop, so a full pipe never freezes the session. */
 const writeFd = promisify(write);
 const execRemote = promisify(execFile);
+/** Writes `text` to the named pipe `path` once a reader has it open. Never creates it: a job can end and remove it first. */
+async function feed(path: string, text: string) {
+	const pipe = await open(path, constants.O_WRONLY);
+	try {
+		await pipe.writeFile(text);
+	} finally {
+		await pipe.close();
+	}
+}
 const quotePath = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
 
 /** The command under a pty, so a program that insists on a terminal (sudo) can prompt. The inner shell writes its pid, which is its session's id too. */
@@ -141,7 +151,7 @@ const sshParams = Type.Object({
 });
 
 const runParams = Type.Object({
-	command: Type.String({ description: "Shell command (bash). Runs inside the directory's devshell, or with host under the remote bash whatever its login shell." }),
+	command: Type.String({ description: "Shell command (bash). Runs inside the directory's devshell, or with host under the remote bash whatever its login shell. A <secret:N> that a result showed in place of a secret stands for its value here and in stdin." }),
 	cwd: cwdParam,
 	host: Type.Optional(
 		Type.String({ description: "Run on this host (Host alias, user@host) over one shared ssh connection per host for the session; cwd is then the remote directory." }),
@@ -386,7 +396,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		for (const job of dead) job.orphaned = false;
 		save(jobs);
 		const rows = dead.map((job) => `${summary(job)}${job.status === "lost" ? `\npi ended without stopping it, so its process may still run; all of its stderr is in ${job.errFile}` : ""}`);
-		return { message: { customType: "shell-job", content: maskSecrets(`These background commands ended with the last pi process:\n${rows.join("\n")}`), display: true, details: { error: true } } };
+		return { message: { customType: "shell-job", content: hideSecrets(`These background commands ended with the last pi process:\n${rows.join("\n")}`), display: true, details: { error: true } } };
 	});
 	/** Directories whose devshell failure an earlier command already reported. */
 	const reported = new Set<string>();
@@ -448,18 +458,11 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		const env = start.remote ? process.env : await options.env(cwd, shell);
 		const loading = Date.now() - asked;
 		const devshellError = start.remote || shell === "none" ? undefined : options.devshellError(cwd, shell);
-		// Text for stdin goes through a file; an interactive job reads a pipe that job write feeds.
-		let stdinFile: string | undefined;
-		let stdinFd: number | undefined;
-		if (start.interactive) {
-			stdinFile = join(logDir, `${process.pid}-${id}.in`);
-			execFileSync("mkfifo", [stdinFile]);
-			// Read-write, so opening the pipe does not wait for the reader.
-			stdinFd = openSync(stdinFile, "r+");
-		} else if (start.stdin !== undefined) {
-			stdinFile = join(logDir, `${process.pid}-${id}.in`);
-			writeFileSync(stdinFile, start.stdin);
-		}
+		// stdin comes through a named pipe, so a secret in it never reaches the disk; job write feeds that of an interactive job.
+		const stdinFile = start.interactive || start.stdin !== undefined ? join(logDir, `${process.pid}-${id}.in`) : undefined;
+		if (stdinFile) execFileSync("mkfifo", ["-m", "600", stdinFile]);
+		// Read-write, so opening the pipe does not wait for the reader.
+		const stdinFd = stdinFile && start.interactive ? openSync(stdinFile, "r+") : undefined;
 		// stderr goes to its own file, inside the pty too, so a command's JSON on stdout stays parseable.
 		const errFile = join(logDir, `${process.pid}-${id}.err`);
 		const devshell = `${cwd}#${start.devshell ?? ""}`;
@@ -537,6 +540,8 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			stdout.end();
 			stderr.end();
 			if (job.stdin !== undefined) closeSync(job.stdin);
+			// A command that never opened its stdin leaves the writer waiting for a reader.
+			else if (stdinFile) closeSync(openSync(stdinFile, constants.O_RDONLY | constants.O_NONBLOCK));
 			job.stdin = undefined;
 			for (const file of [errFile, pidFile, stdinFile])
 				if (file)
@@ -547,7 +552,9 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 					}
 		});
 		// The reader runs now, so text more than a pipe holds drains instead of blocking.
-		if (start.interactive && start.stdin && stdinFd !== undefined) job.written = writeFd(stdinFd, start.stdin).catch(() => undefined);
+		if (stdinFd !== undefined) {
+			if (start.stdin) job.written = writeFd(stdinFd, start.stdin).catch(() => undefined);
+		} else if (stdinFile) feed(stdinFile, start.stdin ?? "").catch(() => undefined);
 		registerJob(job);
 		return job;
 	};
@@ -726,12 +733,13 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			if (input.host !== undefined && !input.host.trim()) throw new Error("host is empty; leave it out to run locally.");
 			if (input.ssh && !input.host) throw new Error("ssh options need a host.");
 			if (input.host && input.devshell && input.devshell !== "none") throw new Error("devshell applies to local commands; a host runs its own shell.");
+			const command = revealInShell(input.command);
 			// A run on a host records its remote pid in a file named for this job, so stop can end it there.
 			const remotePid = input.host ? `/tmp/pi-run-${randomBytes(8).toString("hex")}` : undefined;
 			const remote = remotePid
 				? await options.sshCommand({
 						host: input.host as string,
-						command: remoteJob(input.command, remotePid),
+						command: remoteJob(command, remotePid),
 						stop: remoteKill(remotePid),
 						cwd: input.cwd,
 						tty: input.tty,
@@ -739,11 +747,11 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 						ssh: input.ssh,
 					})
 				: undefined;
-			const label = input.host ? `${input.host}${input.cwd ? ` (in ${input.cwd})` : ""}: ${input.command}` : input.command;
-			const job = await start(ctx.sessionManager.getSessionId(), remote?.command ?? input.command, input.host ? dirOf() : dirOf(input.cwd), {
+			const label = hideSecrets(input.host ? `${input.host}${input.cwd ? ` (in ${input.cwd})` : ""}: ${input.command}` : input.command);
+			const job = await start(ctx.sessionManager.getSessionId(), remote?.command ?? command, input.host ? dirOf() : dirOf(input.cwd), {
 				label,
 				tty: input.tty,
-				stdin: input.stdin,
+				stdin: input.stdin && revealSecrets(input.stdin),
 				interactive: input.interactive,
 				devshell: input.devshell,
 				remote: Boolean(input.host),
@@ -873,7 +881,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 			if (input.action === "write") {
 				if (job.stdin === undefined) throw new Error(`${job.id} has no open stdin; start it with run interactive: true.`);
 				const fd = job.stdin;
-				const text = input.input ?? "";
+				const text = revealInShell(input.input ?? "");
 				const sent = (job.written ?? Promise.resolve()).then(() => writeFd(fd, text));
 				job.written = sent.catch(() => undefined);
 				await sent;

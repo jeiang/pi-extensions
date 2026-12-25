@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { type ExtensionAPI, getAgentDir, VERSION } from "@earendil-works/pi-coding-agent";
-import { maskSecrets } from "../guards/index.ts";
+import { maskSecrets } from "../guards/secrets.ts";
 import { type Static, Type } from "typebox";
 
 const params = Type.Object({

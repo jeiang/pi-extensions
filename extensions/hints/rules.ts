@@ -31,7 +31,7 @@ export interface Segment {
 
 /** Stands for a quoted string, a substitution, or a group in `Segment.bare`. */
 const OPAQUE = "\uE000";
-const HEREDOC = /(?<!<)<<-?[ \t]*\\?(['"]?)([A-Za-z_][\w.-]*)\1[^\n]*\n(?:[\s\S]*?\n)?[ \t]*\2[ \t]*(?=\n|$)/g;
+export const HEREDOC = /(?<!<)<<-?[ \t]*\\?(['"]?)([A-Za-z_][\w.-]*)\1[^\n]*\n(?:[\s\S]*?\n)?[ \t]*\2[ \t]*(?=\n|$)/g;
 const KEYWORDS = new Set(["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "function", "select", "in", "{", "}", "!", "time"]);
 /** After these the rest of the segment names no program: `for x in a b`. */
 const HEADERS = new Set(["for", "select", "case", "function", "in"]);

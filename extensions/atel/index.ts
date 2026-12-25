@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:f
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { hideIn, maskSecrets } from "../guards/secrets.ts";
 
 const STORE = join(".atel", "events.sqlite");
 /** atel's consent markers, so a session keeps one choice whether its own adapter or this one records it. */
@@ -300,7 +301,7 @@ export default function atel(pi: ExtensionAPI) {
 			toolCallId: event.toolCallId,
 			toolName: event.toolName,
 			parentToolCallId: event.parentToolCallId,
-			args: capture.captureTools ? event.args : undefined,
+			args: capture.captureTools ? hideIn(event.args, maskSecrets) : undefined,
 		});
 	});
 	pi.on("tool_execution_end", (event, ctx) => {
@@ -312,7 +313,7 @@ export default function atel(pi: ExtensionAPI) {
 			parentToolCallId: event.parentToolCallId,
 			isError: event.isError,
 			durationMs: event.durationMs,
-			result: capture.captureTools ? event.result : undefined,
+			result: capture.captureTools ? hideIn(event.result, maskSecrets) : undefined,
 		});
 	});
 }
