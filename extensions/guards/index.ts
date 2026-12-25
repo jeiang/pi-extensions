@@ -10,7 +10,7 @@ import { sessionPatch } from "../workspace/hashline.ts";
 import { CHILD_ENV } from "../workspace/link.ts";
 import { sessionDir, sessionPath } from "../workspace/cwd.ts";
 import { amends, commandsOf, type GitCall, gitCall, rewritesHistory, skipsSigning, switchOf } from "./commands.ts";
-import { hideIn, lastPlaceholder, openVault } from "./secrets.ts";
+import { hideIn, lastPlaceholder, openVault, revealInShell } from "./secrets.ts";
 
 interface Guard {
 	/** What a grant past one call names; a grant for one guard never covers another. */
@@ -297,6 +297,15 @@ export function restoredGrants(saved: unknown, now: number): Map<string, number>
 	return grants;
 }
 
+/** `command` as the shell gets it, so a secret's value cannot carry past the rules what its placeholder hides. One that cannot be filled in does not run. */
+function revealed(command: string): string {
+	try {
+		return revealInShell(command);
+	} catch {
+		return command;
+	}
+}
+
 const block = (why: string, guidance: string) => ({ block: true as const, reason: `${why} ${guidance}` });
 
 
@@ -339,11 +348,19 @@ const JUDGE_QUESTION = {
 };
 
 /** The decision model `guards.json` names as `{ "judge": "provider/model" }`; without the file every question goes to the user. */
-function judgeName(): string | undefined {
+function judgeName(ctx: ExtensionContext): string | undefined {
 	const file = join(getAgentDir(), "guards.json");
 	if (!existsSync(file)) return undefined;
-	const { judge } = JSON.parse(readFileSync(file, "utf8")) as { judge?: unknown };
-	return typeof judge === "string" && judge.includes("/") ? judge : undefined;
+	let judge: unknown;
+	try {
+		judge = JSON.parse(readFileSync(file, "utf8"))?.judge;
+	} catch {
+		// Reported below, like a name that fits no model.
+	}
+	const [provider = "", ...id] = typeof judge === "string" ? judge.split("/") : [];
+	if (id.length > 0 && ctx.modelRegistry.findOfType("classifier", provider, id.join("/"))) return judge as string;
+	if (ctx.hasUI) ctx.ui.notify(`${file} names no known decision model as "judge": "provider/model"; the guards ask you instead.`, "warning");
+	return undefined;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -396,7 +413,8 @@ export default function (pi: ExtensionAPI) {
 		const [provider = "", ...id] = judge?.split("/") ?? [];
 		const model = judge && JUDGED.has(guard) && denials < JUDGE_DENIALS ? ctx.modelRegistry.findOfType("classifier", provider, id.join("/")) : undefined;
 		// The same command line can hold what only the user may allow.
-		if (!model || STRICT_RULES.some((rule) => rule.pattern.test(command)) || usesSudo(command) || commandMentionsRestricted(command)) return undefined;
+		const whole = revealed(command);
+		if (!model || STRICT_RULES.some((rule) => rule.pattern.test(whole)) || usesSudo(whole) || commandMentionsRestricted(whole)) return undefined;
 		const requests = ctx.sessionManager
 			.getBranch()
 			.flatMap((entry) => (entry.type === "message" && entry.message.role === "user" ? [entry.message.content] : []))
@@ -465,10 +483,8 @@ export default function (pi: ExtensionAPI) {
 	};
 	pi.on("session_start", (event, ctx) => {
 		openVault(ctx.sessionManager.getSessionId(), lastPlaceholder(JSON.stringify(ctx.sessionManager.getEntries())), event.reason === "fork");
-		judge = judgeName();
+		judge = judgeName(ctx);
 		restore(event, ctx);
-		if (judge && ctx.hasUI && !ctx.modelRegistry.findOfType("classifier", judge.slice(0, judge.indexOf("/")), judge.slice(judge.indexOf("/") + 1)))
-			ctx.ui.notify(`guards.json names ${judge}, which is no known decision model; the guards ask you instead.`, "warning");
 	});
 	pi.on("session_tree", restore);
 
@@ -504,7 +520,8 @@ export default function (pi: ExtensionAPI) {
 		if (halt) return { block: true, reason: `This script stopped at an earlier call. ${halt}` };
 		const input = event.input as Record<string, unknown>;
 		if (COMMAND_TOOLS[event.toolName] && typeof input.command === "string") {
-			const command = input.command;
+			const shown = input.command;
+			const command = revealed(shown);
 			const local = typeof input.host !== "string" || input.host.trim() === "";
 			const dir = typeof input.cwd === "string" ? sessionPath(ctx, input.cwd) : sessionDir(ctx);
 			if (local) {
@@ -518,28 +535,28 @@ export default function (pi: ExtensionAPI) {
 			const own = ownWork(ctx);
 			const blocked = commandGuard(command, dir, local ? own : undefined);
 			if (blocked) {
-				const verdict = await review(ctx, blocked, command);
+				const verdict = await review(ctx, blocked, shown);
 				if (!verdict.allowed) return refused(event, ctx, verdict, blocked.guidance);
 			}
 			if (usesSudo(command)) {
-				const verdict = await review(ctx, SUDO_GUARD, command);
+				const verdict = await review(ctx, SUDO_GUARD, shown);
 				if (!verdict.allowed) return refused(event, ctx, verdict, SUDO);
 			}
 			// A command on another host runs elsewhere, so a path in it is not a local folder.
 			if (!local) return;
 			const switching = switchViolation(command, dir);
 			if (switching && !inScratch(ctx, dir)) {
-				const verdict = await review(ctx, SWITCH_GUARD, command);
+				const verdict = await review(ctx, SWITCH_GUARD, shown);
 				if (!verdict.allowed) return refused(event, ctx, verdict, switching);
 			}
 			if (unsignedCommit(command, dir, own)) {
-				const verdict = await review(ctx, UNSIGNED_GUARD, command);
+				const verdict = await review(ctx, UNSIGNED_GUARD, shown);
 				if (!verdict.allowed) return refused(event, ctx, verdict, SIGNING);
 			}
 			const folder = commandMentionsRestricted(command) ?? (typeof input.cwd === "string" ? restrictedFolder(input.cwd, sessionDir(ctx)) : undefined);
 			if (folder && (!readableFolder(folder) || writesInto(command, folder))) {
 				const guard = folderGuard(folder);
-				const verdict = await review(ctx, guard, command);
+				const verdict = await review(ctx, guard, shown);
 				if (!verdict.allowed) return refused(event, ctx, verdict, guard.guidance);
 			}
 			return;

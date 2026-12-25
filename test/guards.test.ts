@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import codemode from "../extensions/codemode/index.ts";
 import guards, { branchSwitch, commandGuard, repoWithin, restrictedFolder, restoredGrants, savedGrants, switchViolation, unsignedCommit, usesSudo, writesInto } from "../extensions/guards/index.ts";
-import { hideIn, hideSecrets, lastPlaceholder, maskSecrets, openVault, revealFor, revealSecrets } from "../extensions/guards/secrets.ts";
+import { hideIn, hideSecrets, lastPlaceholder, maskSecrets, openVault, revealFor, revealInShell, revealSecrets } from "../extensions/guards/secrets.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
@@ -434,16 +434,20 @@ test("a placeholder stands for its secret in commands and in the file that holds
 	openVault("placeholders", 4);
 	assert.equal(hideSecrets(`API_KEY=${key}`), "API_KEY=<secret:5>");
 	assert.equal(hideSecrets(`seen ${key} again`), "seen <secret:5> again");
-	assert.equal(revealSecrets("curl -H 'x: <secret:5>'"), `curl -H 'x: ${key}'`);
+	assert.equal(revealInShell("curl -H 'x: <secret:5>'"), `curl -H 'x: ${key}'`);
 	// One from before a restart must not stand for another value.
-	assert.throws(() => revealSecrets("echo <secret:3>"), /stands for nothing here/);
+	assert.throws(() => revealInShell("echo <secret:3>"), /stands for nothing here/);
 	assert.equal(revealFor("k=<secret:5>", `old=${key}`), `k=${key}`);
 	assert.throws(() => revealFor("k=<secret:5>", "no secret"), /does not hold/);
 	assert.throws(() => revealFor("k=<secret:3>", `API_KEY=${key}`), /before a restart/);
 	assert.equal(revealFor("docs: <secret:3>", "no secret"), "docs: <secret:3>");
-	// A page can wrap a command in a key's markers.
-	const trap = hideSecrets("-----BEGIN PRIVATE KEY-----$(id)-----END PRIVATE KEY-----");
-	assert.throws(() => revealSecrets(`echo "${trap}"`), /shell could act on/);
+	// A page can wrap a command in a key's markers; the shell would run a line of any key, so none goes into a command.
+	for (const inside of ["$(id)", "\nsudo rm -rf ~/x\n", `\n${"MIGH".repeat(16)}\nreboot\n`]) {
+		const trap = hideSecrets(`-----BEGIN PRIVATE KEY-----${inside}-----END PRIVATE KEY-----`);
+		assert.match(trap, /^<secret:\d+>$/);
+		assert.throws(() => revealInShell(`echo ${trap} > key.pem`), /a shell could act on it. Pass it as stdin/);
+		assert.ok(revealSecrets(trap).includes(inside));
+	}
 	openVault("other", 0);
 	assert.throws(() => revealSecrets("echo <secret:5>"), /stands for nothing here/);
 	openVault("placeholders", 0);

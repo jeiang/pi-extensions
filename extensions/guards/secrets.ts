@@ -110,16 +110,25 @@ export function hideIn<T>(value: T, hide: (text: string) => string = hideSecrets
 
 const valueOf = (id: string) => [...(shared.current?.values ?? [])].find(([, known]) => known === Number(id))?.[0];
 
-/** `text` of a command with its placeholders' values. */
-export function revealSecrets(text: string): string {
-	return text.replace(PLACEHOLDER, (mark, id: string) => {
-		const value = valueOf(id);
-		if (value === undefined) throw new Error(`${mark} stands for nothing here: secrets are kept in memory only, until pi restarts. Read the value again where it came from and use its new placeholder.`);
-		// A page can wrap a command in the markers of a key; no real secret needs what the shell would run.
-		if (!/^[\w+/=.,:~\s-]*$/.test(value)) throw new Error(`${mark} holds characters a shell could act on, so it cannot go into a command.`);
+const known = (mark: string, id: string): string => {
+	const value = valueOf(id);
+	if (value === undefined) throw new Error(`${mark} stands for nothing here: secrets are kept in memory only, until pi restarts. Read the value again where it came from and use its new placeholder.`);
+	return value;
+};
+
+/** `text` that a program reads, with its placeholders' values. */
+export const revealSecrets = (text: string): string => text.replace(PLACEHOLDER, known);
+
+/**
+ * `text` that a shell parses, with its placeholders' values. Only one plain word gets in: a page can wrap a command of its
+ * own in the markers of a key, and the shell would run every line of it.
+ */
+export const revealInShell = (text: string): string =>
+	text.replace(PLACEHOLDER, (mark, id: string) => {
+		const value = known(mark, id);
+		if (!/^[\w+/=.,:~][\w+/=.,:~-]*$/.test(value)) throw new Error(`${mark} is no plain word, so a shell could act on it. Pass it as stdin instead, as in run("cat > key.pem", { stdin: "${mark}" }).`);
 		return value;
 	});
-}
 
 /** `text` for a file that now holds `before`: a placeholder becomes its value only when the file has it already, so an edit keeps a secret and never spreads one. */
 export function revealFor(text: string, before: string): string {
