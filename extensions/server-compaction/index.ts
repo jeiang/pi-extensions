@@ -213,15 +213,17 @@ export default function (pi: ExtensionAPI) {
 			const left = (sent?.at ?? 0) + ttl - Date.now();
 			if (left > IDLE_MARGIN_MS) return;
 			clearInterval(idle);
-			const last = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
-			const failed = last?.type === "message" && last.message.role === "assistant" && last.message.stopReason === "error";
-			// A Mac that slept until now finds the cache gone, and a usage limit would refuse this request too.
-			if (left < IDLE_MARGIN_MS / 2 || failed || sent?.payload.model !== ctx.model?.id) return;
+			// A Mac that slept until now finds the cache gone.
+			if (left < IDLE_MARGIN_MS / 2 || sent?.payload.model !== ctx.model?.id) return;
 			if (!ctx.isIdle() || ctx.hasPendingMessages() || (ctx.getContextUsage()?.tokens ?? 0) < IDLE_TOKENS) return;
 			ctx.compact({ onComplete: () => ctx.ui.notify("Compacted while idle, before the prompt cache expired.", "info") });
 		}, 60_000);
 	});
 
+	// A request that was refused, as for its length or a usage limit, would be refused again and has no cache entry.
+	pi.on("message_end", (event) => {
+		if (event.message.role === "assistant" && event.message.stopReason === "error") sent = undefined;
+	});
 	pi.on("before_provider_request", (event, ctx) => {
 		const previous = latestCheckpoint(ctx.sessionManager.getBranch());
 		const replayed = previous && replay(event.payload, previous.details.checkpoint, summaryText(previous.summary));
