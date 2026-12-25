@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -11,6 +11,8 @@ const OFF_MARKER = "atel.capture-off.v1";
 const ON_MARKER = "atel.capture-on.v1";
 const RECORDING = "● atel REC";
 const TIMEOUT_MS = 10_000;
+/** The length from which a text that only scripts got leaves the event for a file. */
+const LONG = 16_384;
 
 /** The agent directory: where settings and sessions live, and where the global switch lives. */
 export const agentDir = (env: NodeJS.ProcessEnv = process.env) => env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
@@ -73,6 +75,32 @@ export function ingest(event: Record<string, unknown>, where: { root: string; ex
 	return { argv, input: JSON.stringify(event) };
 }
 
+/**
+ * A tool's result with each long text in its `structuredContent` moved to a file named by its hash, so one that
+ * scripts read many times is stored once. `content` stays: the model saw it, and `atel action --output` prints it.
+ */
+export function fileLongText(result: any, root: string) {
+	if (!result?.structuredContent) return result;
+	const dir = join(dirname(databasePath(root)), "files");
+	const move = (_key: string, value: unknown) => {
+		if (typeof value !== "string" || value.length < LONG) return value;
+		const file = join(dir, createHash("sha256").update(value).digest("hex"));
+		try {
+			if (!existsSync(file)) {
+				mkdirSync(dir, { recursive: true });
+				const part = `${file}.${process.pid}`;
+				writeFileSync(part, value);
+				renameSync(part, file);
+			}
+		} catch {
+			// The event keeps a text that no file could take.
+			return value;
+		}
+		return { file, bytes: Buffer.byteLength(value) };
+	};
+	return { ...result, structuredContent: JSON.parse(JSON.stringify(result.structuredContent, move)) };
+}
+
 export default function atel(pi: ExtensionAPI) {
 	let execution = randomUUID();
 	let disabled = false;
@@ -88,7 +116,7 @@ export default function atel(pi: ExtensionAPI) {
 	function send(ctx: ExtensionContext, event: Record<string, unknown>): boolean {
 		const root = eventsRoot(ctx);
 		if (!root) return false;
-		const { argv, input } = ingest(event, {
+		const { argv, input } = ingest("result" in event ? { ...event, result: fileLongText(event.result, root) } : event, {
 			root,
 			execution,
 			session: ctx.sessionManager.getSessionId(),

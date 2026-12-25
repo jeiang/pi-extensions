@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import atel, { initArgs } from "../extensions/atel/index.ts";
+import atel, { fileLongText, initArgs } from "../extensions/atel/index.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
 const SEP = "\u001f";
@@ -124,6 +124,21 @@ test("records every event into the project's sessions directory", async () => {
 	const end = sent.find((call) => call.payload?.type === "tool_execution_end")!;
 	assert.equal(end.payload?.toolName, "ls");
 	assert.ok("result" in (end.payload ?? {}), "the tool result is captured with its call");
+});
+
+test("a long text that scripts got is stored once, whole, in the file its event names", () => {
+	const root = mkdtempSync(join(tmpdir(), "atel-"));
+	const text = "ünïcode line\n".repeat(2000);
+	const result = { content: [{ type: "text", text }], structuredContent: { text, lines: 2000 } };
+	const [first, second] = [fileLongText(result, root), fileLongText(result, root)];
+	const { file, bytes } = first.structuredContent.text;
+	assert.equal(readFileSync(file, "utf8"), text);
+	assert.equal(bytes, Buffer.byteLength(text));
+	assert.deepEqual(second, first);
+	assert.equal(readdirSync(join(root, ".atel", "files")).length, 1);
+	assert.deepEqual([first.content, first.structuredContent.lines], [result.content, 2000]);
+	writeFileSync(join(root, "blocked"), "");
+	assert.deepEqual(fileLongText(result, join(root, "blocked")), result, "without a file the event keeps the text");
 });
 
 test("without a store or the global switch, nothing is recorded or created", async () => {
