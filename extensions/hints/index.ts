@@ -115,10 +115,11 @@ export default function (pi: ExtensionAPI) {
 		const skill = pi.getCommands().find((command) => command.source === "skill" && command.name === `skill:${name}`);
 		if (!skill) return undefined;
 		reminded.add(name);
-		// A read, a /skill: expansion, and this reminder all leave the skill's path in the transcript; system messages list every skill.
+		// A listing shows the skill's path too, so look for its frontmatter, its /skill: block, or this reminder; system messages list every skill.
+		const seen = new RegExp(`---\\\\+n(2:)?name: \\W*${name}\\b|<skill name=\\W*${name}\\b|without the ${name} skill`);
 		const branch = ctx.sessionManager.getBranch();
 		const since = branch.findLastIndex((entry) => entry.type === "compaction") + 1;
-		const known = branch.slice(since).some((entry) => entry.type === "message" && (entry.message.role as string) !== "system" && JSON.stringify(entry.message).includes(`${name}/SKILL.md`));
+		const known = branch.slice(since).some((entry) => entry.type === "message" && (entry.message.role as string) !== "system" && seen.test(JSON.stringify(entry.message)));
 		return known ? undefined : `This session edits ${path.split("/").at(-1)} without the ${name} skill: read ${skill.sourceInfo.path} before the next edit.`;
 	};
 
