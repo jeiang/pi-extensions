@@ -2,9 +2,9 @@ import { type ChildProcess, spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { wakePending } from "../workspace/jobs.ts";
 
-/** How long a run keeps the Mac awake after its end: within it `retry` first tries a lost connection again, and a command in the background wakes the session. */
+/** How long the Mac stays awake after a run, for a command it left in the background: that one may also be a server that never ends. */
 const AFTER_MS = 10 * 60_000;
-/** `retry` keeps the Mac awake for a five-hour limit, not a weekly one, and as long again for a network that does not come back. */
+/** The Mac stays awake for a wait of `retry` that ends within this: a five-hour limit's, not a weekly one's. A lost network gets as long again to come back. */
 const WAIT_MAX_MS = 6 * 60 * 60_000;
 
 /** Keeps a Mac from going to sleep by itself while a run goes on, or work that will start the next one. The screen still sleeps. */
