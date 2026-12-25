@@ -17,7 +17,8 @@ const SESSIONS = 5;
 const HOST = /^[A-Za-z0-9_.@:[\]-]+$/;
 const OPTION = /^[A-Za-z][A-Za-z0-9]*$/;
 
-type SshParams = { options?: Record<string, string | number | boolean>; identity?: string; port?: number; agent_forward?: boolean };
+type SshParams = { options?: Record<string, string | number | boolean>; identity?: string; port?: number; agent_forward?: boolean; fresh?: boolean };
+export const freshParam = Type.Optional(Type.Boolean({ description: "Replace the shared connection to the host with a new one first, as after its reboot." }));
 
 const transferParams = Type.Object({
 	host: Type.String({ description: "Host, user@host, or a Host alias from ~/.ssh/config." }),
@@ -31,6 +32,7 @@ const transferParams = Type.Object({
 			identity: Type.Optional(Type.String()),
 			port: Type.Optional(Type.Number()),
 			agent_forward: Type.Optional(Type.Boolean()),
+			fresh: freshParam,
 		}),
 	),
 });
@@ -44,7 +46,7 @@ export function sshOptions(options: SshParams["options"] = {}): string[] {
 	const merged: Record<string, string> = { ...DEFAULT_OPTIONS };
 	for (const [key, value] of Object.entries(options)) {
 		if (!OPTION.test(key)) throw new Error(`Not an ssh option name: ${key}`);
-		if (OWNED.has(key.toLowerCase())) throw new Error(`${key} is managed by the ssh tool.`);
+		if (OWNED.has(key.toLowerCase())) throw new Error(`${key} is managed by the ssh tool; ssh: { fresh: true } replaces the shared connection.`);
 		if (REFUSED.has(key.toLowerCase())) throw new Error(`${key} runs local programs or replaces the command; use ProxyJump, or run() for local work.`);
 		merged[key] = typeof value === "boolean" ? (value ? "yes" : "no") : String(value);
 	}
@@ -92,21 +94,26 @@ export function registerSsh(pi: ExtensionAPI, env: () => Promise<NodeJS.ProcessE
 		return { key, path: `${socketDir}/${process.pid}-${key}` };
 	};
 
+	/** The arguments that send `verb` to the master at `path`. Without the user's config, whose `Match exec` lines can each open a connection to the host. */
+	const toMaster = (path: string, verb: "check" | "stop" | "exit", host: string) => ["-F", "none", "-o", `ControlPath=${path}`, "-O", verb, host];
+
 	/** Opens the master once; parallel calls wait for it, and a dead one is reopened. */
-	const ensureMaster = (host: string, opts: string[], { key, path }: ReturnType<typeof control>) => {
-		const ssh = async (args: string[]) => exec("ssh", ["-o", `ControlPath=${path}`, ...args], { env: await env() });
+	const ensureMaster = (host: string, opts: string[], { key, path }: ReturnType<typeof control>, fresh = false) => {
+		const ssh = async (args: string[]) => exec("ssh", args, { env: await env() });
 		const previous = masters.get(key)?.ready ?? Promise.resolve();
 		const ready = previous
 			.catch(() => undefined)
 			.then(async () => {
-				const alive = await ssh(["-O", "check", host]).then(
+				// A stopped master takes no new session and ends with the last one it has.
+				if (fresh) await Promise.all([...masters.values()].filter((master) => master.host === host).map((master) => ssh(toMaster(master.path, "stop", host)).catch(() => undefined)));
+				const alive = await ssh(toMaster(path, "check", host)).then(
 					() => true,
 					() => false,
 				);
 				if (alive) return;
 				mkdirSync(socketDir, { recursive: true, mode: 0o700 });
 				// Keepalives end a master whose connection died, so the next call opens a fresh one instead of hanging on it.
-				await ssh([...opts, "-o", "ControlMaster=yes", "-o", "ControlPersist=30m", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-fN", host]).catch((error: Error & { stderr?: string }) => {
+				await ssh(["-o", `ControlPath=${path}`, ...opts, "-o", "ControlMaster=yes", "-o", "ControlPersist=30m", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-fN", host]).catch((error: Error & { stderr?: string }) => {
 					throw new Error(`ssh to ${host} failed: ${(error.stderr ?? error.message).trim()}`);
 				});
 			});
@@ -118,7 +125,7 @@ export function registerSsh(pi: ExtensionAPI, env: () => Promise<NodeJS.ProcessE
 	pi.on("session_shutdown", () => {
 		for (const { path, host } of masters.values()) {
 			try {
-				execFileSync("ssh", ["-o", `ControlPath=${path}`, "-O", "exit", host], { stdio: "ignore", timeout: 2000 });
+				execFileSync("ssh", toMaster(path, "exit", host), { stdio: "ignore", timeout: 2000 });
 			} catch {
 				// The master exited already; ControlPersist ends any that did not.
 			}
@@ -135,7 +142,7 @@ export function registerSsh(pi: ExtensionAPI, env: () => Promise<NodeJS.ProcessE
 		const use = (change: number) => void inUse.set(chosen.key, (inUse.get(chosen.key) ?? 0) + change);
 		use(1);
 		const release = () => use(-1);
-		return ensureMaster(host, opts, chosen).then(
+		return ensureMaster(host, opts, chosen, ssh.fresh).then(
 			(path) => ({ opts, path, release }),
 			(error) => {
 				release();

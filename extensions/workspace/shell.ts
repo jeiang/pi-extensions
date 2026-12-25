@@ -18,6 +18,7 @@ import { editDistance } from "./distance.ts";
 import { maskSecrets } from "../guards/index.ts";
 import { afterTurn, endTurn, type JobState, type Task, type TrackedJob, jobInfo, onCompletion, registerJob, releaseJobs, startTurn, trackedJob, trackedJobs, workerStatus } from "./jobs.ts";
 import { watchNix } from "./nixwatch.ts";
+import { freshParam } from "./ssh.ts";
 import { clip } from "./subagent.ts";
 import { registerWakeRenderer, sendWake } from "./wake.ts";
 
@@ -133,6 +134,7 @@ const sshParams = Type.Object({
 	identity: Type.Optional(Type.String({ description: "Private key file (-i), for a host that is not in ~/.ssh/config." })),
 	port: Type.Optional(Type.Number({ description: "Remote port (-p)." })),
 	agent_forward: Type.Optional(Type.Boolean({ description: "Forward the local ssh agent (-A)." })),
+	fresh: freshParam,
 });
 
 const runParams = Type.Object({
