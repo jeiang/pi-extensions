@@ -69,7 +69,7 @@ export function readTextTool(dir: string): ToolDefinition<typeof readTextParams>
 		async execute(_id, input) {
 			const absolute = resolve(dir, input.path.replace(/^@/, ""));
 			const { size } = await stat(absolute);
-			if (size > MAX_TEXT_BYTES) throw new Error(`${input.path} is ${size} bytes, over 64 MiB; use read with ranges or offset/limit.`);
+			if (size > MAX_TEXT_BYTES) throw new Error(`${input.path} is ${size} bytes, over 64 MiB; filter it with rg or a bun script, or use read with ranges.`);
 			const text = (await readFile(absolute, "utf8")).replace(/\r\n?/g, "\n");
 			const lines = text === "" ? 0 : text.replace(/\n$/, "").split("\n").length;
 			// Scripts take the text from structuredContent; the content line keeps the transcript small.
