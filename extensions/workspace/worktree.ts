@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync, symlinkSync } from "node:fs";
-import { appendFile } from "node:fs/promises";
+import { constants, copyFileSync, existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { appendFile, copyFile, mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { direnvAllowed } from "./devshell.ts";
@@ -96,6 +96,29 @@ async function freePath(root: string, name: string, branchTaken: boolean): Promi
 	return { dir, path: join(root, ".worktrees", dir) };
 }
 
+/**
+ * `git worktree add` that clones the main checkout's files copy-on-write, so an unchanged file takes no space of its own.
+ * git hashes every clone, then writes the files that differ from `ref` or could not be cloned.
+ */
+async function addWorktree(root: string, path: string, ref: string, ...options: string[]) {
+	const [hook, tree = ""] = await Promise.all([tryGit(root, "hook", "list", "post-checkout"), tryGit(root, "ls-tree", "-r", "-z", ref)]);
+	// git runs post-checkout only after its own checkout.
+	const hooked = hook !== undefined;
+	await git(root, "worktree", "add", "--quiet", ...(hooked ? [] : ["--no-checkout"]), ...options, path, ref);
+	if (hooked) return;
+	try {
+		const files = tree.split("\0").flatMap((entry) => /^100\d+ blob \w+\t(.+)$/s.exec(entry)?.[1] ?? []);
+		await Promise.all([...new Set(files.map((file) => dirname(join(path, file))))].map((dir) => mkdir(dir, { recursive: true })));
+		// Without FORCE, Bun copies the bytes of small files.
+		await Promise.all(files.map((file) => copyFile(join(root, file), join(path, file), constants.COPYFILE_FICLONE_FORCE).catch(() => undefined)));
+		await git(path, "reset", "--quiet");
+		await git(path, "reset", "--hard", "--quiet", "--no-recurse-submodules");
+	} catch (error) {
+		await tryGit(root, "worktree", "remove", "--force", path);
+		throw error;
+	}
+}
+
 async function prepare(root: string, path: string) {
 	const hooks = join(root, ".pre-commit-config.yaml");
 	if (existsSync(hooks) && !existsSync(join(path, ".pre-commit-config.yaml"))) {
@@ -118,7 +141,7 @@ export async function createWorktree(root: string, name: string): Promise<Worktr
 	const { dir: branch, path } = await freePath(root, name, true);
 	await ignoreWorktrees(root, path);
 	const base = await baseRef(root);
-	await git(root, "worktree", "add", "--quiet", "-b", branch, path, base);
+	await addWorktree(root, path, base, "-b", branch);
 	await git(path, "branch", "--quiet", "--unset-upstream").catch(() => undefined);
 	await prepare(root, path);
 	const commit = await git(path, "rev-parse", "--short=12", "HEAD");
@@ -159,8 +182,8 @@ export async function enterWorktree(root: string, branch: string): Promise<Workt
 		throw new Error(`No branch ${branch} locally or on origin.`);
 	const { path } = await freePath(root, branch, false);
 	await ignoreWorktrees(root, path);
-	if (local) await git(root, "worktree", "add", "--quiet", path, branch);
-	else await git(root, "worktree", "add", "--quiet", "--track", "-b", branch, path, `origin/${branch}`);
+	if (local) await addWorktree(root, path, branch);
+	else await addWorktree(root, path, `origin/${branch}`, "--track", "-b", branch);
 	await prepare(root, path);
 	return { path, branch, base: local ? branch : `origin/${branch}`, commit: await git(path, "rev-parse", "--short=12", "HEAD") };
 }

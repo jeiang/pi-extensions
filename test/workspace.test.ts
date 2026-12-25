@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -126,6 +126,28 @@ test("a nested clone in the main checkout is neither blocked nor remapped; a sub
 	assert.equal(readFileSync(join(dir, "nested", "a.txt"), "utf8"), "a\n");
 	assert.equal(readFileSync(join(dir, "nested", "b.txt"), "utf8"), "b\n");
 	assert.match(toolResults(s)[0] ?? "", /worktree tool first/);
+});
+
+test("a new worktree holds the commit's files whatever the main checkout holds, and its edits stay out of main", async () => {
+	const dir = repo();
+	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+	const files = ["same", "edited", "gone", "replaced"];
+	for (const file of files) writeFileSync(join(dir, file), "base\n");
+	git(dir, "add", "-A");
+	git(dir, "commit", "-qm", "files");
+	// Same size and time: only the content tells this edit from the commit.
+	const { atime, mtime } = statSync(join(dir, "edited"));
+	writeFileSync(join(dir, "edited"), "main\n");
+	utimesSync(join(dir, "edited"), atime, mtime);
+	rmSync(join(dir, "gone"));
+	rmSync(join(dir, "replaced"));
+	mkdirSync(join(dir, "replaced"));
+	writeFileSync(join(dir, "replaced", "untracked"), "main\n");
+	const wt = await createWorktree(dir, "clean");
+	assert.deepEqual(files.map((file) => readFileSync(join(wt.path, file), "utf8")), files.map(() => "base\n"));
+	assert.equal(git(wt.path, "status", "--porcelain"), "");
+	writeFileSync(join(wt.path, "same"), "worktree\n");
+	assert.equal(readFileSync(join(dir, "same"), "utf8"), "base\n");
 });
 
 test("carry moves edited and new files out of the main checkout into the worktree", async () => {
