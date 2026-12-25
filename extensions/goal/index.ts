@@ -8,6 +8,9 @@ const CONTEXT = "goal-mode-context";
 const COMPLETE = "goal-complete";
 const CONTINUATION = "goal-continuation";
 const TOOL = "goal";
+const KEEP_ON = "Keep trying";
+const ACCEPT = "Accept it as it stands";
+const PAUSE = "Pause the goal";
 /** The plan extension's session entry, whose last one on the branch says whether plan mode is on. */
 const PLAN_ENTRY = "plan";
 
@@ -21,6 +24,8 @@ type Status = "active" | "paused" | "complete";
 
 interface GoalState {
 	objective: string;
+	/** The command that has to pass before the goal counts as complete. */
+	check?: string;
 	status: Status;
 	/** Continuations the harness has sent for this goal. */
 	turns: number;
@@ -32,6 +37,17 @@ interface GoalState {
 interface Completion {
 	objective: string;
 	summary: string;
+	/** The check that passed. */
+	check?: string;
+}
+
+/** The objective in the arguments of /goal, and the command after `--check`, quoted unless it is one word. */
+export function parseGoal(args: string): { objective: string; check?: string } {
+	const found = /(?:^|\s)--check(?:=|\s+)(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))/.exec(args);
+	if (!found) return { objective: args.trim() };
+	const check = found[1]?.replace(/\\(["\\])/g, "$1") ?? found[2] ?? found[3];
+	const around = [args.slice(0, found.index), args.slice(found.index + found[0].length)].map((part) => part.trim());
+	return { objective: around.filter(Boolean).join(" "), check };
 }
 
 function goalPrompt(state: GoalState, continuation: boolean, budget?: string): string {
@@ -39,13 +55,14 @@ function goalPrompt(state: GoalState, continuation: boolean, budget?: string): s
 		? `[GOAL MODE] Continuation ${state.turns}: the previous response did not finish the goal.`
 		: "[GOAL MODE] You are working autonomously until the goal is done.";
 	return `${opening}
-Goal: ${state.objective}
+Goal: ${state.objective}${state.check ? `\nCheck: \`${state.check}\` has to exit with 0. It runs when you call complete, and the goal is done only when it passes.` : ""}
 
 Your response does not end the run: the harness sends the next request when you stop, until you call ${TOOL}({op:"complete"}). The user can still stop you with Esc or /goal.
 
 - Do the next unfinished piece of work now and completely: code, tests, and the checks that prove it. Then the next one. Do not report progress and wait for permission.
 - Never end a response with a summary of what you would do next, options, a recommendation, or a "Needs you" section. A response that only reports is wasted; the run continues anyway.
-- If you genuinely need the user's decision, call the questionnaire tool: it waits for the answer and you continue afterwards. A question in prose does not stop the run.
+- If you genuinely need the user's decision, call the questionnaire tool, with a default for each question whose answer can be undone, so the run goes on without one. A question in prose does not stop the run.
+- If the goal cannot be reached, call ${TOOL}({op:"impossible", summary}) with what you tried and what stands in the way. It pauses the goal and asks the user. Hard or slow is not impossible.
 - Keep the plan file or todo list current as you go. The goal outlives compaction and a session restart, and that file is what you read next.
 ${budget ? `- Context: ${budget}. It is never a reason to stop; compaction handles it.` : ""}
 ${state.lastStop && continuation ? `- Your last response ended with: "${state.lastStop}". That is not a stop: finish it yourself, or ask with the questionnaire tool when only the user can decide.` : ""}
@@ -73,7 +90,7 @@ function lastLines(ctx: ExtensionContext): string | undefined {
 /** The completion reads like an assistant message, not the tinted box pi gives custom messages and compactions. */
 function completionCard(data: Completion, theme: Theme) {
 	const card = new Container();
-	card.addChild(new Text(`${theme.fg("accent", theme.bold("Goal complete"))} ${theme.fg("muted", data.objective)}`, 1, 0));
+	card.addChild(new Text(`${theme.fg("accent", theme.bold("Goal complete"))} ${theme.fg("muted", data.objective)}${data.check ? theme.fg("success", `  ✓ ${data.check}`) : ""}`, 1, 0));
 	card.addChild(new Spacer(1));
 	card.addChild(new Markdown(data.summary, 1, 0, getMarkdownTheme()));
 	return card;
@@ -106,32 +123,55 @@ export default function (pi: ExtensionAPI) {
 		description:
 			"Read the goal this session is working toward, or finish it once every part is done and checked. Goal mode continues the run after every response until this call.",
 		parameters: Type.Object({
-			op: Type.String({ enum: ["get", "complete"], description: "get reads the goal; complete ends goal mode." }),
+			op: Type.String({ enum: ["get", "complete", "impossible"], description: "get reads the goal; complete runs the goal's check, if it has one, and ends goal mode; impossible pauses the goal and asks the user." }),
 			summary: Type.Optional(
-				Type.String({ description: "For complete: what is finished, and where each part of the goal is checked; it is shown to the user as the final report." }),
+				Type.String({ description: "For complete: what is finished, and where each part of the goal is checked; it is shown to the user as the final report. For impossible: what you tried and what stands in the way." }),
 			),
 		}),
 		defaultActive: false,
-		async execute(_id, params, _signal, _onUpdate, ctx) {
+		// The check and the user can both take longer than a script's deadline.
+		exposure: "model-only",
+		async execute(_id, params, signal, onUpdate, ctx) {
 			if (!state) throw new Error("No goal is active. The user starts one with /goal <objective>.");
-			if (params.op !== "complete") {
+			const { objective, check } = state;
+			if (params.op !== "complete" && params.op !== "impossible") {
 				return {
 					content: [
 						{
 							type: "text",
-							text: `Goal: ${state.objective}\nStatus: ${state.status}\nContinuations so far: ${state.turns}`,
+							text: `Goal: ${objective}${check ? `\nCheck: ${check}` : ""}\nStatus: ${state.status}\nContinuations so far: ${state.turns}`,
 						},
 					],
 					details: {},
 				};
 			}
 			const summary = params.summary?.trim();
-			if (!summary) throw new Error("complete needs a summary of what is finished and where it is checked.");
-			const objective = state.objective;
-			save({ ...state, status: "complete" }, ctx);
-			pi.appendEntry<Completion>(COMPLETE, { objective, summary });
-			ctx.ui.notify("Goal complete", "info");
-			return { content: [{ type: "text", text: `Goal complete: ${summary}` }], details: { summary }, terminate: true };
+			if (!summary) throw new Error(`${params.op} needs a summary of ${params.op === "complete" ? "what is finished and where it is checked" : "what you tried and what stands in the way"}.`);
+			const finish = (text: string, passed?: string) => {
+				save({ ...state!, status: "complete" }, ctx);
+				pi.appendEntry<Completion>(COMPLETE, { objective, summary, ...(passed ? { check: passed } : {}) });
+				ctx.ui.notify("Goal complete", "info");
+				return { content: [{ type: "text" as const, text }], details: { summary }, terminate: true };
+			};
+			if (params.op === "impossible") {
+				const choice = ctx.hasUI
+					? await ctx.ui.select(`The agent says this goal cannot be reached: ${objective}${check ? ` (check: ${check})` : ""}\n\n${summary}`, [KEEP_ON, ACCEPT, PAUSE], { signal })
+					: undefined;
+				if (choice === KEEP_ON) return { content: [{ type: "text", text: "The user wants you to keep trying. Look for another way; the goal stays as it is." }], details: {} };
+				if (choice === ACCEPT) return finish(`The user accepts the goal as it stands: ${summary}`);
+				save({ ...state, status: "paused" }, ctx);
+				return { content: [{ type: "text", text: "The goal is paused; the user takes it up with /goal." }], details: {}, terminate: true };
+			}
+			if (check) {
+				const { result } = await ctx.executeTool("run", { command: check, until: "exit", tail: 40 }, { signal, onUpdate: (update) => onUpdate?.({ content: update.content, details: {} }) });
+				const { exit_code: code } = (result.structuredContent ?? {}) as { exit_code?: number | null };
+				signal?.throwIfAborted();
+				if (code !== 0) {
+					const output = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+					throw new Error(`The goal is not done: its check \`${check}\` ${typeof code === "number" ? `exited with ${code}` : "did not finish"}.\n${output}`);
+				}
+			}
+			return finish(`Goal complete: ${summary}`, check);
 		},
 	});
 
@@ -140,9 +180,10 @@ export default function (pi: ExtensionAPI) {
 
 	pi.registerCommand(ENTRY, {
 		description:
-			"Work autonomously until an objective is done: /goal <objective> starts, /goal pauses or resumes, /goal off clears",
+			'Work autonomously until an objective is done: /goal <objective> [--check "<command that has to pass>"] starts, /goal pauses or resumes, /goal off clears',
 		handler: async (args, ctx) => {
 			const text = args.trim();
+			const { objective, check } = parseGoal(text);
 			if (text === "off") {
 				if (!state) {
 					ctx.ui.notify("No goal to clear.", "info");
@@ -154,7 +195,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (!text) {
 				if (!state) {
-					ctx.ui.notify("No goal. Start one with /goal <objective>.", "info");
+					ctx.ui.notify('No goal. Start one with /goal <objective>, and --check "<command>" for one that decides when it is done.', "info");
 					return;
 				}
 				if (state.status === "paused") {
@@ -176,9 +217,13 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify("Plan mode is on and blocks the edits a goal needs. Approve the plan or leave plan mode with /plan, then /goal.", "warning");
 				return;
 			}
-			save({ objective: text, status: "active", turns: 0 }, ctx);
-			ctx.ui.notify(`Goal: ${text}`, "info");
-			pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "steer" });
+			if (!objective) {
+				ctx.ui.notify("The goal needs an objective beside its check.", "warning");
+				return;
+			}
+			save({ objective, ...(check ? { check } : {}), status: "active", turns: 0 }, ctx);
+			ctx.ui.notify(`Goal: ${objective}${check ? `, done when ${check} passes` : ""}`, "info");
+			pi.sendUserMessage(objective, ctx.isIdle() ? undefined : { deliverAs: "steer" });
 		},
 	});
 
