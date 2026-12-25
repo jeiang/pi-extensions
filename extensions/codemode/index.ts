@@ -13,7 +13,7 @@ import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
 
 /** A script with no `timeout_ms` gets this deadline; the runner kills it, so a stuck script cannot hold a worker. */
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
-/** The deadline of a script that waits: past pr_watch's hour, so the wait's own timeout returns its result before the script dies. */
+/** The deadline of a script that waits or runs in the background: past pr_watch's hour, so the wait's own timeout returns its result before the script dies. */
 const WAIT_TIMEOUT_MS = 65 * 60_000;
 /** pi's default of two workers lets background scripts that wait on long jobs starve the foreground. */
 const WORKERS = "4";
@@ -67,8 +67,8 @@ function helpers(callable: string[]): string {
 - tools.<tool>.<op>(args) calls a tool that takes an op or action: tools.github.pr_view({ pr: "12" }) is tools.github({ op: "pr_view", pr: "12" }).
 - settle(promises) → successful values unchanged; rejected calls become {ok:false, error}, whose output, text, and lines read as empty and stderr as the error. Check exit_code or status for operational failures. mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 - The sandbox declares ${HELPER_NAMES.slice(0, -1).join(", ")}, and ${HELPER_NAMES.at(-1)}: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
-A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it calls github.ship, pr_watch, run_watch, a job wait, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
-A first line \`// @background\` runs the whole script in the background: the call returns at once and you are woken with its output. A script that has only waited for two minutes (sleep, job waits, CI watches, a subagent) moves there by itself. One of ${workerStatus().limit} workers is reserved for foreground work; excess background scripts are refused. For CI use the watch’s background: true instead.
+A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it runs in the background or calls github.ship, pr_watch, run_watch, a job wait, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
+A line \`// @background\` at the top, before or after the options, runs the whole script in the background: the call returns at once and you are woken with its output. A script without its own \`timeout_ms\` that has only waited for two minutes (sleep, job waits, CI watches, a subagent) moves there by itself. One of ${workerStatus().limit} workers is reserved for foreground work; excess background scripts are refused. For CI use the watch’s background: true instead.
 
 The script is the program; a command runs one external program:
 - One program per run(). Independent commands go in separate calls under settle(), so each keeps its own exit code and output and one failure does not hide the rest.
@@ -105,17 +105,29 @@ export function opMethods(list: { name: string; parameters?: unknown }[]): strin
 		.join(" ");
 }
 
+const optionsLine = (code: string) => /^[ \t]*\/\/ @options:[^\n]*/.exec(code)?.[0] ?? "";
+
+/**
+ * The script without the blank lines some models put above it, which hide its options from pi, and without its
+ * `// @background` line, which may stand before or after the options. `removed` counts the lines taken off.
+ */
+export function scriptHead(source: string): { code: string; background: boolean; removed: number } {
+	const trimmed = source.replace(/^(?:[ \t\r]*\n)+/, "");
+	const code = trimmed.replace(/^([ \t]*\/\/ @options:[^\n]*\n)?[ \t]*\/\/ @background[^\n]*(?:\n|$)/, "$1");
+	return { code, background: code !== trimmed, removed: source.split("\n").length - code.split("\n").length };
+}
+
 /** The script with one options line carrying the default deadline, and the prelude around it. */
-export function withPrelude(code: string, spill = "", methods = "", scratch = ""): string {
-	const line = /^[ \t]*\/\/ @options:[^\n]*/.exec(code)?.[0] ?? "";
+export function withPrelude(code: string, spill = "", methods = "", scratch = "", background = false): string {
+	const line = optionsLine(code);
 	const body = code.slice(line.length).replace(/^\n/, "");
 	const fields = optionsFields(line);
-	const options = fields && !("timeout_ms" in fields) ? `// @options: ${JSON.stringify({ ...fields, timeout_ms: WAITS.test(body) ? WAIT_TIMEOUT_MS : DEFAULT_TIMEOUT_MS })}` : line;
+	const options = fields && !("timeout_ms" in fields) ? `// @options: ${JSON.stringify({ ...fields, timeout_ms: background || WAITS.test(body) ? WAIT_TIMEOUT_MS : DEFAULT_TIMEOUT_MS })}` : line;
 	return `${options ? `${options}\n` : ""}${prelude(spill, scratch)} ${methods} {${body}\n}`;
 }
 
-/** `text` with a failed script's line numbers as the model wrote them: `withPrelude` puts its own options line above a script without one. */
-const ownLines = (text: string, code: string) => (/^[ \t]*\/\/ @options:/.test(code) ? text : text.replace(/\bcodemode\.js:(\d+)/g, (_all, line) => `codemode.js:${Math.max(1, Number(line) - 1)}`));
+/** `text` with a failed script's line numbers as the model wrote them: `scriptHead` takes lines off the top, and `withPrelude` puts its own options line above a script without one. */
+const ownLines = (text: string, code: string, removed: number) => text.replace(/\bcodemode\.js:(\d+)/g, (_all, line) => `codemode.js:${Math.max(1, Number(line) + removed - (optionsLine(code) ? 0 : 1))}`);
 
 /** The fields of an options line, or undefined when it is absent or not the object pi parses; pi reports that error itself. */
 function optionsFields(line: string): Record<string, unknown> | undefined {
@@ -194,10 +206,9 @@ export default function (pi: ExtensionAPI) {
 			: undefined,
 		execute: async (id, params: { code: string }, signal, onUpdate, ctx) => {
 			const owner = ctx.sessionManager.getSessionId();
-			const background = /^\/\/ @background[^\n]*\n/.exec(params.code);
-			const code = background ? params.code.slice(background[0].length) : params.code;
+			const { code, background, removed } = scriptHead(params.code);
 			// A script that returns a read image part would inline its base64 into the result; the note keeps the tokens for the work.
-			const shown = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? { ...part, text: elideImages(result.isError ? ownLines(part.text, code) : part.text) } : part));
+			const shown = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? { ...part, text: elideImages(result.isError ? ownLines(part.text, code, removed) : part.text) } : part));
 			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => shown(result).map((part) => (part.type === "text" ? part.text : "")).join("");
 			const cwd = sessionDir(ctx);
 			const report = (running: ReturnType<typeof original.execute>, script: Script, kill: () => void) => {
@@ -224,7 +235,9 @@ export default function (pi: ExtensionAPI) {
 					}, ctx));
 					const tracked = scripts.track(id, running);
 					script = tracked;
-					unwatch = scripts.watch(id, tracked, ctx, () => {
+					// A script that sets its own deadline means to wait that long.
+					const deadline = "timeout_ms" in (optionsFields(optionsLine(code)) ?? {});
+					unwatch = scripts.watch(id, tracked, ctx, deadline ? undefined : () => {
 						waited = doing(tracked);
 						detach();
 					});
@@ -239,7 +252,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			// A background script outlives its tool call, so only session shutdown or a job kill cancels it.
 			const own = new AbortController();
-			const script = runScript(true, async () => original.execute(id, { code: withPrelude(code, spill, methods, scratch) }, AbortSignal.any([own.signal, shutdown.signal]), undefined, ctx));
+			const script = runScript(true, async () => original.execute(id, { code: withPrelude(code, spill, methods, scratch, true) }, AbortSignal.any([own.signal, shutdown.signal]), undefined, ctx));
 			inBackground(id, script);
 			report(script, scripts.track(id, script), () => own.abort());
 			return { content: [{ type: "text", text: `Started script ${id} in the background; you are woken with its result, or job waits on it as ${id}.` }], details: undefined, structuredContent: { job: id, status: "running" } };
