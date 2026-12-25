@@ -50,12 +50,16 @@ const SUDO_FAILS_FAST = 'sudo() { command sudo -n "$@"; }';
 
 /**
  * The command as the shell runs it: stderr appended to its own file, so stdout alone stays parseable, under a pty when asked.
- * `stdinFile` feeds its standard input; without a pty, a bare `sudo` fails at once instead of waiting for a password.
+ * `stdinFile` feeds its standard input, or with `typed` its terminal, so the command still sees one; without a pty, a bare
+ * `sudo` fails at once instead of waiting for a password.
  */
-export function jobCommand(command: string, errFile: string, tty: boolean, pidFile?: string, stdinFile?: string): string {
+export function jobCommand(command: string, errFile: string, tty: boolean, pidFile?: string, stdinFile?: string, typed = false): string {
 	const body = tty ? command : `${SUDO_FAILS_FAST}\n${command}`;
-	const wrapped = `{ ${body}\n} 2>> ${quotePath(errFile)}${stdinFile ? ` < ${quotePath(stdinFile)}` : ""}`;
-	return tty ? ttyCommand(wrapped, undefined, pidFile) : wrapped;
+	const wrapped = `{ ${body}\n} 2>> ${quotePath(errFile)}`;
+	if (!tty) return stdinFile ? `${wrapped} < ${quotePath(stdinFile)}` : wrapped;
+	// script(1) types its own stdin into the terminal, but macOS's refuses a named pipe there.
+	if (stdinFile && typed) return `${ttyCommand(wrapped, undefined, pidFile)} < <(exec cat ${quotePath(stdinFile)} 2>/dev/null)`;
+	return ttyCommand(stdinFile ? `${wrapped} < ${quotePath(stdinFile)}` : wrapped, undefined, pidFile);
 }
 /**
  * A command for a host that records its shell's pid, so a kill can end its ssh session's process group:
@@ -112,7 +116,7 @@ const cwdParam = Type.Optional(
 const ttyParam = Type.Optional(
 	Type.Boolean({
 		description:
-			"Run under a pty, so a program that checks for a terminal works (`sudo` can prompt, progress output renders). stdout and stdin are the terminal, with line endings normalized; stderr stays apart, and the log holds both.",
+			"Run under a pty, so a program that checks for a terminal works (`sudo` can prompt, progress output renders). stdout and stdin are the terminal (text passed as stdin still comes from a file), with line endings normalized; stderr stays apart, and the log holds both.",
 	}),
 );
 
@@ -411,7 +415,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		const nix = start.remote ? undefined : watchNix(clip(label, 60), cwd, env);
 		const job: Job = { owner, kind: "command", id, label, log, kill: () => stop(job, "killed by job kill"), cwd, started: Date.now(), status: "running", controller, cursor: 0, errFile, errCursor: 0, listeners, pidFile, remoteStop: start.remoteStop, done: Promise.resolve(), stdin: stdinFd };
 		job.done = ops
-			.exec(jobCommand(command, errFile, tty, pidFile, stdinFile), cwd, {
+			.exec(jobCommand(command, errFile, tty, pidFile, stdinFile, start.interactive), cwd, {
 				signal: controller.signal,
 				env: { ...env, PYTHONUNBUFFERED: "1", ...nix?.env },
 				onData: (data) => {
@@ -615,7 +619,7 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		async execute(_id, input: RunParams, signal, onUpdate, ctx) {
 			if (input.host !== undefined && !input.host.trim()) throw new Error("host is empty; leave it out to run locally.");
 			if (input.ssh && !input.host) throw new Error("ssh options need a host.");
-			if (input.host && input.devshell) throw new Error("devshell applies to local commands; a host runs its own shell.");
+			if (input.host && input.devshell && input.devshell !== "none") throw new Error("devshell applies to local commands; a host runs its own shell.");
 			// A run on a host records its remote pid in a file named for this job, so stop can end it there.
 			const remotePid = input.host ? `/tmp/pi-run-${randomBytes(8).toString("hex")}` : undefined;
 			const remote = remotePid
