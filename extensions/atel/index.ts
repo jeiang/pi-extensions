@@ -83,7 +83,8 @@ export function fileLongText(result: any, root: string) {
 	if (!result?.structuredContent) return result;
 	const dir = join(dirname(databasePath(root)), "files");
 	const move = (_key: string, value: unknown) => {
-		if (typeof value !== "string" || value.length < LONG) return value;
+		// UTF-8 has no form for half a surrogate pair, so a file could not hold such a text unchanged.
+		if (typeof value !== "string" || value.length < LONG || !value.isWellFormed()) return value;
 		const file = join(dir, createHash("sha256").update(value).digest("hex"));
 		try {
 			if (!existsSync(file)) {

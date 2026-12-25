@@ -137,6 +137,8 @@ test("a long text that scripts got is stored once, whole, in the file its event 
 	assert.deepEqual(second, first);
 	assert.equal(readdirSync(join(root, ".atel", "files")).length, 1);
 	assert.deepEqual([first.content, first.structuredContent.lines], [result.content, 2000]);
+	const cut = { structuredContent: { text: `${text}\ud83d` } };
+	assert.deepEqual(fileLongText(cut, root), cut, "a text that UTF-8 would change stays in the event");
 	writeFileSync(join(root, "blocked"), "");
 	assert.deepEqual(fileLongText(result, join(root, "blocked")), result, "without a file the event keeps the text");
 });
