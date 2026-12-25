@@ -129,6 +129,14 @@ export function withPrelude(code: string, spill = "", methods = "", scratch = ""
 /** `text` with a failed script's line numbers as the model wrote them: `scriptHead` takes lines off the top, and `withPrelude` puts its own options line above a script without one. */
 const ownLines = (text: string, code: string, removed: number) => text.replace(/\bcodemode\.js:(\d+)/g, (_all, line) => `codemode.js:${Math.max(1, Number(line) + removed - (optionsLine(code) ? 0 : 1))}`);
 
+/** `text` with pi's list of the calls a failed script made as one count per call and outcome: a script can make thousands. */
+export const countCalls = (text: string) =>
+	text.replace(/^(Tool calls made before the failure \(they are not undone\): )(.+)$/m, (_all, head: string, list: string) => {
+		const counts = new Map<string, number>();
+		for (const call of list.split(", ")) counts.set(call, (counts.get(call) ?? 0) + 1);
+		return head + [...counts].map(([call, count]) => (count > 1 ? `${count} × ${call}` : call)).join(", ");
+	});
+
 /** The fields of an options line, or undefined when it is absent or not the object pi parses; pi reports that error itself. */
 function optionsFields(line: string): Record<string, unknown> | undefined {
 	if (!line) return {};
@@ -208,7 +216,7 @@ export default function (pi: ExtensionAPI) {
 			const owner = ctx.sessionManager.getSessionId();
 			const { code, background, removed } = scriptHead(params.code);
 			// A script that returns a read image part would inline its base64 into the result; the note keeps the tokens for the work.
-			const shown = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? { ...part, text: elideImages(result.isError ? ownLines(part.text, code, removed) : part.text) } : part));
+			const shown = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? { ...part, text: elideImages(result.isError ? countCalls(ownLines(part.text, code, removed)) : part.text) } : part));
 			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => shown(result).map((part) => (part.type === "text" ? part.text : "")).join("");
 			const cwd = sessionDir(ctx);
 			const report = (running: ReturnType<typeof original.execute>, script: Script, kill: () => void) => {
