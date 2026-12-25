@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { wakePending } from "../workspace/jobs.ts";
 
 /** How long the Mac stays awake after a run, for a command it left in the background: that one may also be a server that never ends. */
@@ -24,11 +24,11 @@ export default function (pi: ExtensionAPI) {
 		caffeinate = undefined;
 	};
 
-	const releaseLater = (ctx: ExtensionContext) => {
+	const releaseLater = (session: string) => {
 		clearTimeout(check);
 		check = setTimeout(() => {
 			const waits = retryAt !== undefined && Math.abs(retryAt - Date.now()) < WAIT_MAX_MS;
-			if (waits || wakePending(ctx.sessionManager.getSessionId())) releaseLater(ctx);
+			if (waits || wakePending(session)) releaseLater(session);
 			else release();
 		}, AFTER_MS);
 		check.unref();
@@ -46,6 +46,6 @@ export default function (pi: ExtensionAPI) {
 		});
 		caffeinate = child;
 	});
-	pi.on("agent_settled", (_event, ctx) => releaseLater(ctx));
+	pi.on("agent_settled", (_event, ctx) => releaseLater(ctx.sessionManager.getSessionId()));
 	pi.on("session_shutdown", release);
 }
