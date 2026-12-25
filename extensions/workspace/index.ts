@@ -138,7 +138,7 @@ export default function (pi: ExtensionAPI) {
 		const home = own.DIRENV_DIR?.replace(/^-/, "");
 		if (home && name !== "none" && (dir === home || dir.startsWith(`${home}/`))) return applyEnv(own, devshell);
 		const base = withoutDirenv(own);
-		const launched = base.IN_NIX_SHELL && (name === "none" || (devshell && findRoot(sessionCwd) !== devshell.root)) ? await devshellOf(sessionCwd) : undefined;
+		const launched = base.IN_NIX_SHELL && (name === "none" || findRoot(dir) !== findRoot(sessionCwd)) ? await devshellOf(sessionCwd) : undefined;
 		return applyEnv(base, devshell, launched);
 	};
 	/** Why `dir`'s devshell lacks a program: it failed to load, or a Nix file changed since, and then the next command loads it again. */
