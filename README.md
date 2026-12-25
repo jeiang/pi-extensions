@@ -47,7 +47,7 @@ change in one commit: `prompts/AGENTS.md` (the global instructions),
 |---|---|
 | `papercut-review` | Clusters the open `papercut` reports, verifies each against the code and its transcript, fixes the approved ones, and records the fixes. |
 | `session-review` | Measures how agents used the harness over a period: `scripts/extract.ts` reduces the transcripts to one line per session, and `scripts/report.ts` counts commands that earn a hint by model and week (with the rules of `extensions/hints/rules.ts`, and before and after a date), script failures by class, failed calls by tool, waits, cost and cache re-writes, and what the user had to type. |
-| `nixos-change-validation`, `devshell-preflight` | Replace the shared skills of the same names with versions that use this harness's `nix` tool and automatic devshell. |
+| `nixos-change-validation` | Replaces the shared skill of the same name with a version that uses this harness's `nix` tool and automatic devshell. |
 
 | Template | Does |
 |---|---|
