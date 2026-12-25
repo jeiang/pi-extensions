@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Usage } from "@earendil-works/pi-ai";
+import { isRetryableAssistantError, type Usage } from "@earendil-works/pi-ai";
 import { type AgentToolResult, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { readSteps, renderSteps, todoFile } from "../plan/todo.ts";
@@ -20,6 +20,10 @@ const DEFAULT_TIMEOUT_S = 30 * 60;
 const STDERR_TAIL_LINES = 20;
 /** Provider refusals that another model can answer immediately. */
 const PROVIDER_LIMIT = /usage.?limit|usage is used up|rate.?limit|too many requests|quota|resource.?exhausted|budget.?exhausted/i;
+/** Waits before a child whose connection outlasted pi's own retries starts again. */
+const RECONNECT_S = [30, 60, 120];
+/** How long before its timeout a child is told to answer; a shorter timeout gives it a quarter. */
+const WRAP_UP_S = 5 * 60;
 
 export interface Agent {
 	name: string;
@@ -225,6 +229,15 @@ interface RunHooks {
 	pane?: { trusted: boolean };
 }
 
+interface Outcome {
+	text: string;
+	failed: boolean;
+	usage?: Usage;
+	rateLimited?: boolean;
+	/** The connection or the provider failed, so the same request can work later. */
+	dropped?: boolean;
+}
+
 export interface SubagentOptions {
 	cwd: () => string;
 	env: (cwd: string) => Promise<NodeJS.ProcessEnv>;
@@ -293,9 +306,9 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		signal: AbortSignal | undefined,
 		hooks: RunHooks = {},
 		timeout = timeoutSeconds,
-	): Promise<{ text: string; failed: boolean; usage?: Usage; rateLimited?: boolean }> => {
+	): Promise<Outcome> => {
 		const cwd = options.cwd();
-		const waiting: { agent: string; messages: string[]; inbox?: string } = { agent: agent.name, messages: [] };
+		const waiting: { agent: string; messages: string[]; inbox?: string } = queued.get(session) ?? { agent: agent.name, messages: [] };
 		queued.set(session, waiting);
 		try {
 			await acquire(signal);
@@ -305,6 +318,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		}
 		const id = `sub${next++}`;
 		let timer: NodeJS.Timeout | undefined;
+		let warning: NodeJS.Timeout | undefined;
 		let watch: NodeJS.Timeout | undefined;
 		let stopFollowing: (() => void) | undefined;
 		let pane: Pane | undefined;
@@ -415,6 +429,11 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					record.progress.push(`${agent.name}: no result after ${elapsed(timeout * 1000)}; stopping`);
 					kill();
 				}, timeout * 1000);
+				const left = Math.min(WRAP_UP_S, timeout / 4);
+				if (link)
+					warning = setTimeout(() => {
+						appendLine(inboxFile(link), { text: `You are stopped in ${elapsed(left * 1000)}. Stop inspecting and give your final answer now from what you have, naming what you did not reach.` });
+					}, (timeout - left) * 1000);
 			}
 
 			const exit = await Promise.race([exited.promise, settled.promise]);
@@ -445,9 +464,11 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				.filter(Boolean)
 				.join("\n");
 			remember(session, { agent: agent.name, answer: text, failed: true, partial: partial || undefined });
-			return { text, failed: true, usage, rateLimited: PROVIDER_LIMIT.test(error) };
+			const dropped = stop === "error" && isRetryableAssistantError({ role: "assistant", stopReason: "error", errorMessage: error } as Parameters<typeof isRetryableAssistantError>[0]);
+			return { text, failed: true, usage, rateLimited: PROVIDER_LIMIT.test(error), dropped };
 		} finally {
 			clearTimeout(timer);
+			clearTimeout(warning);
 			clearInterval(watch);
 			stopFollowing?.();
 			void pane?.close();
@@ -485,7 +506,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		return out.slice(0, 4);
 	};
 
-	/** Runs one child, retrying on the next model when its provider refuses the request. */
+	/** Runs one child, retrying on the next model when its provider refuses the request, and on its own once a lost connection had time to return. */
 	const runWithFallback = async (
 		ctx: ExtensionContext,
 		agent: Agent,
@@ -495,7 +516,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		signal: AbortSignal | undefined,
 		hooks: RunHooks = {},
 		timeout = timeoutSeconds,
-	): Promise<{ text: string; failed: boolean; usage?: Usage; rateLimited?: boolean }> => {
+	): Promise<Outcome> => {
 		const models = fallbacks(ctx, agent);
 		let current = agent;
 		const own = agent.model ? parseModelSpec(agent.model) : undefined;
@@ -507,19 +528,32 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			current = onModel(agent, next);
 		}
 		let prompt = task;
-		let last: { text: string; failed: boolean; usage?: Usage; rateLimited?: boolean } | undefined;
 		let usage: Usage | undefined;
-		for (let attempt = 0; attempt <= models.length; attempt++) {
+		const waits = [...RECONNECT_S];
+		for (;;) {
 			const outcome = await run(current, prompt, sessionDir, session, signal, hooks, timeout);
 			usage = addUsage(usage, outcome.usage);
-			last = { ...outcome, usage };
-			if (!outcome.failed || !outcome.rateLimited || signal?.aborted) break;
-			const next = models[attempt];
-			if (!next) break;
-			current = onModel(agent, next);
-			prompt = "The previous request was rate-limited. Continue from where you stopped and give your final answer.";
+			const last = { ...outcome, usage };
+			if (!outcome.failed || signal?.aborted || closed) return last;
+			const next = outcome.rateLimited ? models.shift() : undefined;
+			const wait = !outcome.rateLimited && outcome.dropped ? waits.shift() : undefined;
+			if (next) current = onModel(agent, next);
+			else if (wait !== undefined) {
+				hooks.onProgress?.(`${agent.name}: lost its connection, trying again in ${wait}s`);
+				// Listed as waiting, so status shows it and a message reaches its next start.
+				queued.set(session, { agent: agent.name, messages: [] });
+				await new Promise<void>((done) => {
+					const timer = setTimeout(done, wait * 1000);
+					signal?.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
+				});
+				if (signal?.aborted || closed) {
+					queued.delete(session);
+					return last;
+				}
+			} else return last;
+			// A child without a saved transcript has to start over.
+			prompt = sessionDir && sessionExists(sessionDir, session) ? `${next ? "The previous request was rate-limited." : "The connection to the model dropped."} Continue from where you stopped and give your final answer.` : task;
 		}
-		return last!;
 	};
 
 	pi.on("session_shutdown", () => {
@@ -590,7 +624,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	});
 	const params = paramsFor(listed);
 	const describe = (on: Agent[]) =>
-		`Run read-only children with task and paths; they start without this conversation. briefs runs several (limit ${limit}). background or an interrupt returns a job; completion wakes you. status shows running, queued, asking (use send), done, or failed. Only send to live children; resume a finished session with the same agent if resumable. A provider rate limit retries on the next available model. Failures preserve partial findings. Timeout ${timeoutSeconds}s (0 disables).\nAgents:\n${on.length > 0 ? on.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n") : "none: the user turned every agent off with /subagents."}`;
+		`Run read-only children with task and paths; they start without this conversation. briefs runs several (limit ${limit}). background or an interrupt returns a job; completion wakes you. status shows running, queued, asking (use send), done, or failed. Only send to live children; resume a finished session with the same agent if resumable. A provider rate limit retries on the next available model, a lost connection on the same one. Failures preserve partial findings. Timeout ${timeoutSeconds}s (0 disables).\nAgents:\n${on.length > 0 ? on.map((agent) => `- ${agent.name}: ${agent.description}`).join("\n") : "none: the user turned every agent off with /subagents."}`;
 	const snippet = (on: Agent[]) => `Delegate to a read-only child agent (${on.map((agent) => agent.name).join(", ") || "every one is off in this session"})`;
 
 	const tool = defineTool({
@@ -658,7 +692,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 						...running.map(
 							(child) => `${child.id} ${child.agent} session ${child.session} ${elapsed(Date.now() - child.started)}: ${child.question ? `asks: ${child.question}` : (child.progress.at(-1) ?? "starting")}`,
 						),
-						...[...queued].map(([session, waiting]) => `${waiting.agent} session ${session}: waiting for a slot`),
+						...[...queued].map(([session, waiting]) => `${waiting.agent} session ${session}: waiting to start`),
 					];
 					const children = [
 						...running.map(({ agent, session, question }) => ({ agent, session, status: question ? "asking" : "running", resumable: false, ...(question ? { question } : {}) })),
@@ -667,7 +701,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 					return text(rows.join("\n") || "No subagents running.", "", "done", "", undefined, { children });
 				}
 				const waiting = queued.get(input.session);
-				if (waiting) return text("Waiting for a slot.", waiting.agent, "queued", input.session);
+				if (waiting) return text("Waiting to start.", waiting.agent, "queued", input.session);
 				const child = running.find((entry) => entry.session === input.session);
 				const done = child ? undefined : answers.get(input.session);
 				const tail = done || !sessionDir ? [] : sessionTail(sessionDir, input.session);
