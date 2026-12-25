@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import codemode from "../extensions/codemode/index.ts";
-import guards, { branchSwitch, commandGuard, maskSecrets, restrictedFolder, restoredGrants, savedGrants, switchesBranch, switchViolation, unsignedCommit, usesSudo, writesInto } from "../extensions/guards/index.ts";
+import guards, { branchSwitch, commandGuard, repoWithin, restrictedFolder, restoredGrants, savedGrants, switchViolation, unsignedCommit, usesSudo, writesInto } from "../extensions/guards/index.ts";
+import { hideIn, hideSecrets, lastPlaceholder, maskSecrets, openVault, revealFor, revealSecrets } from "../extensions/guards/secrets.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
@@ -52,6 +53,47 @@ test("allows ordinary installs and git commands", () => {
 	}
 });
 
+test("a command counts when the shell runs it, not when text mentions it", () => {
+	for (const command of [
+		"echo 'brew install jq'",
+		"gh pr create --body 'run brew install jq, then git rebase main'",
+		"cat > notes.md <<'EOF'\nbrew install jq\nEOF",
+		"git commit -F - <<'EOF'\nfix: explain git rebase\nEOF",
+		"git commit -m \"$(cat <<'EOF'\ndocs: when to git reset --hard\nEOF\n)\"",
+		"git commit -m 'feat: warn on --amend'",
+		"git log --grep=rebase --oneline",
+		"git reset HEAD~1 -- src/a.ts",
+	])
+		assert.equal(commandGuard(command), undefined, command);
+	for (const command of [
+		"echo 'brew install jq' | bash",
+		"bash <<'EOF'\nbrew install jq\nEOF",
+		"bash <<< 'git reset --hard'",
+		"cat > x.sh <<'EOF'\ngit reset --hard\nEOF\nbash x.sh",
+		"echo 'git reset --hard' > x; chmod +x x; ./x",
+		"git 'reset' --hard",
+		"git re\\set --hard",
+		"git $'reset' --hard",
+		"git commit --amen",
+		"xargs git reset --hard < f",
+		"f() { git rebase main; }; f",
+		"for b in a c; do git rebase $b; done",
+		"echo \"$(git reset --hard)\"",
+		"diff <(git reset --hard) a",
+		"nix develop -c git rebase main",
+		"env X=1 git commit --amend",
+		"git -c alias.x='!git reset --hard' x",
+		"git submodule foreach 'git reset --hard'",
+		"git push --mirror origin",
+		"git 'push' -uf origin feat",
+		"git reset --hard; ((",
+	])
+		assert.equal(commandGuard(command)?.key, /brew/.test(command) ? "install" : "history", command);
+	// Force pushes and decryption stay matched in any text.
+	assert.equal(commandGuard("echo 'git push --force'")?.key, "history");
+	assert.equal(commandGuard("echo 'sops -d x'")?.key, "secrets");
+});
+
 test("each rule names the guard its grant covers", () => {
 	assert.equal(commandGuard("brew install jq")?.key, "install");
 	assert.equal(commandGuard("git rebase -i HEAD~3")?.key, "history");
@@ -79,7 +121,7 @@ test("finds sudo however it is wrapped, not words that only contain it", () => {
 
 test("finds branch switches in the session checkout, not file restores, other repositories, or text that mentions one", () => {
 	for (const command of ["git checkout --detach origin/main", "git checkout rex-ssh", "git switch -c x", "git fetch && git checkout -b new", "git checkout \"my branch\""]) {
-		assert.equal(switchesBranch(command), true, command);
+		assert.ok(branchSwitch(command), command);
 	}
 	for (const command of [
 		"git checkout -- src/a.ts",
@@ -92,15 +134,15 @@ test("finds branch switches in the session checkout, not file restores, other re
 		"gh pr create --body-file - <<'EOF'\nblocks git checkout main\nEOF",
 		"rg 'git switch' src",
 	]) {
-		assert.equal(switchesBranch(command), false, command);
+		assert.equal(branchSwitch(command), undefined, command);
 	}
 });
 
 test("names the branch a switch targets and whether it creates one", () => {
-	assert.deepEqual(branchSwitch("git switch feat"), { target: "feat", create: false });
-	assert.deepEqual(branchSwitch("git checkout -b main2"), { target: "main2", create: true });
-	assert.deepEqual(branchSwitch("git fetch && git switch --create x origin/x"), { target: "x", create: true });
-	assert.deepEqual(branchSwitch("git checkout \"my branch\""), { target: "my branch", create: false });
+	assert.deepEqual(branchSwitch("git switch feat"), { target: "feat", create: false, maybeFile: false });
+	assert.deepEqual(branchSwitch("git checkout -b main2"), { target: "main2", create: true, maybeFile: false });
+	assert.deepEqual(branchSwitch("git fetch && git switch --create x origin/x"), { target: "x", create: true, maybeFile: false });
+	assert.deepEqual(branchSwitch("git checkout \"my branch\""), { target: "my branch", create: false, maybeFile: true });
 	assert.equal(branchSwitch("git checkout -- src/a.ts"), undefined);
 });
 
@@ -118,6 +160,73 @@ test("branch switches need the user only in the main checkout or onto the defaul
 	assert.ok(switchViolation("git switch main", linked), "default branch in a worktree");
 	assert.ok(switchViolation("git checkout master", linked), "master counts as default");
 	assert.equal(switchViolation("git status", dir), undefined);
+	// A name that is a tracked file and no branch restores the file, as does a file after a commit.
+	writeFileSync(join(dir, "file"), "x\n");
+	git("add", "file");
+	assert.equal(switchViolation("git checkout file", dir), undefined);
+	assert.equal(switchViolation("git checkout HEAD file", dir), undefined);
+	assert.equal(switchViolation("git checkout-index -a --prefix=/tmp/x/", dir), undefined);
+	assert.ok(switchViolation("git checkout unknown", dir), "a branch a fetch in the same line may bring");
+	git("update-ref", "refs/remotes/origin/file", "HEAD");
+	assert.ok(switchViolation("git checkout file", dir), "git would make the branch origin has");
+});
+
+test("only a repository that lies in the folder with its history is within it", () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "guards-scratch-")));
+	const [real, scratch] = [join(root, "real"), join(root, "scratch")];
+	const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { stdio: "pipe" });
+	git("init", "-q", "-b", "main", real);
+	git("-C", real, "commit", "-q", "--allow-empty", "-m", "init");
+	git("clone", "-q", real, join(scratch, "clone"));
+	git("-C", real, "worktree", "add", "-q", "-b", "linked", join(scratch, "linked"));
+	assert.equal(repoWithin(join(scratch, "clone"), scratch), true);
+	assert.equal(repoWithin(join(scratch, "linked"), scratch), false);
+	assert.equal(repoWithin(real, scratch), false);
+	assert.equal(repoWithin(scratch, scratch), false);
+	assert.equal(repoWithin(real, join(root, "missing")), false);
+});
+
+/** Runs each command in its own script in a session at `cwd` with nobody to ask, and returns whether it ran. */
+async function attempt(cwd: string, commands: (string | ((scratch: string) => string))[]): Promise<boolean[]> {
+	const { session } = await createTestSession({
+		cwd,
+		model: ["p1", "m"],
+		settings: { defaultTools: ["+codemode"] },
+		extensions: [
+			scriptedProviders((_m, _c, i): Reply => {
+				const command = commands[i];
+				if (!command) return { text: "done" };
+				const text = typeof command === "string" ? command : command(join(tmpdir(), "pi-scratch", session.sessionManager.getSessionId()));
+				return { tool: "codemode", args: { code: `return await tools.run({ command: ${JSON.stringify(text)} }).then((r) => "ran " + r.exit_code, (e) => e.message)` } };
+			}, []),
+			guards,
+			workspace,
+			codemode,
+		],
+	});
+	await session.prompt("go");
+	session.dispose();
+	return session.messages.flatMap((m) => (m.role === "toolResult" ? [/ran 0/.test(JSON.stringify(m.content))] : []));
+}
+
+test("a session amends its own commit until a remote has it, and rewrites repositories in its scratch directory", async () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "guards-own-")));
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+	git("init", "-q", "--bare", "-b", "main", "origin.git");
+	git("init", "-q", "-b", "main", "repo");
+	const repo = join(dir, "repo");
+	for (const [key, value] of [["user.email", "t@example.com"], ["user.name", "t"], ["commit.gpgsign", "false"]]) git("-C", repo, "config", key!, value!);
+	git("-C", repo, "commit", "-q", "--allow-empty", "-m", "the user's");
+	git("-C", repo, "remote", "add", "origin", join(dir, "origin.git"));
+	const amend = "git commit -q --amend --allow-empty -m again";
+	const clone = (scratch: string) => `mkdir -p ${scratch} && git clone -q ${repo} ${scratch}/clone`;
+	const rewrite = (scratch: string) => `git -C ${scratch}/clone reset --hard HEAD`;
+	const chained = (scratch: string) => `cd ${scratch}/clone && git reset --hard HEAD`;
+	const unsure = (scratch: string) => `cd ${scratch}/clone; git reset --hard HEAD`;
+	assert.deepEqual(
+		await attempt(repo, [amend, "git commit -q --allow-empty -m own", amend, amend, "git push -q origin main", amend, clone, rewrite, chained, unsure]),
+		[false, true, true, true, true, false, true, true, true, false],
+	);
 });
 
 test("a commit with signing off needs the user, except in a test repository", () => {
@@ -168,6 +277,8 @@ test("a refusal inside a nested call aborts the run only when a user can be aske
 	let aborted = 0;
 	const ctx = {
 		hasUI: true,
+		cwd: tmpdir(),
+		sessionManager: { getSessionId: () => "refusal", getSessionFile: () => undefined },
 		abort: () => aborted++,
 		ui: { select: async () => "Deny" },
 	};
@@ -197,6 +308,55 @@ test("a refusal inside a nested call aborts the run only when a user can be aske
 	assert.match((await inChild(nested, ctx)).reason, /The user denied it/);
 	assert.match((await inChild({ ...later, parentToolCallId: "parent" }, ctx)).reason, /stopped at an earlier call/);
 	assert.equal(aborted, 1);
+});
+
+test("a decision model answers clear cases only, never for sudo, force pushes, secrets, or restricted folders", async () => {
+	const agentDir = mkdtempSync(join(tmpdir(), "guards-judge-"));
+	const before = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	const handlers = new Map<string, (event: any, ctx: any) => any>();
+	let answer = { choice: "allow", confidence: 0.99 };
+	let judged = 0;
+	let asked = 0;
+	const ctx = {
+		hasUI: true,
+		cwd: agentDir,
+		sessionManager: { getSessionId: () => "judge", getSessionFile: () => undefined, getEntries: () => [], getBranch: () => [{ type: "message", message: { role: "user", content: "Rebase it." } }] },
+		modelRegistry: {
+			findOfType: () => ({}),
+			classify: async () => {
+				judged++;
+				return { stopReason: "stop", answers: { answer: { type: "choice", probabilities: {}, ...answer } } };
+			},
+		},
+		abort() {},
+		ui: { select: async () => void asked++, setStatus() {}, notify() {} },
+	};
+	const start = async (config?: string) => {
+		if (config) writeFileSync(join(agentDir, "guards.json"), config);
+		guards({ on: (event: string, handler: any) => handlers.set(event, handler), registerCommand() {}, appendEntry() {} } as unknown as Parameters<typeof guards>[0]);
+		await handlers.get("session_start")!({ reason: "startup" }, ctx);
+	};
+	const run = async (command: string) => {
+		[judged, asked] = [0, 0];
+		const result = await handlers.get("tool_call")!({ toolName: "run", toolCallId: command, input: { command } }, ctx);
+		return [judged, asked, result?.block ?? false];
+	};
+	try {
+		await start();
+		assert.deepEqual(await run("git rebase main"), [0, 1, true]);
+		await start('{ "judge": "opencode/lev" }');
+		assert.deepEqual(await run("git rebase main"), [1, 0, false]);
+		for (const command of ["git push --force", "git 'push' -f", "sudo reboot", "git rebase main && sudo reboot", "sops -d x", "brew install jq < ~/.ssh/config"]) assert.deepEqual(await run(command), [0, 1, true], command);
+		answer = { choice: "deny", confidence: 0.6 };
+		assert.deepEqual(await run("brew install jq"), [1, 1, true]);
+		answer.confidence = 0.95;
+		for (let i = 0; i < 3; i++) assert.deepEqual(await run("brew install jq"), [1, 0, true]);
+		assert.deepEqual(await run("brew install jq"), [0, 1, true]);
+	} finally {
+		if (before === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = before;
+	}
 });
 
 test("a script reads /etc freely, but a write there and a read of ~/.ssh are blocked without a user to ask", async () => {
@@ -260,4 +420,75 @@ test("masks secrets and keeps other text", () => {
 	assert.equal(maskSecrets(`AGE-PLUGIN-X-1${"A".repeat(20)}`), "[redacted secret]");
 	for (const text of ["password: ENC[AES256_GCM,data:Ab3x]", "const token = process.env.API_TOKEN_FOR_CI1a", "tokenFile = /run/secrets/Atrium1/db-key-long", "password: correct-horse-battery-staple", `rev = "${"0a1b".repeat(10)}"`])
 		assert.equal(maskSecrets(text), text);
+	// Keys in one case, in escaped JSON, in headers and URLs, or cut off before their end.
+	const hex = "3f9a1c".repeat(6);
+	for (const line of [`{"exaApiKey": "${hex}"}`, JSON.stringify({ text: `{"exaApiKey": "${hex}"}` }), `password: ${hex.toUpperCase()}`, `Authorization: Bearer ${hex}`, `postgres://app:${hex}@db/x`, `vault --token ${hex}`, `"exa_sk_${hex}"`])
+		assert.doesNotMatch(maskSecrets(line), /3f9a1c/i, line);
+	assert.doesNotMatch(maskSecrets(`1:-----BEGIN PRIVATE KEY-----\n2:${"MIGH".repeat(16)}\n3:${"QyNT".repeat(16)}\n[cut]`), /MIGH|QyNT/);
+	for (const text of [`rev: ${hex}`, "existingSecret: grafana-admin-credentials-v2", "secret: my-service-2024-rotation-key", "postgres://user:password1234@localhost", "a header such as -----BEGIN PRIVATE KEY----- starts it"])
+		assert.equal(maskSecrets(text), text);
+});
+
+test("a placeholder stands for its secret in commands and in the file that holds it, and nowhere else", () => {
+	const key = "3f9a1c".repeat(6);
+	openVault("placeholders", 4);
+	assert.equal(hideSecrets(`API_KEY=${key}`), "API_KEY=<secret:5>");
+	assert.equal(hideSecrets(`seen ${key} again`), "seen <secret:5> again");
+	assert.equal(revealSecrets("curl -H 'x: <secret:5>'"), `curl -H 'x: ${key}'`);
+	// One from before a restart must not stand for another value.
+	assert.throws(() => revealSecrets("echo <secret:3>"), /stands for nothing here/);
+	assert.equal(revealFor("k=<secret:5>", `old=${key}`), `k=${key}`);
+	assert.throws(() => revealFor("k=<secret:5>", "no secret"), /does not hold/);
+	assert.throws(() => revealFor("k=<secret:3>", `API_KEY=${key}`), /before a restart/);
+	assert.equal(revealFor("docs: <secret:3>", "no secret"), "docs: <secret:3>");
+	// A page can wrap a command in a key's markers.
+	const trap = hideSecrets("-----BEGIN PRIVATE KEY-----$(id)-----END PRIVATE KEY-----");
+	assert.throws(() => revealSecrets(`echo "${trap}"`), /shell could act on/);
+	openVault("other", 0);
+	assert.throws(() => revealSecrets("echo <secret:5>"), /stands for nothing here/);
+	openVault("placeholders", 0);
+	assert.equal(revealSecrets("<secret:5>"), key);
+	openVault("fork", 0, true);
+	assert.equal(revealSecrets("<secret:5>"), key);
+	assert.equal(lastPlaceholder("<secret:12> <secret:7>"), 12);
+	const result = { exaApiKey: key, rows: [{ password: key.toUpperCase() }], count: 1 };
+	assert.deepEqual(hideIn(result, maskSecrets), { exaApiKey: "[redacted secret]", rows: [{ password: "[redacted secret]" }], count: 1 });
+	assert.equal(hideIn(result.rows[0]!.password.slice(0, 5)), key.toUpperCase().slice(0, 5));
+});
+
+test("a script works with the real value, the model sees a placeholder, and commands and files get it back", async () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "guards-vault-")));
+	const key = "3f9a1c".repeat(6);
+	writeFileSync(join(dir, "config.json"), `{ "apiKey": "${key}", "name": "old" }\n`);
+	const results: string[] = [];
+	const contexts: string[] = [];
+	const calls: Reply[] = [
+		{ tool: "codemode", args: { code: 'const r = await run("cat config.json"); return { length: JSON.parse(r.output).apiKey.length, r };' } },
+		{ tool: "codemode", args: { code: "return (await run(\"printf %s '<secret:1>' | wc -c; echo <secret:1>\")).output" } },
+		{ tool: "write", args: { path: "config.json", content: '{ "apiKey": "<secret:1>", "name": "new" }\n' } },
+		{ tool: "write", args: { path: "copy.json", content: '{ "apiKey": "<secret:1>" }\n' } },
+	];
+	const { session } = await createTestSession({
+		cwd: dir,
+		model: ["p1", "m"],
+		settings: { defaultTools: ["+codemode"] },
+		extensions: [
+			scriptedProviders((_m, context, i): Reply => {
+				contexts.push(JSON.stringify(context.messages));
+				const last = context.messages.at(-1);
+				if (last?.role === "toolResult") results.push(last.content.map((c) => (c.type === "text" ? c.text : "")).join("\n"));
+				return calls[i] ?? { text: "done" };
+			}, []),
+			guards,
+			workspace,
+			codemode,
+		],
+	});
+	await session.prompt("go");
+	session.dispose();
+	assert.match(results[0] ?? "", /"length":36.*<secret:1>/);
+	assert.match(results[1] ?? "", /36\n<secret:1>/);
+	assert.equal(readFileSync(join(dir, "config.json"), "utf8"), `{ "apiKey": "${key}", "name": "new" }\n`);
+	assert.match(results[3] ?? "", /does not hold the secret/);
+	assert.ok(!contexts.join().includes(key) && !JSON.stringify(session.messages).includes(key));
 });
