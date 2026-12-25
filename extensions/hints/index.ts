@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { HELPER_NAMES } from "../codemode/names.ts";
 import { effectsOf } from "../workspace/effects.ts";
-import { commandHints, type Hint, type Rule } from "./rules.ts";
+import { commandHints, type Hint, type Rule, SKILLS } from "./rules.ts";
 
 /** Results that carry a rule's advice before it stops: a model that ignored it three times is not moved by the next. */
 const SHOWINGS = 3;
@@ -58,15 +58,6 @@ export function missingProgram(exitCode: unknown, stderr: string, host: boolean)
 	const name = exitCode === 127 ? /([\w.+-]+): command not found/.exec(stderr)?.[1] : undefined;
 	return name && `\`${name}\` is not on ${host ? "that host's PATH" : "this directory's PATH"}: \`nix shell nixpkgs#${name} -c ${name} …\` runs it (tools.nix.search finds a package named otherwise)${host ? "" : "; a program the repository keeps using belongs in its devshell"}.`;
 }
-
-/** Files a skill covers, and the skill to read before editing them. */
-const SKILLS: [RegExp, string][] = [
-	[/\.zig$|(^|\/)build\.zig\.zon$/, "zig"],
-	[/\.nix$|(^|\/)flake\.lock$/, "nixos-change-validation"],
-	[/(^|\/)\.github\/workflows\/[^/]+\.ya?ml$/, "gha-security-review"],
-	[/\.(svelte|css|html|tsx|astro)$/, "modern-web-guidance"],
-	[/(^|\/)(AGENTS|CLAUDE|SKILL)\.md$/, "writing-for-agents"],
-];
 
 /** What one script did, kept until its result returns. */
 interface Script {

@@ -1,4 +1,13 @@
-/** The shell habits a run() command falls into, and the advice for each; the session-review report counts with the same rules. */
+/** The shell habits a run() command falls into, the advice for each, and the skill each file type has; the session-review report counts with the same rules. */
+
+/** Files a skill covers, and the skill to read before editing them. */
+export const SKILLS: [RegExp, string][] = [
+	[/\.zig$|(^|\/)build\.zig\.zon$/, "zig"],
+	[/\.nix$|(^|\/)flake\.lock$/, "nixos-change-validation"],
+	[/(^|\/)\.github\/workflows\/[^/]+\.ya?ml$/, "gha-security-review"],
+	[/\.(svelte|css|html|tsx|astro)$/, "modern-web-guidance"],
+	[/(^|\/)(AGENTS|CLAUDE|SKILL)\.md$/, "writing-for-agents"],
+];
 
 /** One simple command of a command line, with the operators around it. */
 export interface Segment {
