@@ -462,12 +462,12 @@ return [here.active, here.branch, here.path === here.cwd, !!here.commit, here.ba
 	assert.match(toolResults(session)[0] ?? "", /\[true,"feature",true,true,"main",false,"side",true,true,true,true,true\]/);
 });
 
-test("worktree changes order sibling writes and refuse nested overlaps", async () => {
+test("worktree changes order sibling and nested writes", async () => {
 	const dir = repo();
 	const calls: Reply[] = [
 		{ tool: "worktree", args: { action: "create", name: "first" } },
 		{ tool: "worktree", args: { action: "create", name: "second" } },
-		{ tool: "codemode", args: { code: 'return await settle([tools.worktree.create({name:"third"}), tools.write({path:"nested",content:"x"})])' } },
+		{ tool: "codemode", args: { code: 'return await settle([tools.write({path:"early",content:"x"}), tools.worktree.create({name:"third"}), tools.write({path:"nested",content:"x"})])' } },
 	];
 	const { session: s } = await createTestSession({
 		cwd: dir,
@@ -488,8 +488,9 @@ test("worktree changes order sibling writes and refuse nested overlaps", async (
 	s.dispose();
 	assert.equal(existsSync(join(dir, ".worktrees/first/relative")), false);
 	assert.equal(readFileSync(join(dir, ".worktrees/second/relative"), "utf8"), "ok");
+	assert.equal(readFileSync(join(dir, ".worktrees/second/early"), "utf8"), "x");
 	assert.equal(existsSync(join(dir, ".worktrees/second/nested")), false);
-	assert.match(toolResults(s).at(-1) ?? "", /await.*worktree/i);
+	assert.equal(readFileSync(join(dir, ".worktrees/third/nested"), "utf8"), "x");
 });
 
 test("a failed child keeps its partial answer and tells the caller whether it can resume", async () => {

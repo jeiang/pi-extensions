@@ -8,7 +8,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { EditStore } from "@oh-my-pi/pi-natives";
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { type Static, type TObject, Type } from "typebox";
 import { sessionPath, setSessionDir } from "./cwd.ts";
 import { effectsOf } from "./effects.ts";
@@ -24,7 +25,7 @@ import { registerShell } from "./shell.ts";
 import { registerSsh } from "./ssh.ts";
 import { ASK_ENV, CHILD_ENV, LINK_ENV, registerChildLink } from "./link.ts";
 import { trackedLike } from "./similar.ts";
-import { registerSubagent } from "./subagent.ts";
+import { clip, registerSubagent, summaryOf } from "./subagent.ts";
 import {
 	baseRef,
 	carryChanges,
@@ -48,6 +49,8 @@ import {
 } from "./worktree.ts";
 
 const ENTRY = "workspace-worktree";
+/** How long a worktree change and the calls made beside it wait for each other. */
+const TAKE_TURNS_MS = 30_000;
 
 /** macOS names screenshots with a narrow no-break space before AM or PM; a typed path has a plain one. */
 export function withNarrowSpaces(absolute: string): string | undefined {
@@ -265,26 +268,54 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", (_event, ctx) => setSessionDir(ctx, undefined));
 
-	const usingCheckout = new Set<string>();
-	let transitioning: string | undefined;
+	const outside = (path: unknown) => typeof path === "string" && isAbsolute(path) && ![repo?.root, worktree?.path].some((root) => root && (path === root || path.startsWith(`${root}/`)));
+	/** Whether a call resolves something against the session's checkout: not one on a host, in another repository, or with an absolute path outside. */
+	const usesCheckout = (tool: string, input: Record<string, unknown>) => {
+		if (tool === "run") return !input.host && !outside(input.cwd);
+		if (tool === "github") return !input.repo && !outside(input.cwd);
+		if (tool === "transfer") return !outside(input.local);
+		if (tool === "nix") return !outside(input.flake);
+		return ["read", "read_text", "grep", "find", "ls", "edit", "write", "replace", "lsp", "subagent"].includes(tool) && !outside(input.path);
+	};
+	/** The calls under way in the checkout, by id, and the worktree change that waits for them or runs. */
+	const usingCheckout = new Map<string, string>();
+	let changing: string | undefined;
+	/** The scripts that made such a call. */
+	const scriptsHere = new Set<string>();
 	pi.on("tool_execution_end", ({ toolCallId }) => {
 		usingCheckout.delete(toolCallId);
-		if (transitioning === toolCallId) transitioning = undefined;
+		if (changing === toolCallId) changing = undefined;
 	});
-	pi.on("tool_call", (event, ctx) => {
+	pi.on("tool_call", async (event, ctx) => {
 		const { toolCallId, toolName, parentToolCallId } = event;
-		if (["read", "read_text", "grep", "find", "ls", "edit", "write", "replace", "run", "transfer", "worktree", "lsp", "nix", "github", "subagent"].includes(toolName)) {
-			const changes = toolName === "worktree" && event.input.action !== "list";
-			if (transitioning) return { block: true, reason: "Another worktree action is still running; await that worktree action before this one." };
-			if (changes && usingCheckout.size)
-				return { block: true, reason: "A command, file tool, or background script is still using the checkout; wait for its job, then await the worktree action on its own." };
-			const parent = parentToolCallId && trackedJob(ctx.sessionManager.getSessionId(), parentToolCallId);
-			if (parent && parent.status === "running" && parent.cwd !== cwd()) return { block: true, reason: "The background script's checkout changed. Restart it in the intended checkout." };
-			if (changes) transitioning = toolCallId;
-			else usingCheckout.add(toolCallId);
+		const input: Record<string, unknown> = event.input;
+		const changes = toolName === "worktree" && input.action !== "list" && !outside(input.repo);
+		if (changes || usesCheckout(toolName, input)) {
+			const owner = ctx.sessionManager.getSessionId();
+			// Calls made side by side take effect as if one after another: later ones wait for a change, and a change for the earlier ones.
+			const until = Date.now() + TAKE_TURNS_MS;
+			while (changing) {
+				if (Date.now() > until) return { block: true, reason: "Another worktree action is still running; call this again once it has returned." };
+				await delay(50);
+			}
+			if (changes) {
+				changing = toolCallId;
+				while (usingCheckout.size > 0 && Date.now() < until) await delay(50);
+				const script = input.action === "create" || input.action === "enter" ? [...scriptsHere].map((id) => trackedJob(owner, id)).find((job) => job?.status === "running") : undefined;
+				const busy = script ? `background script ${script.id} (${script.label})` : [...usingCheckout.values()].join("; ");
+				if (busy) {
+					changing = undefined;
+					return { block: true, reason: `Still working in this checkout: ${busy}. Wait for it or kill it with job, then call worktree again.` };
+				}
+			} else {
+				const parent = parentToolCallId && trackedJob(owner, parentToolCallId);
+				if (parent && parent.status === "running" && parent.cwd !== cwd())
+					return { block: true, reason: "The background script's checkout changed. Restart it in the intended checkout; for a command that needs none, pass an absolute cwd outside it." };
+				if (parentToolCallId) scriptsHere.add(parentToolCallId);
+				usingCheckout.set(toolCallId, clip(`${toolName} ${summaryOf(input) ?? ""}`, 80));
+			}
 		}
 		if (worktree && !existsSync(worktree.path)) switchTo(ctx, undefined);
-		const input: Record<string, unknown> = event.input;
 		if (!needsWorktree()) return;
 		const effect = effectsOf(event.toolName, input, cwd());
 		if (effect.kind === "write" && effect.paths.some(inMainCheckout)) return { block: true, reason: NEEDS_WORKTREE };
@@ -411,7 +442,7 @@ const worktreeParams = Type.Object({
 		label: "Worktree",
 		executionMode: "sequential",
 		description:
-			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree, or with name that branch's worktree, and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged (one without commits only after a day), the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch unless origin already merged it, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. Await a worktree change on its own: not in settle() with commands or file tools, and wait for any background script or job using the checkout first; list is free. Writes in the main checkout are blocked until create or enter. Results include path, branch, commit, base, active, session cwd and output. list also returns worktrees.",
+			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree, or with name that branch's worktree, and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged (one without commits only after a day), the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch unless origin already merged it, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. A call made beside a worktree change takes effect before or after it, in the order made. create and enter are refused while a background script works in the checkout; one that only reaches a host or an absolute cwd outside it goes on. Writes in the main checkout are blocked until create or enter. Results include path, branch, commit, base, active, session cwd and output. list also returns worktrees.",
 		promptSnippet: "Create, enter, exit, remove, list, or prune .worktrees/ worktrees; carry main-checkout changes in; fast-forward main. Create one before writing",
 		parameters: worktreeParams,
 		outputSchema: Type.Object({ ...checkout.properties, output: Type.String(), cwd: Type.String(), worktrees: Type.Optional(Type.Array(checkout)) }),
