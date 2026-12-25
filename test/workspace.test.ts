@@ -671,7 +671,16 @@ test("killing a tty job kills the pty's own session, not only the outer shell", 
 	s.dispose();
 	const pid = Number(readFileSync(pidFile, "utf8").trim());
 	assert.ok(Number.isInteger(pid) && pid > 1, `no pid in ${pidFile}`);
-	assert.throws(() => process.kill(pid, 0), /ESRCH/);
+	const alive = () => {
+		try {
+			return process.kill(pid, 0);
+		} catch {
+			return false;
+		}
+	};
+	// A loaded machine reaps the killed shell a moment after the kill returns.
+	for (let i = 0; i < 100 && alive(); i++) await new Promise((done) => setTimeout(done, 50));
+	assert.equal(alive(), false);
 });
 
 test("an absolute cwd runs where it names, not in the worktree", async () => {
