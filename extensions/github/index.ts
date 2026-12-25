@@ -63,6 +63,7 @@ const paramsFor = (ops: readonly GithubOp[]) => Type.Object({
 	ref: Type.Optional(Type.String({ description: "run_watch: commit or branch whose runs to watch (default HEAD). workflow_run: branch or tag. repo_file, repo_tree: commit, branch, or tag (default the default branch)." })),
 	title: Type.Optional(Type.String({ description: "ship, pr_create, pr_edit, issue_create: title; a new PR without it takes the first commit's subject and body." })),
 	body: Type.Optional(Type.String({ description: "ship, pr_create, pr_edit, pr_comment, pr_close (as its comment), issue_create: text." })),
+	labels: Type.Optional(Type.Array(Type.String(), { description: "issue_create: existing labels to add." })),
 	base: Type.Optional(Type.String({ description: "ship, pr_create, pr_edit: base branch; default the repository's default branch." })),
 	head: Type.Optional(Type.String({ description: "pr_create: head branch, default the current one. pr_list: only PRs from this branch." })),
 	push: Type.Optional(Type.Boolean({ description: "pr_create: push the current branch to origin first. repo_create: push the new repository's HEAD." })),
@@ -569,7 +570,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				case "issue_create": {
 					// Not retried: a create whose reply was lost would file the issue twice.
-					const url = (await ghRun(target, ["issue", "create", "--title", need("title") as string, "--body", input.body ?? ""], {})).stdout.trim();
+					const url = (await ghRun(target, ["issue", "create", "--title", need("title") as string, "--body", input.body ?? "", ...(input.labels ?? []).flatMap((label) => ["--label", label])], {})).stdout.trim();
 					return reply(op, url, { output: url });
 				}
 				case "pr_comment": {
