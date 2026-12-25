@@ -1,9 +1,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
+import { TAKE_UP } from "../runlog/index.ts";
 import { wakePending } from "../workspace/jobs.ts";
 
 const ENTRY = "pause";
-const RESUMED = `The session was paused, the run was stopped meanwhile, and the user has now resumed it. Continue from where you stopped. A tool call whose result reads "Operation aborted" never started: issue it again. One that was stopped part-way may have changed something: check before you repeat it. Background jobs end when pi closes: check the ones you still wait for.`;
+const RESUMED = `The session was paused, the run was stopped meanwhile, and the user has now resumed it. ${TAKE_UP}`;
 
 interface Pause {
 	paused: boolean;

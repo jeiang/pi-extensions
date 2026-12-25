@@ -167,6 +167,12 @@ export function todoFile(entries: Entry[], sessionFile: string | undefined, sess
 
 export const readSteps = (file: string): Step[] => (existsSync(file) ? parseSteps(readFileSync(file, "utf8")) : []);
 
+/** The steps of `file` that are still open, for the model; undefined when none are. */
+export function openSteps(file: string): string | undefined {
+	const open = leaves(readSteps(file)).filter((step) => !step.done);
+	return open.length > 0 ? `Open steps in ${file}:\n${open.map((step) => `${step.id}. [ ] ${step.text}`).join("\n")}` : undefined;
+}
+
 /** The checkout's branch and changed paths; empty outside a repository. */
 export function gitSummary(cwd: string): string {
 	const git = (args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -252,10 +258,8 @@ export function registerTodo(pi: ExtensionAPI) {
 		show(ctx);
 		// A resumed or forked session opens with the steps still open, instead of re-deriving them.
 		if (event.reason !== "resume" && event.reason !== "fork") return;
-		const file = fileOf(ctx);
-		const open = leaves(readSteps(file)).filter((step) => !step.done);
-		if (open.length === 0) return;
-		pi.sendMessage({ customType: LIST, content: `[resumed session] Open steps in ${file}:\n${open.map((step) => `${step.id}. [ ] ${step.text}`).join("\n")}`, display: true }, {});
+		const open = openSteps(fileOf(ctx));
+		if (open) pi.sendMessage({ customType: LIST, content: `[resumed session] ${open}`, display: true }, {});
 	});
 	pi.on("session_tree", (_event, ctx) => show(ctx));
 }

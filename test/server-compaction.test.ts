@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { type AssistantMessage, createAssistantMessageEventStream } from "@earendil-works/pi-ai/compat";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import serverCompaction from "../extensions/server-compaction/index.ts";
+import serverCompaction, { cachedPayload } from "../extensions/server-compaction/index.ts";
 import { createTestSession } from "./harness.ts";
 import {
 	type Checkpoint,
@@ -162,6 +162,22 @@ test("reads valid session details and rejects malformed ones", () => {
 	assert.equal(readDetails({ readFiles: [], modifiedFiles: [] }), undefined);
 	assert.equal(readDetails({ ...details, checkpoint: { ...codex, item: { type: "compaction" } } }), undefined);
 	assert.equal(readDetails({ ...details, checkpoint: { ...anthropic, block: { content: 1 } } }), undefined);
+});
+
+test("a compaction repeats the last request only when that holds all it summarizes", () => {
+	const claude = { ...model("anthropic", "anthropic-messages", "https://api.anthropic.com"), promptCache: { short: 300, long: 3600 } } as Model<Api>;
+	const branch = ["a", "b", "c", "d", "e"].map((id) => ({ id }));
+	const payload = { model: "m", messages: [] };
+	const sent = { payload, leaf: "c", at: 0 };
+	assert.equal(cachedPayload(sent, claude, branch, "b", 1000), payload);
+	// The answer to that request is the first entry kept.
+	assert.equal(cachedPayload(sent, claude, branch, "d", 1000), payload);
+	assert.equal(cachedPayload(sent, claude, branch, "e", 1000), undefined);
+	assert.equal(cachedPayload(sent, claude, branch.slice(3), "e", 1000), undefined);
+	assert.equal(cachedPayload(sent, claude, branch, "gone", 1000), undefined);
+	assert.equal(cachedPayload(sent, { ...claude, id: "other" }, branch, "b", 1000), undefined);
+	assert.equal(cachedPayload(sent, claude, branch, "b", 3_600_000), undefined);
+	assert.equal(cachedPayload(undefined, claude, branch, "b", 1000), undefined);
 });
 
 type Input = { role?: string; type?: string; content?: { text: string }[] };

@@ -114,12 +114,14 @@ only your last message.
 
 A choice you need from the user before you can continue goes through the
 `questionnaire` tool, not the report: it waits for the answer and you
-carry on with it, so the report states what you did. **Needs you** ends
-the report, only for what the user's hands must do: a command in their
-own terminal, a secret, a step in a program you cannot drive. One
-numbered item each, your recommendation first, and none when there is
-nothing to do. Where no questionnaire UI exists, as in a subagent, the
-choice goes there instead.
+carry on with it, so the report states what you did. Give a question a
+`default` when you can undo that choice later: the run then goes on
+without the user. An approval never has one. **Needs you** ends the
+report, only for what the user's hands must do: a command in their own
+terminal, a secret, a step in a program you cannot drive. One numbered
+item each, your recommendation first, and none when there is nothing to
+do. Where no questionnaire UI exists, as in a subagent, the choice goes
+there instead.
 
 Where the `handoff` tool exists, a command only the user may run goes
 through it as soon as it is needed, not into the report: it opens in a

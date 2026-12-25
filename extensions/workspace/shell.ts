@@ -275,7 +275,7 @@ const text = (value: string): AgentToolResult<undefined> & { structuredContent: 
 	structuredContent: { output: value },
 });
 
-const duration = (ms: number) => (ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`);
+export const duration = (ms: number) => (ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`);
 
 function tail(output: string, lines = TAIL_LINES): string {
 	return output.split("\n").slice(-lines).join("\n");

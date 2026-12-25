@@ -1,0 +1,54 @@
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { gitSummary, openSteps, todoFile } from "../plan/todo.ts";
+import { scratchDir } from "../scratch/index.ts";
+import { sessionDir, sessionRoot } from "./cwd.ts";
+import { trackedJobs } from "./jobs.ts";
+import { duration } from "./shell.ts";
+import { clip } from "./subagent.ts";
+
+/** How many scratch files the message names, the newest first. */
+const NAMED_FILES = 12;
+
+/** What the harness knows about the session's work and a summary can leave out; undefined when there is nothing. */
+function remaining(ctx: ExtensionContext): string | undefined {
+	const session = ctx.sessionManager;
+	const [id, file] = [session.getSessionId(), session.getSessionFile()];
+	const parts: string[] = [];
+	const dir = sessionDir(ctx);
+	if (dir !== sessionRoot(ctx)) {
+		const [branch, ...changes] = gitSummary(dir).split("\n");
+		parts.push(`You work in the worktree ${dir}, on ${branch}${changes.length > 0 ? ` with ${changes.length} uncommitted change${changes.length === 1 ? "" : "s"}` : ""}.`);
+	}
+	const jobs = trackedJobs(id).filter((job) => job.background && job.status === "running");
+	if (jobs.length > 0)
+		parts.push(`Running in the background; you are woken when one ends:\n${jobs.map((job) => `- ${job.id} (${job.kind}, ${duration(Date.now() - job.started)}) ${clip(job.label, 160)}`).join("\n")}`);
+	const open = openSteps(todoFile(session.getBranch(), file, id));
+	if (open) parts.push(open);
+	const scratch = scratchDir(file, id);
+	const notes = existsSync(scratch)
+		? readdirSync(scratch)
+				.map((name) => ({ name, at: statSync(join(scratch, name), { throwIfNoEntry: false })?.mtimeMs ?? 0 }))
+				.sort((a, b) => b.at - a.at)
+		: [];
+	if (notes.length > 0) parts.push(`In SCRATCH (${scratch}), newest first: ${notes.slice(0, NAMED_FILES).map(({ name }) => name).join(", ")}${notes.length > NAMED_FILES ? `, and ${notes.length - NAMED_FILES} more` : ""}.`);
+	return parts.length > 0 ? `[after the compaction] What holds now, whatever the summary says:\n\n${parts.join("\n\n")}` : undefined;
+}
+
+/** Puts running jobs, the worktree, open steps, and scratch files back in front of the model once a compaction replaced the conversation. */
+export function registerCompacted(pi: ExtensionAPI) {
+	/** From a run's start to its last response; pi also compacts before and after that. */
+	let running = false;
+	pi.on("agent_start", () => {
+		running = true;
+	});
+	pi.on("agent_end", () => {
+		running = false;
+	});
+	pi.on("session_compact", (event, ctx) => {
+		const content = remaining(ctx);
+		// Queued, it goes out with the next request; behind a finished run it would start another.
+		if (content) pi.sendMessage({ customType: "compacted", content, display: true }, running || event.willRetry ? {} : { triggerTurn: false });
+	});
+}
