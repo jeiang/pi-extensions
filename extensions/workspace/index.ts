@@ -8,11 +8,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { EditStore } from "@oh-my-pi/pi-natives";
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { type Static, type TObject, Type } from "typebox";
 import { sessionPath, setSessionDir } from "./cwd.ts";
 import { effectsOf } from "./effects.ts";
-import { applyEnv, type Devshell, devshellStamp, findRoot, resolveDevshell } from "./devshell.ts";
+import { applyEnv, type Devshell, devshellStamp, findRoot, intact, newerNixFile, resolveDevshell, withoutDirenv } from "./devshell.ts";
 import { structuredGrep } from "./grep.ts";
 import { registerHandoff } from "./handoff.ts";
 import { hashlineTools, sessionPatch } from "./hashline.ts";
@@ -24,7 +25,7 @@ import { registerShell } from "./shell.ts";
 import { registerSsh } from "./ssh.ts";
 import { ASK_ENV, CHILD_ENV, LINK_ENV, registerChildLink } from "./link.ts";
 import { trackedLike } from "./similar.ts";
-import { registerSubagent } from "./subagent.ts";
+import { clip, registerSubagent, summaryOf } from "./subagent.ts";
 import {
 	baseRef,
 	carryChanges,
@@ -48,6 +49,8 @@ import {
 } from "./worktree.ts";
 
 const ENTRY = "workspace-worktree";
+/** How long a worktree change and the calls made beside it wait for each other. */
+const TAKE_TURNS_MS = 30_000;
 
 /** macOS names screenshots with a narrow no-break space before AM or PM; a typed path has a plain one. */
 export function withNarrowSpaces(absolute: string): string | undefined {
@@ -103,35 +106,58 @@ export default function (pi: ExtensionAPI) {
 
 	const devshells = new Map<string, { stamp: string; pending: Promise<Devshell | undefined> }>();
 	const devshellErrors = new Map<string, string>();
-	const devshellOf = (dir: string, name?: string): Promise<Devshell | undefined> => {
+	/** The devshells to resolve again although nothing at their root changed. */
+	const outdated = new Set<string>();
+	const devshellKey = (dir: string, name = "") => `${findRoot(dir) ?? dir}#${name}`;
+	const devshellOf = async (dir: string, name?: string): Promise<Devshell | undefined> => {
 		// A flake created or edited mid-session changes the stamp, so the next command gets its devshell.
 		const stamp = devshellStamp(dir);
-		const key = name ? `${dir}#${name}` : dir;
-		let entry = devshells.get(key);
-		if (entry?.stamp !== stamp) {
-			devshellErrors.delete(key);
-			const pending = resolveDevshell(dir, name).catch((error: Error) => {
-				devshellErrors.set(key, error.message.split("\n").filter((line) => line.trim()).slice(0, 5).join("\n"));
-				devshells.delete(key);
-				return undefined;
-			});
-			entry = { stamp, pending };
-			devshells.set(key, entry);
+		const key = devshellKey(dir, name);
+		const entry = devshells.get(key);
+		if (entry?.stamp === stamp) {
+			const known = await entry.pending;
+			if (!known || intact(known.paths)) return known;
+			// Garbage collection took a part of it; the first call to see that resolves it again.
+			if (devshells.get(key) === entry) devshells.delete(key);
+			return devshellOf(dir, name);
 		}
-		return entry.pending;
+		devshellErrors.delete(key);
+		const pending = resolveDevshell(dir, name, outdated.delete(key)).catch((error: Error) => {
+			devshellErrors.set(key, error.message.split("\n").filter((line) => line.trim()).slice(0, 5).join("\n"));
+			devshells.delete(key);
+			return undefined;
+		});
+		devshells.set(key, { stamp, pending });
+		return pending;
 	};
 	const env = async (dir: string, name?: string): Promise<NodeJS.ProcessEnv> => {
 		// A command a subagent runs is not the subagent: a pi it starts must not join the link or take the limits.
 		const { [LINK_ENV]: _link, [ASK_ENV]: _ask, [CHILD_ENV]: _child, ...own } = process.env;
-		if (name === "none") return own;
-		const devshell = await devshellOf(dir, name);
-		return applyEnv(own, devshell, devshell && findRoot(sessionCwd) !== devshell.root ? await devshellOf(sessionCwd) : undefined);
+		const devshell = name === "none" ? undefined : await devshellOf(dir, name);
+		// The directory whose .envrc pi started under keeps what that sets; any other, and none, get the environment without it.
+		const home = own.DIRENV_DIR?.replace(/^-/, "");
+		if (home && name !== "none" && (dir === home || dir.startsWith(`${home}/`))) return applyEnv(own, devshell);
+		const base = withoutDirenv(own);
+		const launched = base.IN_NIX_SHELL && (name === "none" || findRoot(dir) !== findRoot(sessionCwd)) ? await devshellOf(sessionCwd) : undefined;
+		return applyEnv(base, devshell, launched);
+	};
+	/** Why `dir`'s devshell lacks a program: it failed to load, or a Nix file changed since, and then the next command loads it again. */
+	const devshellProblem = async (dir: string, name?: string): Promise<string | undefined> => {
+		const key = devshellKey(dir, name);
+		const error = devshellErrors.get(key);
+		if (error) return `devshell failed, ran without it:\n${error}`;
+		const devshell = await devshells.get(key)?.pending;
+		const file = devshell && (await newerNixFile(devshell));
+		if (!file) return undefined;
+		devshells.delete(key);
+		outdated.add(key);
+		return `devshell is older than ${file}; the next command loads it again.`;
 	};
 
 	const switchTo = (ctx: ExtensionContext, next: Worktree | undefined) => {
 		worktree = next;
 		setSessionDir(ctx, next?.path, repo?.root);
-		pi.appendEntry(ENTRY, next ?? { main: sessionCwd });
+		pi.appendEntry(ENTRY, next ?? { main: sessionCwd, guarded });
 		if (next && ctx.hasUI) ctx.ui.notify(`Worktree ${next.path} on ${next.branch}`, "info");
 	};
 
@@ -175,7 +201,7 @@ export default function (pi: ExtensionAPI) {
 	// pi's own bash would run commands past the guards and outside the devshell; run replaces it.
 	pi.registerTool({ ...createBashToolDefinition(sessionCwd), exposure: "hidden" });
 	const ssh = registerSsh(pi, () => env(cwd()), (path) => cwd(path));
-	registerShell(pi, { cwd, env, devshellError: (dir, name) => devshellErrors.get(name ? `${dir}#${name}` : dir), sshCommand: ssh.command });
+	registerShell(pi, { cwd, env, devshellError: (dir, name) => devshellErrors.get(devshellKey(dir, name)), devshellProblem, sshCommand: ssh.command });
 	registerSubagent(pi, { cwd: () => cwd(), env });
 	registerHandoff(pi, { cwd, env });
 	/** Why prune must keep a worktree: a running job has its directory. */
@@ -243,16 +269,18 @@ export default function (pi: ExtensionAPI) {
 			.getBranch()
 			.filter((entry) => entry.type === "custom" && entry.customType === ENTRY)
 			.at(-1);
-		const data = saved?.type === "custom" ? (saved.data as Worktree | { main?: string } | null | undefined) : undefined;
+		const data = saved?.type === "custom" ? (saved.data as Worktree | { main?: string; guarded?: boolean } | null | undefined) : undefined;
 		if (data && "main" in data && typeof data.main === "string" && existsSync(data.main)) {
 			sessionCwd = data.main;
 			repo = (await detectRepo(data.main)) ?? repo;
-			guarded = Boolean(repo && !repo.linked && repo.hasCommits);
+			guarded = data.guarded ?? Boolean(repo && !repo.linked && repo.hasCommits);
 			worktree = undefined;
 			setSessionDir(ctx, data.main);
 		} else {
 			worktree = data && "path" in data && existsSync(data.path) ? data : undefined;
 			setSessionDir(ctx, worktree?.path, repo?.root);
+			// Its first commits must not start the guard when this session is resumed.
+			if (repo && !repo.hasCommits) pi.appendEntry(ENTRY, { main: sessionCwd, guarded });
 		}
 	});
 
@@ -263,26 +291,54 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", (_event, ctx) => setSessionDir(ctx, undefined));
 
-	const usingCheckout = new Set<string>();
-	let transitioning: string | undefined;
+	const outside = (path: unknown) => typeof path === "string" && isAbsolute(path) && ![repo?.root, worktree?.path].some((root) => root && (path === root || path.startsWith(`${root}/`)));
+	/** Whether a call resolves something against the session's checkout: not one on a host, in another repository, or with an absolute path outside. */
+	const usesCheckout = (tool: string, input: Record<string, unknown>) => {
+		if (tool === "run") return !input.host && !outside(input.cwd);
+		if (tool === "github") return !input.repo && !outside(input.cwd);
+		if (tool === "transfer") return !outside(input.local);
+		if (tool === "nix") return !outside(input.flake);
+		return ["read", "read_text", "grep", "find", "ls", "edit", "write", "replace", "lsp", "subagent"].includes(tool) && !outside(input.path);
+	};
+	/** The calls under way in the checkout, by id, and the worktree change that waits for them or runs. */
+	const usingCheckout = new Map<string, string>();
+	let changing: string | undefined;
+	/** The scripts that made such a call. */
+	const scriptsHere = new Set<string>();
 	pi.on("tool_execution_end", ({ toolCallId }) => {
 		usingCheckout.delete(toolCallId);
-		if (transitioning === toolCallId) transitioning = undefined;
+		if (changing === toolCallId) changing = undefined;
 	});
-	pi.on("tool_call", (event, ctx) => {
+	pi.on("tool_call", async (event, ctx) => {
 		const { toolCallId, toolName, parentToolCallId } = event;
-		if (["read", "read_text", "grep", "find", "ls", "edit", "write", "replace", "run", "transfer", "worktree", "lsp", "nix", "github", "subagent"].includes(toolName)) {
-			const changes = toolName === "worktree" && event.input.action !== "list";
-			if (transitioning) return { block: true, reason: "Another worktree action is still running; await that worktree action before this one." };
-			if (changes && usingCheckout.size)
-				return { block: true, reason: "A command, file tool, or background script is still using the checkout; wait for its job, then await the worktree action on its own." };
-			const parent = parentToolCallId && trackedJob(ctx.sessionManager.getSessionId(), parentToolCallId);
-			if (parent && parent.status === "running" && parent.cwd !== cwd()) return { block: true, reason: "The background script's checkout changed. Restart it in the intended checkout." };
-			if (changes) transitioning = toolCallId;
-			else usingCheckout.add(toolCallId);
+		const input: Record<string, unknown> = event.input;
+		const changes = toolName === "worktree" && input.action !== "list" && !outside(input.repo);
+		if (changes || usesCheckout(toolName, input)) {
+			const owner = ctx.sessionManager.getSessionId();
+			// Calls made side by side take effect as if one after another: later ones wait for a change, and a change for the earlier ones.
+			const until = Date.now() + TAKE_TURNS_MS;
+			while (changing) {
+				if (Date.now() > until) return { block: true, reason: "Another worktree action is still running; call this again once it has returned." };
+				await delay(50);
+			}
+			if (changes) {
+				changing = toolCallId;
+				while (usingCheckout.size > 0 && Date.now() < until) await delay(50);
+				const script = input.action === "create" || input.action === "enter" ? [...scriptsHere].map((id) => trackedJob(owner, id)).find((job) => job?.status === "running") : undefined;
+				const busy = script ? `background script ${script.id} (${script.label})` : [...usingCheckout.values()].join("; ");
+				if (busy) {
+					changing = undefined;
+					return { block: true, reason: `Still working in this checkout: ${busy}. Wait for it or kill it with job, then call worktree again.` };
+				}
+			} else {
+				const parent = parentToolCallId && trackedJob(owner, parentToolCallId);
+				if (parent && parent.status === "running" && parent.cwd !== cwd())
+					return { block: true, reason: "The background script's checkout changed. Restart it in the intended checkout; for a command that needs none, pass an absolute cwd outside it." };
+				if (parentToolCallId) scriptsHere.add(parentToolCallId);
+				usingCheckout.set(toolCallId, clip(`${toolName} ${summaryOf(input) ?? ""}`, 80));
+			}
 		}
 		if (worktree && !existsSync(worktree.path)) switchTo(ctx, undefined);
-		const input: Record<string, unknown> = event.input;
 		if (!needsWorktree()) return;
 		const effect = effectsOf(event.toolName, input, cwd());
 		if (effect.kind === "write" && effect.paths.some(inMainCheckout)) return { block: true, reason: NEEDS_WORKTREE };
@@ -409,7 +465,7 @@ const worktreeParams = Type.Object({
 		label: "Worktree",
 		executionMode: "sequential",
 		description:
-			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree, or with name that branch's worktree, and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged (one without commits only after a day), the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch unless origin already merged it, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. Await a worktree change on its own: not in settle() with commands or file tools, and wait for any background script or job using the checkout first; list is free. Writes in the main checkout are blocked until create or enter. Results include path, branch, commit, base, active, session cwd and output. list also returns worktrees.",
+			"Control this session's git worktree under .worktrees/, or with repo, worktrees of another repository. create: a new branch from the default branch. enter: an existing branch, reusing its worktree. remove: delete the current worktree, or with name that branch's worktree, and keep its branch. exit: leave the current worktree, remove it, and return to the main checkout; a merged branch is deleted and an unmerged one kept. list. prune: delete clean worktrees whose work is merged (one without commits only after a day), the current one and a detached one included, and their branches; call it once a branch merges. carry: move uncommitted changes to paths in the main checkout (such as a file the user edited there) into the current worktree, leaving the main checkout clean. ff_main: fast-forward the default branch to name, else this worktree's branch unless origin already merged it, else origin's default branch; anything but a fast-forward is refused, and nothing is pushed. A call made beside a worktree change takes effect before or after it, in the order made. create and enter are refused while a background script works in the checkout; one that only reaches a host or an absolute cwd outside it goes on. Writes in the main checkout are blocked until create or enter. Results include path, branch, commit, base, active, session cwd and output. list also returns worktrees.",
 		promptSnippet: "Create, enter, exit, remove, list, or prune .worktrees/ worktrees; carry main-checkout changes in; fast-forward main. Create one before writing",
 		parameters: worktreeParams,
 		outputSchema: Type.Object({ ...checkout.properties, output: Type.String(), cwd: Type.String(), worktrees: Type.Optional(Type.Array(checkout)) }),
@@ -461,10 +517,10 @@ const worktreeParams = Type.Object({
 					sessionCwd = mainRoot;
 					const previous = repo;
 					repo = (await detectRepo(mainRoot)) ?? repo;
+					if (previous.linked) guarded = Boolean(repo && repo.hasCommits);
 					switchTo(ctx, undefined);
 					// The session directory is the main checkout now, even when the session started in the worktree.
 					setSessionDir(ctx, mainRoot);
-					if (previous.linked) guarded = Boolean(repo && repo.hasCommits);
 					const base = await baseRef(mainRoot);
 					let branch = target.branch ? `; branch ${target.branch} kept` : "";
 					const tip = target.branch && (await mergedBranch(mainRoot, base, target.branch));

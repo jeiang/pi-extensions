@@ -34,6 +34,7 @@ function callOf(name: string, args: Record<string, unknown>, owner: string): Omi
 		const about = trackedJob(owner, String(args.job))?.label;
 		return { label: clip(`${args.job}${about ? `: ${about}` : ""}`, 80), waits: true };
 	}
+	if (name === "run" && args.until === "exit") return { label: clip(`run ${args.command}`, 80), waits: true };
 	if (name === "github" && /^ship$|_watch$/.test(String(args.op)) && !args.background) return { label: `${args.op} ${args.pr ?? args.run ?? args.ref ?? "this branch"}`, waits: true };
 	if (name === "subagent" && !args.action && !args.background) return { label: `subagent ${args.agent ?? "briefs"}`, waits: true };
 	return { label: clip(`${name} ${summaryOf(args) ?? ""}`, 80), waits: false };
@@ -74,8 +75,8 @@ export function trackScripts(pi: ExtensionAPI) {
 			void work.then(done, done);
 			return script;
 		},
-		/** Shows in the footer what a foreground `script` waits on, and calls `handBack` once it has only waited for two minutes. Returns the function that stops. */
-		watch(id: string, script: Script, ctx: ExtensionContext, handBack: () => void): () => void {
+		/** Shows in the footer what a foreground `script` waits on, and calls `handBack`, if given, once it has only waited for two minutes. Returns the function that stops. */
+		watch(id: string, script: Script, ctx: ExtensionContext, handBack?: () => void): () => void {
 			if (!ctx.hasUI) return () => undefined;
 			const status = (text: string | undefined) => ctx.ui.setStatus(`script:${id}`, text);
 			const timer = setInterval(() => {
@@ -91,7 +92,7 @@ export function trackScripts(pi: ExtensionAPI) {
 				else status(undefined);
 				// A child's answer is its last message, so it keeps its turn; a full pool keeps a worker for the foreground.
 				const { background, limit } = workerStatus();
-				if (wait && waited >= HAND_BACK_MS && !process.env[CHILD_ENV] && background < limit - 1) handBack();
+				if (wait && waited >= HAND_BACK_MS && !process.env[CHILD_ENV] && background < limit - 1) handBack?.();
 			}, TICK_MS);
 			timers.add(timer);
 			return () => {

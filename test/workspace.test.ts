@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Type } from "typebox";
-import { cacheUsable, fromNulEnv } from "../extensions/workspace/devshell.ts";
+import { fromNulEnv, intact, storePaths } from "../extensions/workspace/devshell.ts";
 import codemode from "../extensions/codemode/index.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { HANDOFF_SCRIPT, handoffProblem } from "../extensions/workspace/handoff.ts";
@@ -462,12 +462,12 @@ return [here.active, here.branch, here.path === here.cwd, !!here.commit, here.ba
 	assert.match(toolResults(session)[0] ?? "", /\[true,"feature",true,true,"main",false,"side",true,true,true,true,true\]/);
 });
 
-test("worktree changes order sibling writes and refuse nested overlaps", async () => {
+test("worktree changes order sibling and nested writes", async () => {
 	const dir = repo();
 	const calls: Reply[] = [
 		{ tool: "worktree", args: { action: "create", name: "first" } },
 		{ tool: "worktree", args: { action: "create", name: "second" } },
-		{ tool: "codemode", args: { code: 'return await settle([tools.worktree.create({name:"third"}), tools.write({path:"nested",content:"x"})])' } },
+		{ tool: "codemode", args: { code: 'return await settle([tools.write({path:"early",content:"x"}), tools.worktree.create({name:"third"}), tools.write({path:"nested",content:"x"})])' } },
 	];
 	const { session: s } = await createTestSession({
 		cwd: dir,
@@ -488,8 +488,9 @@ test("worktree changes order sibling writes and refuse nested overlaps", async (
 	s.dispose();
 	assert.equal(existsSync(join(dir, ".worktrees/first/relative")), false);
 	assert.equal(readFileSync(join(dir, ".worktrees/second/relative"), "utf8"), "ok");
+	assert.equal(readFileSync(join(dir, ".worktrees/second/early"), "utf8"), "x");
 	assert.equal(existsSync(join(dir, ".worktrees/second/nested")), false);
-	assert.match(toolResults(s).at(-1) ?? "", /await.*worktree/i);
+	assert.equal(readFileSync(join(dir, ".worktrees/third/nested"), "utf8"), "x");
 });
 
 test("a failed child keeps its partial answer and tells the caller whether it can resume", async () => {
@@ -671,7 +672,16 @@ test("killing a tty job kills the pty's own session, not only the outer shell", 
 	s.dispose();
 	const pid = Number(readFileSync(pidFile, "utf8").trim());
 	assert.ok(Number.isInteger(pid) && pid > 1, `no pid in ${pidFile}`);
-	assert.throws(() => process.kill(pid, 0), /ESRCH/);
+	const alive = () => {
+		try {
+			return process.kill(pid, 0);
+		} catch {
+			return false;
+		}
+	};
+	// A loaded machine reaps the killed shell a moment after the kill returns.
+	for (let i = 0; i < 100 && alive(); i++) await new Promise((done) => setTimeout(done, 50));
+	assert.equal(alive(), false);
 });
 
 test("an absolute cwd runs where it names, not in the worktree", async () => {
@@ -853,8 +863,11 @@ test("a carriage-return progress line updates in place in the live view", async 
 });
 
 test("a cached devshell that names a store path the store lost is a miss", () => {
-	assert.equal(cacheUsable({ PATH: "/usr/bin:/bin" }), true);
-	assert.equal(cacheUsable({ PATH: "/nix/store/00000000000000000000000000000000-gone/bin" }), false);
+	const gone = "/nix/store/00000000000000000000000000000000-gone";
+	assert.equal(intact([]), true);
+	assert.equal(intact([gone]), false);
+	// One that was never there cannot be lost, and would make every command a miss.
+	assert.deepEqual(storePaths({ PATH: `${gone}/bin:/usr/bin` }), []);
 });
 
 test("a pane's launch script passes hostile arguments and environment through the shell unchanged", () => {

@@ -675,7 +675,8 @@ async function flakeUpdate(input: Params, flakeDir: string, signal: AbortSignal 
 	const run = await nix(["flake", "update", ...(input.input ? [input.input] : [])], flakeDir, signal);
 	if (run.code !== 0) throw failure(run, "nix flake update");
 	// nix reports each changed input on stderr, from "• Updated input" on.
-	const text = run.stderr.replace(/\u001b\[[0-9;]*m/g, "").trim();
+	// git redraws its progress after a carriage return, so only the end of each line counts.
+	const text = run.stderr.replace(/\u001b\[[0-9;]*[mK]/g, "").replace(/^.*\r(?!\n|$)/gm, "").trim();
 	return { action: "flake_update", text: text || "No inputs changed." };
 }
 

@@ -24,6 +24,8 @@ export function failureHint(error: string, code: string, rejected: string[], too
 			return `Each script starts with a fresh scope, so \`${name}\` from an earlier script is gone: compute it again, or carry it with await put(key, value) and await get(key).`;
 		return undefined;
 	}
+	if (/^InternalError: out of memory/.test(error))
+		return 'The sandbox holds 256 MiB for all a script keeps, and a parsed copy counts too. Filter files of tens of MB outside it, with rg or run("bun -", { stdin: program }), or read them in ranges.';
 	if (/^TypeError: /.test(error) && rejected.length > 0 && /\bsettle\(/.test(code))
 		return `${rejected[0]}. settle() returns {ok:false, error} for a rejection. Check item?.ok === false before using its fields.`;
 	// "at parse (native)" is JSON.parse on a command's output, not the script's own syntax.
@@ -55,7 +57,8 @@ export function retrievalHint(input: Record<string, unknown>, result: string, fa
 
 /** What to do about a program the shell did not find; undefined when that is not why the command failed. */
 export function missingProgram(exitCode: unknown, stderr: string, host: boolean): string | undefined {
-	const name = exitCode === 127 ? /([\w.+-]+): command not found/.exec(stderr)?.[1] : undefined;
+	// run() has named the devshell as the cause already.
+	const name = exitCode === 127 && !/^\[shell\] devshell /m.test(stderr) ? /([\w.+-]+): command not found/.exec(stderr)?.[1] : undefined;
 	return name && `\`${name}\` is not on ${host ? "that host's PATH" : "this directory's PATH"}: \`nix shell nixpkgs#${name} -c ${name} …\` runs it (tools.nix.search finds a package named otherwise)${host ? "" : "; a program the repository keeps using belongs in its devshell"}.`;
 }
 

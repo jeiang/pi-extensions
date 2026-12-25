@@ -293,7 +293,8 @@ export function commandHints(command: string, context: Context): Hint[] {
 		// A command started on a host with nohup is meant to outlive the connection a job handle depends on.
 		if (!host && (part.after === "&" || part.wrappers.includes("nohup") || part.wrappers.includes("setsid") || part.prog === "disown"))
 			exits.add("`cmd &` or nohup → run(cmd, { background: true }), which returns a job handle at once: handle.wait({ wait_on }), handle.read(), handle.kill()");
-		if (["kill", "pkill", "killall"].includes(part.prog) && !part.args.some((arg) => /^-(s|[A-Z0-9]+)$/.test(arg) && !/^-(9|15|2|(SIG)?(KILL|TERM|INT))$/.test(arg)))
+		// Any other target may be a process this session did not start.
+		if (part.prog === "kill" && part.args.some((arg) => /^["']?(%|\$!)/.test(arg)) && !part.args.some((arg) => /^-(s|[A-Z0-9]+)$/.test(arg) && !/^-(9|15|2|(SIG)?(KILL|TERM|INT))$/.test(arg)))
 			exits.add("To stop a command you started, start it with { background: true } and call handle.kill() or tools.job({ action: \"kill\", job })");
 	}
 	if (exits.size > 0) add("exit", `${list(exits, ". ")}.`);

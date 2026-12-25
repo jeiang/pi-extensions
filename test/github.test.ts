@@ -39,6 +39,7 @@ test("a commit watch discovers a late failing workflow before returning success"
 	writeFileSync(join(dir, "gh"), `#!/bin/sh
 case "$1 $2" in
   "pr view") echo '{"headRefOid":"abc123"}';;
+  "repo view") echo '{"url":"https://example.test/o/r"}';;
   "run list") echo '[{"databaseId":1}]';;
   "api "*) echo 1; if test -f seen; then echo 2; fi;;
   "run view")

@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify, stripVTControlCharacters } from "node:util";
 import type { AgentToolResult, ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
@@ -20,6 +21,8 @@ const LOG_LINES = 80;
 /** How long run_watch waits for a commit's first run to register, and how often it looks. */
 const REGISTER_MS = 120_000;
 const REGISTER_POLL_MS = 5_000;
+/** How long a watch goes on without an answer from GitHub before it fails. */
+const OUTAGE_MS = 30 * 60_000;
 
 interface Step {
 	name: string;
@@ -63,6 +66,7 @@ const paramsFor = (ops: readonly GithubOp[]) => Type.Object({
 	ref: Type.Optional(Type.String({ description: "run_watch: commit or branch whose runs to watch (default HEAD). workflow_run: branch or tag. repo_file, repo_tree: commit, branch, or tag (default the default branch)." })),
 	title: Type.Optional(Type.String({ description: "ship, pr_create, pr_edit, issue_create: title; a new PR without it takes the first commit's subject and body." })),
 	body: Type.Optional(Type.String({ description: "ship, pr_create, pr_edit, pr_comment, pr_close (as its comment), issue_create: text." })),
+	labels: Type.Optional(Type.Array(Type.String(), { description: "issue_create: existing labels to add." })),
 	base: Type.Optional(Type.String({ description: "ship, pr_create, pr_edit: base branch; default the repository's default branch." })),
 	head: Type.Optional(Type.String({ description: "pr_create: head branch, default the current one. pr_list: only PRs from this branch." })),
 	push: Type.Optional(Type.Boolean({ description: "pr_create: push the current branch to origin first. repo_create: push the new repository's HEAD." })),
@@ -190,14 +194,15 @@ const runsOf = (runs: RunView[]): NonNullable<Output["runs"]> =>
 		failed_jobs: r.jobs.filter(failed).map((job) => job.name),
 	}));
 
-/** Where gh runs: the checkout, and a repository that overrides it (GH_REPO, which gh api's {owner}/{repo} follows too). */
+/** Where gh runs: the checkout, and a repository that overrides it (GH_REPO, which gh api's {owner}/{repo} follows too) and outlives it. */
 interface Target {
 	cwd: string;
 	repo?: string;
 }
 
-/** GitHub's own hiccups, worth another try: a 5xx, a gateway error, or GraphQL's "Something went wrong". */
-export const TRANSIENT = /HTTP 5\d\d|\b50[0234]\b|Bad Gateway|Service Unavailable|Something went wrong|ECONNRESET|ETIMEDOUT|i\/o timeout/i;
+/** Worth another try: GitHub's own hiccups (a 5xx, a gateway error, GraphQL's "Something went wrong"), a lost network, or a gh that is being replaced. */
+export const TRANSIENT =
+	/(HTTP|status code:?) 5\d\d|Bad Gateway|Gateway Time-?out|Internal Server Error|Service Unavailable|Something went wrong|ECONNRESET|ETIMEDOUT|i\/o timeout|error connecting to|no such host|(network|host) is (unreachable|down)|no route to host|connection (refused|reset)|TLS handshake|timed out|unexpected EOF|spawn\S* '?gh'?/i;
 const ATTEMPTS = 3;
 
 /**
@@ -209,7 +214,9 @@ async function ghRun(target: Target, args: string[], write?: { settled?: () => P
 	const env = target.repo ? { ...process.env, GH_REPO: target.repo } : process.env;
 	for (let attempt = 1; ; attempt++) {
 		try {
-			return await run("gh", args, { cwd: target.cwd, env, maxBuffer: 32 * 1024 * 1024 });
+			// A worktree can be pruned under a watch, which needs only its repository.
+			const cwd = target.repo && !existsSync(target.cwd) ? tmpdir() : target.cwd;
+			return await run("gh", args, { cwd, env, maxBuffer: 32 * 1024 * 1024 });
 		} catch (error) {
 			const message = `${(error as { stderr?: string }).stderr ?? ""}\n${(error as Error).message}`;
 			const failure = new Error(((error as { stderr?: string }).stderr || (error as Error).message).trim());
@@ -222,6 +229,28 @@ async function ghRun(target: Target, args: string[], write?: { settled?: () => P
 			}
 		}
 	}
+}
+
+/** `poll`'s answer, however long the network or GitHub takes to give one, up to OUTAGE_MS: the runs a watch follows go on without this machine. */
+async function throughOutage<T>(poll: () => Promise<T>, watching: AbortSignal, show: (status: string) => void): Promise<T> {
+	const since = Date.now();
+	for (;;) {
+		try {
+			return await poll();
+		} catch (error) {
+			const message = (error as Error).message;
+			if (watching.aborted || !TRANSIENT.test(message)) throw error;
+			if (Date.now() - since > OUTAGE_MS) throw new Error(`GitHub gave no answer for ${OUTAGE_MS / 60_000} minutes. The checks may be fine; start the watch again.\n${message}`, { cause: error });
+			show(`No answer from GitHub, still trying: ${message.split("\n")[0]}`);
+			await sleep(POLL_MS, undefined, { signal: watching }).catch(() => undefined);
+		}
+	}
+}
+
+/** The repository of a pull request's or run's page, as GH_REPO takes it. */
+function repoOf(url: string): string {
+	const { host, pathname } = new URL(url);
+	return [...(host === "github.com" ? [] : [host]), ...pathname.split("/").slice(1, 3)].join("/");
 }
 
 /**
@@ -383,7 +412,7 @@ export default function (pi: ExtensionAPI) {
 	const reads = Boolean(process.env[CHILD_ENV]);
 	const ops = reads ? GITHUB_READS : ALL_OPS;
 	const waits =
-		`Waits: ${reads ? "" : "ship does a whole merge and stops before it when a check fails; "}pr_watch waits for a PR to merge or close, or with until: checks for its checks to finish, failing fast on a failed check, without merging anything; run_watch watches a commit's or PR's runs with the failed log tail. With background: true or on interrupt, a watch returns a job and wakes you on completion. GitHub's transient errors are retried.`;
+		`Waits: ${reads ? "" : "ship does a whole merge and stops before it when a check fails; "}pr_watch waits for a PR to merge or close, or with until: checks for its checks to finish, failing fast on a failed check, without merging anything; run_watch watches a commit's or PR's runs with the failed log tail. With background: true or on interrupt, a watch returns a job and wakes you on completion. GitHub's transient errors are retried, and a watch goes on through 30 minutes without network.`;
 	pi.registerTool<typeof params, Details>({
 		name: "github",
 		label: "GitHub",
@@ -407,7 +436,7 @@ export default function (pi: ExtensionAPI) {
 				if (value === undefined || value === "") throw new Error(`${op} needs ${field}.`);
 				return value;
 			};
-			const fetchPr = (pr: string | undefined) => gh<PrView>(target, ["pr", "view", ...(pr ? [pr] : []), "--json", PR_FIELDS]);
+			const fetchPr = (pr: string | undefined, from = target) => gh<PrView>(from, ["pr", "view", ...(pr ? [pr] : []), "--json", PR_FIELDS]);
 			const view = async (pr: string | undefined, note = "") => {
 				const found = await fetchPr(pr);
 				const { statusCheckRollup: _rollup, ...rest } = found;
@@ -427,22 +456,38 @@ export default function (pi: ExtensionAPI) {
 				const { stdout } = await ghRun(target, ["pr", "create", ...fill, ...(input.base ? ["--base", input.base] : []), ...args], { settled: async () => Boolean(await openPr(head)) });
 				return stdout.trim().split("\n").at(-1) || (await openPr(head));
 			};
+			const recentPrs = () => gh<Rollup[]>(target, ["pr", "list", "--state", "merged", "--limit", "3", "--json", "statusCheckRollup"]);
+			/** The commit this checkout pushed to `branch` in the last REGISTER_MS, while GitHub may still show the head before it. */
+			const justPushed = async (branch: string) => {
+				const [sha = "", ref = ""] = (await git("log", "-g", "-1", "--date=unix", "--format=%H %gd", `refs/remotes/origin/${branch}`, "--").catch(() => "")).split(" ");
+				const at = Number(/@\{(\d+)\}/.exec(ref)?.[1]) * 1000;
+				return Date.now() - at < REGISTER_MS ? sha : undefined;
+			};
 			/**
 			 * Polls a PR until it merges, closes, or fails a check, or with `checks` until they finish. With `sha` only that
 			 * head counts, what ran checks on the `recent` PRs gets REGISTER_MS to start here too, and all must have finished
-			 * twice in a row: a job can register after the one it needs has ended.
+			 * twice in a row: a job can register after the one it needs has ended. `follow` goes on with another head once
+			 * `sha` had REGISTER_MS to show.
 			 */
-			const watchPr = async (ref: string | undefined, want: { checks: boolean; sha?: string; recent?: Rollup[] }, watching: AbortSignal, show: (status: string) => void) => {
+			const watchPr = async (ref: string | undefined, want: { checks: boolean; sha?: string; recent?: Rollup[]; follow?: boolean }, watching: AbortSignal, show: (status: string) => void) => {
 				const started = Date.now();
+				const from = { ...target };
+				let head = { sha: "", since: started };
 				const recent = want.recent ?? [];
 				// Checks show up within seconds, or GitHub is slow; a repository that has none needs no full wait.
 				const registerMs = recent.length > 0 && recent.every((other) => sourcesOf(other).length === 0) ? 30_000 : REGISTER_MS;
 				let finished = 0;
 				for (;;) {
-					const found = await fetchPr(ref);
+					const found = await throughOutage(() => fetchPr(ref, from), watching, show);
 					const pr = prOf(found);
+					from.repo ??= repoOf(pr.url);
+					ref = pr.url;
+					if (pr.head_sha !== head.sha) {
+						head = { sha: pr.head_sha, since: head.sha ? Date.now() : started };
+						finished = 0;
+					}
 					const missing = missingChecks(found, recent);
-					const registered = Date.now() - started > registerMs;
+					const registered = Date.now() - head.since > registerMs;
 					const failing = pr.checks.filter(failedCheck);
 					const pending = pr.checks.filter((c) => c.status !== "COMPLETED");
 					const status = `PR #${pr.number} ${pr.state}, merge state ${pr.merge_state}${pr.auto_merge ? ", auto-merge on" : ""}; checks: ${pr.checks.length - pending.length}/${pr.checks.length} done${failing.length ? `, failed: ${failing.map((c) => c.name).join(", ")}` : ""}${missing.any.length && !registered ? `; waiting for ${missing.any.join(", ")} to start` : ""}`;
@@ -450,14 +495,14 @@ export default function (pi: ExtensionAPI) {
 					const done = (conclusion: string) => ({ pr, status, conclusion, failing, missing });
 					if (pr.state === "MERGED") return done("merged");
 					if (pr.state === "CLOSED") return done("closed");
-					if (!want.sha || pr.head_sha === want.sha) {
+					if (!want.sha || pr.head_sha === want.sha || (want.follow && Date.now() - started > REGISTER_MS)) {
 						// GitHub starts no pull_request workflow for a PR that conflicts.
-						if (want.sha && pr.mergeable === "CONFLICTING") return done("conflict");
+						if (want.sha && !want.follow && pr.mergeable === "CONFLICTING") return done("conflict");
 						if (failing.length > 0) return done("failure");
 						finished = pr.checks.length > 0 && pending.length === 0 && (missing.any.length === 0 || registered) ? finished + 1 : 0;
 						if (want.checks && finished >= (want.sha ? 2 : 1)) return done("success");
 						if (want.checks && pr.checks.length === 0 && registered) return done("none");
-					} else if (Date.now() - started > REGISTER_MS) return done("moved");
+					} else if (!want.follow && Date.now() - started > REGISTER_MS) return done("moved");
 					if (Date.now() - started > (input.timeout ?? 3600) * 1000 || watching.aborted) return done("pending");
 					await sleep(POLL_MS, undefined, { signal: watching }).catch(() => undefined);
 				}
@@ -477,8 +522,9 @@ export default function (pi: ExtensionAPI) {
 					await push(branch);
 					const url = (await openPr(branch)) ?? (await createPr(branch));
 					if ((await fetchPr(url)).isDraft) throw new Error(`${url} is a draft; pr_ready it first.`);
-					const recent = await gh<Rollup[]>(target, ["pr", "list", "--state", "merged", "--limit", "3", "--json", "statusCheckRollup"]);
+					const recent = await recentPrs();
 					return detachable(ctx.sessionManager.getSessionId(), id, cwd, `ship ${branch}`, input, async (watchSignal, attached) => {
+						const from = { ...target, repo: repoOf(url as string) };
 						const seen = await watchPr(url, { checks: true, sha, recent }, watchSignal, (status) => {
 							if (attached()) onUpdate?.({ content: [{ type: "text", text: status }], details: { runs: [] } });
 						});
@@ -488,7 +534,7 @@ export default function (pi: ExtensionAPI) {
 						};
 						if (seen.conclusion === "failure") {
 							const job = seen.failing.map((c) => /\/job\/(\d+)/.exec(c.url ?? "")?.[1]).find(Boolean);
-							const log = (job ? jobLog(target, job) : checkReport(target, sha, seen.failing.map((c) => c.name))).then((text) => filterLog(text, undefined, LOG_LINES), (error: Error) => error.message);
+							const log = (job ? jobLog(from, job) : checkReport(from, sha, seen.failing.map((c) => c.name))).then((text) => filterLog(text, undefined, LOG_LINES), (error: Error) => error.message);
 							return stop("failure", "a check failed. Fix it, commit, and ship again.", (await log) || seen.failing.map((c) => c.url ?? c.name).join("\n"));
 						}
 						if (seen.conclusion === "conflict") return stop("conflict", "it conflicts with its base. Merge the base branch into this one, resolve, commit, and ship again.");
@@ -501,13 +547,13 @@ export default function (pi: ExtensionAPI) {
 							if (watchSignal.aborted) return stop("pending", "the call was cancelled.");
 							const args = ["pr", "merge", url as string, `--${input.method ?? "merge"}`, "--match-head-commit", sha, ...(input.delete_branch === false ? [] : ["--delete-branch"])];
 							try {
-								await ghRun(target, args, { settled: async () => Boolean((await fetchPr(url)).mergedAt) });
+								await ghRun(from, args, { settled: async () => Boolean((await fetchPr(url, from)).mergedAt) });
 							} catch (error) {
 								// gh can fail after the merge, while it deletes the branch.
-								if (!(await fetchPr(url)).mergedAt) return stop("blocked", (error as Error).message);
+								if (!(await fetchPr(url, from)).mergedAt) return stop("blocked", (error as Error).message);
 							}
 						}
-						const merged = prOf(await fetchPr(url));
+						const merged = prOf(await fetchPr(url, from));
 						const output = `PR #${merged.number} merged as ${merged.merge_sha ?? "a commit GitHub does not name yet"}.\n${url}`;
 						return reply(op, output, { output, pr: merged, conclusion: "merged" });
 					}, signal);
@@ -553,8 +599,10 @@ export default function (pi: ExtensionAPI) {
 				}
 				case "pr_watch": {
 					const checks = input.until === "checks";
+					const sha = checks && !input.repo ? await justPushed((await fetchPr(input.pr)).headRefName) : undefined;
+					const recent = sha ? await recentPrs() : [];
 					return detachable(ctx.sessionManager.getSessionId(), id, cwd, `pr_watch ${input.pr ?? "current branch"}`, input, async (watchSignal, attached) => {
-						const { pr, status, conclusion } = await watchPr(input.pr, { checks }, watchSignal, (status) => {
+						const { pr, status, conclusion } = await watchPr(input.pr, { checks, sha, recent, follow: true }, watchSignal, (status) => {
 							if (attached()) onUpdate?.({ content: [{ type: "text", text: status }], details: { runs: [] } });
 						});
 						return { ...reply(op, `${status}\n${pr.url}`, { pr, conclusion }), isError: conclusion === "failure" || (conclusion === "closed" && !checks) };
@@ -569,7 +617,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				case "issue_create": {
 					// Not retried: a create whose reply was lost would file the issue twice.
-					const url = (await ghRun(target, ["issue", "create", "--title", need("title") as string, "--body", input.body ?? ""], {})).stdout.trim();
+					const url = (await ghRun(target, ["issue", "create", "--title", need("title") as string, "--body", input.body ?? "", ...(input.labels ?? []).flatMap((label) => ["--label", label])], {})).stdout.trim();
 					return reply(op, url, { output: url });
 				}
 				case "pr_comment": {
@@ -677,11 +725,17 @@ export default function (pi: ExtensionAPI) {
 							: await local("HEAD");
 				label = `run_watch ${input.pr ? `PR ${input.pr}` : (input.ref ?? "HEAD")}`;
 			}
+			const from = { ...target, repo: input.repo ?? repoOf((await gh<{ url: string }>(target, ["repo", "view", "--json", "url"])).url) };
 			return detachable(ctx.sessionManager.getSessionId(), id, cwd, label, input, async (watchSignal, attached) => {
+				let runs: RunView[] = [];
+				const steady = <T,>(poll: () => Promise<T>) =>
+					throughOutage(poll, watchSignal, (status) => {
+						if (attached()) onUpdate?.({ content: [{ type: "text", text: [renderRuns(runs), status].filter(Boolean).join("\n") }], details: { runs: [] } });
+					});
 				const discover = async () => {
 					if (!sha) return false;
 					const path = `repos/{owner}/{repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`;
-					const listed = await ghText(target, ["api", path, "--paginate", "--jq", ".workflow_runs[].id"]);
+					const listed = await steady(() => ghText(from, ["api", path, "--paginate", "--jq", ".workflow_runs[].id"]));
 					const before = ids.size;
 					for (const id of listed.trim().split(/\s+/)) if (id) ids.add(id);
 					return ids.size > before;
@@ -691,11 +745,10 @@ export default function (pi: ExtensionAPI) {
 					if (Date.now() >= registerBy) return reply(op, `No runs for ${sha} after ${REGISTER_MS / 1000}s.`, { conclusion: "none", runs: [] });
 					await sleep(REGISTER_POLL_MS, undefined, { signal: watchSignal }).catch(() => undefined);
 				}
-				let runs: RunView[] = [];
 				let failure: RunView | undefined;
 				let conclusion = "pending";
 				while (!watchSignal.aborted) {
-					runs = await Promise.all([...ids].map((runId) => gh<RunView>(target, ["run", "view", runId, "--json", RUN_FIELDS])));
+					runs = await steady(() => Promise.all([...ids].map((runId) => gh<RunView>(from, ["run", "view", runId, "--json", RUN_FIELDS]))));
 					if (attached()) onUpdate?.({ content: [{ type: "text", text: renderRuns(runs) }], details: { runs } });
 					// An invalid workflow file can fail a run without creating any jobs.
 					failure = runs.find((r) => failed(r) || r.jobs.some(failed));
@@ -712,7 +765,7 @@ export default function (pi: ExtensionAPI) {
 				let failedLog: string | undefined;
 				if (failure) {
 					conclusion = "failure";
-					const log = await ghText(target, ["run", "view", String(failure.databaseId), "--log-failed"]).catch((error: Error) => error.message);
+					const log = await ghText(from, ["run", "view", String(failure.databaseId), "--log-failed"]).catch((error: Error) => error.message);
 					failedLog = log.trimEnd().split("\n").slice(-LOG_LINES).join("\n");
 					text += `\n\nFailed log tail (${failure.workflowName}):\n${failedLog}`;
 				}
