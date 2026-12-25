@@ -29,7 +29,7 @@ Use the `nix` tool before writing an option or package name from memory:
 
 ## Validate
 
-Run repository commands through the entry point `devshell-preflight` resolves.
+`run()` is already inside the repository's devshell. When the devshell does not evaluate, commands run without it, and only the first one says so: its `stderr` starts with `[shell] devshell failed`. Fix that before trusting a check. A new `flake.nix` fails this way until `git add` stages it.
 
 Run the narrowest repository-supported evaluation or build that proves the affected output, then broader checks only when justified. Depending on the repository, this may include formatter checks, `nix flake check`, the `nix` tool's `eval`, a host toplevel build, package builds, or deploy-rs checks.
 

@@ -78,8 +78,17 @@ let copies = 0;
 for (const path of transcripts(root)) {
 	if (statSync(path).mtimeMs < cutoff || excluded.some((text) => path.includes(text))) continue;
 	const file = path.slice(root.length + 1);
-	const session: Session = { file, kind: file.includes("/subagents/") ? "sub" : "main", project: file.split("/")[0] ?? "", start: "", end: "", models: {}, users: [], calls: [], errors: [], rewrites: [] };
+	const session: Session = { file, kind: file.includes("/subagents/") ? "sub" : "main", project: file.split("/")[0] ?? "", start: "", end: "", models: {}, users: [], calls: [], skills: [], edited: [], errors: [], rewrites: [] };
 	const byId = new Map<string, Call>();
+	const inputs = new Map<Call, Record<string, unknown>>();
+	/** The skill a call that worked read where pi installs skills, or the files it changed. */
+	const note = (tool: string, input: Record<string, unknown>, ts: string) => {
+		const skill = /^read(_text)?$/.test(tool) ? /\/\.(?:pi|pi\/agent|agents)\/skills\/([^/]+)\/SKILL\.md$/.exec(String(input.path))?.[1] : undefined;
+		if (skill) session.skills.push({ ts, name: skill, by: "agent" });
+		if (!/^(edit|write|replace)$/.test(tool)) return;
+		const paths = typeof input.path === "string" ? [input.path] : [...String(input.input).matchAll(/^\[([^\]#]+)#[0-9A-F]{4}\]/gm)].map((match) => match[1]!);
+		session.edited.push(...paths.filter((path) => !session.edited.includes(path)));
+	};
 	// What the cache re-write test needs of the request before this one.
 	let previous = { end: 0, context: 0, model: "" };
 	let after = "first";
@@ -110,7 +119,9 @@ for (const path of transcripts(root)) {
 		const message = entry.message;
 		if (entry.type !== "message" || !message) continue;
 		if (message.role === "user") {
-			session.users.push({ ts, text: clip(textOf(message.content), 6000) });
+			const text = textOf(message.content);
+			session.users.push({ ts, text: clip(text, 6000) });
+			for (const [, name] of text.matchAll(/<skill name="([^"]+)" location=/g)) session.skills.push({ ts, name: name!, by: "user" });
 			after = "user";
 		} else if (message.role === "assistant") {
 			const model = `${message.provider ?? "?"}/${message.model ?? "?"}`;
@@ -141,6 +152,7 @@ for (const path of transcripts(root)) {
 				if (call.name === "codemode" && typeof input.code === "string") call.code = input.code;
 				else call.args = clip(JSON.stringify(input), 2500);
 				session.calls.push(call);
+				inputs.set(call, input);
 				if (part.id) byId.set(part.id, call);
 			}
 		} else if (message.role === "toolResult") {
@@ -158,6 +170,8 @@ for (const path of transcripts(root)) {
 			call.hinted = /(?:^|\n)Hints:\n- /.test(text);
 			call.ms = ms;
 			call.out = clip(text, call.failed ? 2500 : 700);
+			if (!call.failed) note(call.name, inputs.get(call) ?? {}, ts);
+			for (const made of nested) if (made.status === "ok") note(made.name, (made.arguments ?? {}) as Record<string, unknown>, ts);
 			call.nested = nested.map((made) => {
 				const full = JSON.stringify(made.arguments ?? {});
 				return { name: made.name, args: made.name === "run" ? clip(full, 30_000) : clip(full, 2500), status: made.status ?? "?", ms: Math.round(made.durationMs ?? 0), ...(made.error ? { error: clip(made.error, 800) } : {}) };

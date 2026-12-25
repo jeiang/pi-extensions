@@ -60,6 +60,10 @@ export interface Session {
 	models: Record<string, ModelUse>;
 	users: { ts: string; text: string }[];
 	calls: Call[];
+	/** Each time a skill's text reached the model: read by the agent, or typed by the user as /skill:. */
+	skills: { ts: string; name: string; by: "agent" | "user" }[];
+	/** The files that edit, write, and replace calls changed, each once. */
+	edited: string[];
 	/** Provider errors, as the assistant message reported them. */
 	errors: { ts: string; model: string; text: string }[];
 	rewrites: Rewrite[];

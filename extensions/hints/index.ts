@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { HELPER_NAMES } from "../codemode/names.ts";
 import { effectsOf } from "../workspace/effects.ts";
-import { commandHints, type Hint, type Rule } from "./rules.ts";
+import { commandHints, type Hint, type Rule, SKILLS } from "./rules.ts";
 
 /** Results that carry a rule's advice before it stops: a model that ignored it three times is not moved by the next. */
 const SHOWINGS = 3;
@@ -59,14 +59,6 @@ export function missingProgram(exitCode: unknown, stderr: string, host: boolean)
 	return name && `\`${name}\` is not on ${host ? "that host's PATH" : "this directory's PATH"}: \`nix shell nixpkgs#${name} -c ${name} …\` runs it (tools.nix.search finds a package named otherwise)${host ? "" : "; a program the repository keeps using belongs in its devshell"}.`;
 }
 
-/** Files a skill covers, and the skill to read before editing them. */
-const SKILLS: [RegExp, string][] = [
-	[/\.zig$|(^|\/)build\.zig\.zon$/, "zig"],
-	[/\.nix$|(^|\/)flake\.lock$/, "nixos-change-validation"],
-	[/(^|\/)\.github\/workflows\/[^/]+\.ya?ml$/, "gha-security-review"],
-	[/\.(svelte|css|html|tsx|astro)$/, "modern-web-guidance"],
-];
-
 /** What one script did, kept until its result returns. */
 interface Script {
 	tools: ReadonlySet<string>;
@@ -115,10 +107,11 @@ export default function (pi: ExtensionAPI) {
 		const skill = pi.getCommands().find((command) => command.source === "skill" && command.name === `skill:${name}`);
 		if (!skill) return undefined;
 		reminded.add(name);
-		// A read, a /skill: expansion, and this reminder all leave the skill's path in the transcript; system messages list every skill.
+		// A listing shows the skill's path too, so look for its frontmatter, its /skill: block, or this reminder; system messages list every skill.
+		const seen = new RegExp(`---\\\\+n(2:)?name: \\W*${name}\\b|<skill name=\\W*${name}\\b|without the ${name} skill`);
 		const branch = ctx.sessionManager.getBranch();
 		const since = branch.findLastIndex((entry) => entry.type === "compaction") + 1;
-		const known = branch.slice(since).some((entry) => entry.type === "message" && (entry.message.role as string) !== "system" && JSON.stringify(entry.message).includes(`${name}/SKILL.md`));
+		const known = branch.slice(since).some((entry) => entry.type === "message" && (entry.message.role as string) !== "system" && seen.test(JSON.stringify(entry.message)));
 		return known ? undefined : `This session edits ${path.split("/").at(-1)} without the ${name} skill: read ${skill.sourceInfo.path} before the next edit.`;
 	};
 

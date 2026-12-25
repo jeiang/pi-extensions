@@ -1,5 +1,8 @@
 // The default report over a corpus from extract.ts: bun report.ts <corpus.jsonl> [--split <ISO date>]
-import { commandHints, type Rule } from "../../../extensions/hints/rules.ts";
+import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { commandHints, type Rule, SKILLS } from "../../../extensions/hints/rules.ts";
 import { type Call, loadCorpus, modelLabel, type Nested, type Session, weekOf } from "./corpus.ts";
 
 const args = process.argv.slice(2);
@@ -220,6 +223,29 @@ section("Codemode worker contention", table([
 		return [name, own.length, blocked.length - refused, refused, new Set(blocked.map((a) => a.session.file)).size, new Set(blocked.map((a) => a.session.project)).size];
 	}),
 ]));
+
+// Skills: who loaded each installed one, and the sessions that edited its files without it.
+const installed = [join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "skills"), join(homedir(), ".agents", "skills")]
+	.flatMap((dir) => (existsSync(dir) ? readdirSync(dir).filter((name) => existsSync(join(dir, name, "SKILL.md"))) : []));
+const loads = [...new Set([...installed, ...sessions.flatMap((session) => session.skills.map((load) => load.name))])].map((name) => {
+	const own = sessions.filter((session) => session.skills.some((load) => load.name === name));
+	const main = own.filter((session) => session.kind === "main");
+	const files = SKILLS.find(([, skill]) => skill === name)?.[0];
+	const edited = files && sessions.filter((session) => session.kind === "main" && session.edited.some((path) => files.test(path)));
+	return {
+		name: installed.includes(name) ? name : `${name} (not installed)`,
+		main: main.length,
+		typed: main.filter((session) => session.skills.some((load) => load.name === name && load.by === "user")).length,
+		sub: own.length - main.length,
+		last: own.flatMap((session) => session.skills.filter((load) => load.name === name).map((load) => load.ts.slice(0, 10))).sort().at(-1) ?? "never",
+		edited: edited ? edited.length : "-",
+		without: edited ? edited.filter((session) => !own.includes(session)).length : "-",
+	};
+});
+section(
+	"Skill loads, in sessions",
+	table([["skill", "main", "typed", "subagent", "last", "edited its files", "without it"], ...loads.sort((a, b) => b.main - a.main || b.sub - a.sub || a.name.localeCompare(b.name)).map((row) => Object.values(row))]),
+);
 
 // Waits: where the wall time of scripts went.
 const waitOf = (made: Nested): string | undefined => {

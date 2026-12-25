@@ -59,6 +59,7 @@ output from the command's log; it is longer than a tail.
 | Tool failures per 1,000 | Separate top-level (`model:`) and nested (`script:`) calls. Sessions and projects count distinct affected transcripts and project directories. |
 | Tool usage and observed hint rates | Per model across both layers. Count a displayed Hints block once per top-level result before clipping. Unknown hint history is excluded from the denominator. |
 | Codemode worker contention | Worker acquisition timeouts and explicit capacity refusals, by foreground/background request. |
+| Skill loads | Sessions that loaded each installed skill, how many of them typed it, and the last load. For a skill the hints remind of, also the main sessions that edited its files, and those that did so without it. A load says the text was shown, not that it helped: compare sessions of one kind with and without the skill. |
 | Waits inside scripts | Time in `sleep`, watches, job waits, subagents, and questionnaires. |
 | Cost at list price | pi's price table, not what a subscription paid. A cache re-write is a request that read under a fifth of the previous context from the cache and wrote over three fifths of it again. |
 | Provider errors | What the model providers answered instead of a reply, by model. |
