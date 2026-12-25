@@ -18,7 +18,7 @@ test("a lost ssh acknowledgement never dispatches a second remote command", asyn
 				registerShell(pi, {
 					cwd: () => process.cwd(),
 					env: async () => process.env,
-					devshellError: () => undefined,
+					devshellError: () => undefined, devshellProblem: async () => undefined,
 					sshCommand: async () => {
 						launches++;
 						return { command: "echo mux_client_request_session >&2", stop: "true", release: () => undefined };

@@ -18,6 +18,7 @@ import { editDistance } from "./distance.ts";
 import { maskSecrets } from "../guards/index.ts";
 import { afterTurn, endTurn, type JobState, type Task, type TrackedJob, jobInfo, onCompletion, registerJob, releaseJobs, startTurn, trackedJob, trackedJobs, workerStatus } from "./jobs.ts";
 import { watchNix } from "./nixwatch.ts";
+import { plainGit } from "./devshell.ts";
 import { freshParam } from "./ssh.ts";
 import { clip } from "./subagent.ts";
 import { registerWakeRenderer, sendWake } from "./wake.ts";
@@ -33,6 +34,8 @@ const TAIL_LINES = 30;
 /** A shell command's stderr is captured separately, so a JSON payload on stdout stays parseable. */
 const STDERR_MAX_BYTES = 256 * 1024;
 const ERR_POLL_MS = 500;
+/** A devshell that takes longer to load is worth a word: the command that waited for it may not need one. */
+const SLOW_DEVSHELL_MS = 10_000;
 /** A pipe write that waits off the event loop, so a full pipe never freezes the session. */
 const writeFd = promisify(write);
 const execRemote = promisify(execFile);
@@ -322,6 +325,8 @@ export interface ShellOptions {
 	env: (cwd: string, devshell?: string) => Promise<NodeJS.ProcessEnv>;
 	/** Why the devshell for `cwd` failed to load, if it did. */
 	devshellError: (cwd: string, devshell?: string) => string | undefined;
+	/** Why that devshell can lack a program, looked up when a command did not find one. */
+	devshellProblem: (cwd: string, devshell?: string) => Promise<string | undefined>;
 	/** The local commands that run `command` on a host over the shared connection and `stop` it there; `release` gives the session back. */
 	sshCommand: (input: { host: string; command: string; stop: string; cwd?: string; tty?: boolean; stdin?: boolean; ssh?: Static<typeof sshParams> }) => Promise<{ command: string; stop: string; release: () => void }>;
 }
@@ -438,8 +443,11 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		mkdirSync(logDir, { recursive: true });
 		const id = `job${next++}`;
 		const log = join(logDir, `${process.pid}-${id}.log`);
-		const env = start.remote ? process.env : await options.env(cwd, start.devshell);
-		const devshellError = start.remote ? undefined : options.devshellError(cwd, start.devshell);
+		const shell = start.devshell ?? (plainGit(command) ? "none" : undefined);
+		const asked = Date.now();
+		const env = start.remote ? process.env : await options.env(cwd, shell);
+		const loading = Date.now() - asked;
+		const devshellError = start.remote || shell === "none" ? undefined : options.devshellError(cwd, shell);
 		// Text for stdin goes through a file; an interactive job reads a pipe that job write feeds.
 		let stdinFile: string | undefined;
 		let stdinFd: number | undefined;
@@ -455,7 +463,11 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 		// stderr goes to its own file, inside the pty too, so a command's JSON on stdout stays parseable.
 		const errFile = join(logDir, `${process.pid}-${id}.err`);
 		const devshell = `${cwd}#${start.devshell ?? ""}`;
-		writeFileSync(errFile, devshellError && !reported.has(devshell) ? `[shell] devshell failed, ran without it:\n${devshellError}\n` : "");
+		const notes = [
+			...(devshellError && !reported.has(devshell) ? [`devshell failed, ran without it:\n${devshellError}`] : []),
+			...(loading > SLOW_DEVSHELL_MS && !start.remote ? [`loading the devshell of ${cwd} took ${duration(loading)}; a command that needs none starts at once with devshell: "none"`] : []),
+		];
+		writeFileSync(errFile, notes.map((note) => `[shell] ${note}\n`).join(""));
 		if (devshellError) reported.add(devshell);
 		writeFileSync(log, "");
 		// A tty's shell is its own session, so its pid is the only handle on the group that holds the command.
@@ -500,7 +512,10 @@ export function registerShell(pi: ExtensionAPI, options: ShellOptions) {
 					stdout.push(text);
 				},
 			})
-			.then(({ exitCode }) => {
+			.then(async ({ exitCode }) => {
+				// The first command's notice is easily missed, and "command not found" alone points away from the devshell.
+				const problem = exitCode === 127 && !start.remote && shell !== "none" && !notes[0]?.startsWith("devshell") ? await options.devshellProblem(cwd, shell) : undefined;
+				if (problem) appendFileSync(errFile, `[shell] ${problem}\n`);
 				job.status = "exited";
 				job.exitCode = exitCode;
 			})

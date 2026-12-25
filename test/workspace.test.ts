@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Type } from "typebox";
-import { cacheUsable, fromNulEnv } from "../extensions/workspace/devshell.ts";
+import { fromNulEnv, intact, storePaths } from "../extensions/workspace/devshell.ts";
 import codemode from "../extensions/codemode/index.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { HANDOFF_SCRIPT, handoffProblem } from "../extensions/workspace/handoff.ts";
@@ -863,8 +863,11 @@ test("a carriage-return progress line updates in place in the live view", async 
 });
 
 test("a cached devshell that names a store path the store lost is a miss", () => {
-	assert.equal(cacheUsable({ PATH: "/usr/bin:/bin" }), true);
-	assert.equal(cacheUsable({ PATH: "/nix/store/00000000000000000000000000000000-gone/bin" }), false);
+	const gone = "/nix/store/00000000000000000000000000000000-gone";
+	assert.equal(intact([]), true);
+	assert.equal(intact([gone]), false);
+	// One that was never there cannot be lost, and would make every command a miss.
+	assert.deepEqual(storePaths({ PATH: `${gone}/bin:/usr/bin` }), []);
 });
 
 test("a pane's launch script passes hostile arguments and environment through the shell unchanged", () => {

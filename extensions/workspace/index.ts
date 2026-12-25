@@ -13,7 +13,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { type Static, type TObject, Type } from "typebox";
 import { sessionPath, setSessionDir } from "./cwd.ts";
 import { effectsOf } from "./effects.ts";
-import { applyEnv, type Devshell, devshellStamp, findRoot, resolveDevshell } from "./devshell.ts";
+import { applyEnv, type Devshell, devshellStamp, findRoot, intact, newerNixFile, resolveDevshell, withoutDirenv } from "./devshell.ts";
 import { structuredGrep } from "./grep.ts";
 import { registerHandoff } from "./handoff.ts";
 import { hashlineTools, sessionPatch } from "./hashline.ts";
@@ -106,29 +106,52 @@ export default function (pi: ExtensionAPI) {
 
 	const devshells = new Map<string, { stamp: string; pending: Promise<Devshell | undefined> }>();
 	const devshellErrors = new Map<string, string>();
-	const devshellOf = (dir: string, name?: string): Promise<Devshell | undefined> => {
+	/** The devshells to resolve again although nothing at their root changed. */
+	const outdated = new Set<string>();
+	const devshellKey = (dir: string, name = "") => `${findRoot(dir) ?? dir}#${name}`;
+	const devshellOf = async (dir: string, name?: string): Promise<Devshell | undefined> => {
 		// A flake created or edited mid-session changes the stamp, so the next command gets its devshell.
 		const stamp = devshellStamp(dir);
-		const key = name ? `${dir}#${name}` : dir;
-		let entry = devshells.get(key);
-		if (entry?.stamp !== stamp) {
-			devshellErrors.delete(key);
-			const pending = resolveDevshell(dir, name).catch((error: Error) => {
-				devshellErrors.set(key, error.message.split("\n").filter((line) => line.trim()).slice(0, 5).join("\n"));
-				devshells.delete(key);
-				return undefined;
-			});
-			entry = { stamp, pending };
-			devshells.set(key, entry);
+		const key = devshellKey(dir, name);
+		const entry = devshells.get(key);
+		if (entry?.stamp === stamp) {
+			const known = await entry.pending;
+			if (!known || intact(known.paths)) return known;
+			// Garbage collection took a part of it; the first call to see that resolves it again.
+			if (devshells.get(key) === entry) devshells.delete(key);
+			return devshellOf(dir, name);
 		}
-		return entry.pending;
+		devshellErrors.delete(key);
+		const pending = resolveDevshell(dir, name, outdated.delete(key)).catch((error: Error) => {
+			devshellErrors.set(key, error.message.split("\n").filter((line) => line.trim()).slice(0, 5).join("\n"));
+			devshells.delete(key);
+			return undefined;
+		});
+		devshells.set(key, { stamp, pending });
+		return pending;
 	};
 	const env = async (dir: string, name?: string): Promise<NodeJS.ProcessEnv> => {
 		// A command a subagent runs is not the subagent: a pi it starts must not join the link or take the limits.
 		const { [LINK_ENV]: _link, [ASK_ENV]: _ask, [CHILD_ENV]: _child, ...own } = process.env;
-		if (name === "none") return own;
-		const devshell = await devshellOf(dir, name);
-		return applyEnv(own, devshell, devshell && findRoot(sessionCwd) !== devshell.root ? await devshellOf(sessionCwd) : undefined);
+		const devshell = name === "none" ? undefined : await devshellOf(dir, name);
+		// The directory whose .envrc pi started under keeps what that sets; any other, and none, get the environment without it.
+		const home = own.DIRENV_DIR?.replace(/^-/, "");
+		if (home && name !== "none" && (dir === home || dir.startsWith(`${home}/`))) return applyEnv(own, devshell);
+		const base = withoutDirenv(own);
+		const launched = base.IN_NIX_SHELL && (name === "none" || (devshell && findRoot(sessionCwd) !== devshell.root)) ? await devshellOf(sessionCwd) : undefined;
+		return applyEnv(base, devshell, launched);
+	};
+	/** Why `dir`'s devshell lacks a program: it failed to load, or a Nix file changed since, and then the next command loads it again. */
+	const devshellProblem = async (dir: string, name?: string): Promise<string | undefined> => {
+		const key = devshellKey(dir, name);
+		const error = devshellErrors.get(key);
+		if (error) return `devshell failed, ran without it:\n${error}`;
+		const devshell = await devshells.get(key)?.pending;
+		const file = devshell && (await newerNixFile(devshell));
+		if (!file) return undefined;
+		devshells.delete(key);
+		outdated.add(key);
+		return `devshell is older than ${file}; the next command loads it again.`;
 	};
 
 	const switchTo = (ctx: ExtensionContext, next: Worktree | undefined) => {
@@ -178,7 +201,7 @@ export default function (pi: ExtensionAPI) {
 	// pi's own bash would run commands past the guards and outside the devshell; run replaces it.
 	pi.registerTool({ ...createBashToolDefinition(sessionCwd), exposure: "hidden" });
 	const ssh = registerSsh(pi, () => env(cwd()), (path) => cwd(path));
-	registerShell(pi, { cwd, env, devshellError: (dir, name) => devshellErrors.get(name ? `${dir}#${name}` : dir), sshCommand: ssh.command });
+	registerShell(pi, { cwd, env, devshellError: (dir, name) => devshellErrors.get(devshellKey(dir, name)), devshellProblem, sshCommand: ssh.command });
 	registerSubagent(pi, { cwd: () => cwd(), env });
 	registerHandoff(pi, { cwd, env });
 	/** Why prune must keep a worktree: a running job has its directory. */
