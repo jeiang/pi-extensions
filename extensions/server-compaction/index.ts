@@ -1,5 +1,5 @@
 // Server-side compaction for Anthropic and Codex: saves the provider checkpoint and replays it to the same model.
-import type { Api, Message, Model } from "@earendil-works/pi-ai";
+import { type Api, calculateCost, getPromptCacheTtlMs, type Message, type Model } from "@earendil-works/pi-ai";
 import {
 	compact,
 	convertToLlm,
@@ -60,7 +60,27 @@ function fileLists(preparation: Preparation): { readFiles: string[]; modifiedFil
 	return { readFiles: [...read].filter((file) => !modified.has(file)).sort(), modifiedFiles: [...modified].sort() };
 }
 
+/** The session's last request as it went out, and the entry it ended with. */
+interface Sent {
+	payload: Record<string, unknown>;
+	leaf: string | null;
+	at: number;
+}
+
+/**
+ * The payload of `sent` when it holds all that is to be summarized and its cache entry still lives. Sent again it is read
+ * from the cache, at a tenth of the price; the messages it has past that point stay in the context as well.
+ */
+export function cachedPayload(sent: Sent | undefined, model: Model<Api>, branch: { id: string }[], firstKeptEntryId: string, now: number) {
+	const ttl = getPromptCacheTtlMs(model, undefined);
+	if (!sent || sent.payload.model !== model.id || ttl === undefined || now - sent.at >= ttl) return undefined;
+	const last = branch.findIndex((entry) => entry.id === sent.leaf);
+	const kept = branch.findIndex((entry) => entry.id === firstKeptEntryId);
+	return last >= 0 && kept >= 0 && kept <= last + 1 ? sent.payload : undefined;
+}
+
 export default function (pi: ExtensionAPI) {
+	let sent: Sent | undefined;
 	async function serverCompaction(
 		ctx: ExtensionContext,
 		model: Model<Api>,
@@ -84,6 +104,7 @@ export default function (pi: ExtensionAPI) {
 		const instructions = customInstructions
 			? `Summarize the conversation so another model can continue the work. Additional focus: ${customInstructions}`
 			: undefined;
+		const cached = api === "anthropic-messages" ? cachedPayload(sent, model, ctx.sessionManager.getBranch(), preparation.firstKeptEntryId, Date.now()) : undefined;
 		const collect = collector(api);
 		const response = await ctx.modelRegistry
 			.streamSimple(
@@ -93,6 +114,7 @@ export default function (pi: ExtensionAPI) {
 					signal,
 					cacheRetention: "none",
 					onPayload: (payload) => {
+						if (cached) return compactionRequest(api, cached, instructions);
 						const replayed = previous && replay(payload, previous.details.checkpoint, summaryText(previous.summary));
 						return compactionRequest(api, replayed ?? payload, instructions);
 					},
@@ -108,6 +130,7 @@ export default function (pi: ExtensionAPI) {
 		let checkpoint: Checkpoint = native.checkpoint;
 		let summary: string;
 		let usage = native.usage ?? response.usage;
+		calculateCost(model, usage);
 		if (checkpoint.api === "anthropic-messages") {
 			// File lists stay outside the signed block, which the server rejects if changed.
 			const fileContext = formatFiles(readFiles, modifiedFiles);
@@ -132,7 +155,10 @@ export default function (pi: ExtensionAPI) {
 		stopListening?.();
 		stopListening = undefined;
 	};
-	pi.on("session_compact", clearListener);
+	pi.on("session_compact", () => {
+		sent = undefined;
+		clearListener();
+	});
 	pi.on("session_compact_failed", clearListener);
 	pi.on("session_shutdown", clearListener);
 	pi.on("session_before_compact", async (event, ctx) => {
@@ -161,8 +187,19 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
+	// pi also sends summaries through this event: between runs, or without tools.
+	let running = false;
+	pi.on("agent_start", () => {
+		running = true;
+	});
+	pi.on("agent_end", () => {
+		running = false;
+	});
 	pi.on("before_provider_request", (event, ctx) => {
 		const previous = latestCheckpoint(ctx.sessionManager.getBranch());
-		return previous && replay(event.payload, previous.details.checkpoint, summaryText(previous.summary));
+		const replayed = previous && replay(event.payload, previous.details.checkpoint, summaryText(previous.summary));
+		const payload = (replayed ?? event.payload) as Record<string, unknown>;
+		if (running && Array.isArray(payload.tools) && payload.tools.length > 0) sent = { payload, leaf: ctx.sessionManager.getLeafId(), at: Date.now() };
+		return replayed;
 	});
 }
