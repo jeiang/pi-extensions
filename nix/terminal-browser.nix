@@ -98,6 +98,8 @@ in
       mkdir -p $out/lib $out/bin
       # GNU tar unpacks the macOS tarball's AppleDouble entries as ._* files, which break the app's signature.
       find . -name '._*' -delete
+      # The CLI links this skill into every agent's home on its first run; the browser tool covers it.
+      rm -r skills
       cp -R . $out/lib/terminal-browser
       makeWrapper $out/lib/terminal-browser/bin/terminal-browser $out/bin/terminal-browser \
         --set TERMINAL_BROWSER_NO_TELEMETRY 1 \
