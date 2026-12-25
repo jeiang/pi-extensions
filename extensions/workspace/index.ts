@@ -12,6 +12,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { type Static, type TObject, Type } from "typebox";
 import { hasPlaceholder, revealFor } from "../guards/secrets.ts";
+import { registerCompacted } from "./compacted.ts";
 import { sessionPath, setSessionDir } from "./cwd.ts";
 import { effectsOf } from "./effects.ts";
 import { applyEnv, type Devshell, devshellStamp, findRoot, intact, newerNixFile, resolveDevshell, withoutDirenv } from "./devshell.ts";
@@ -224,6 +225,7 @@ export default function (pi: ExtensionAPI) {
 	const link = process.env[LINK_ENV];
 	if (link) registerChildLink(pi, link);
 	registerInterrupt(pi);
+	registerCompacted(pi);
 	const sleeps = new Map<string, () => void>();
 	pi.registerTool({
 		name: "sleep",
