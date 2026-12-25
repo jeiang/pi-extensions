@@ -20,6 +20,12 @@ import {
 	readDetails,
 	replay,
 } from "./protocol.ts";
+import { CHILD_ENV } from "../workspace/link.ts";
+
+/** An idle session with more context than this is compacted while its cache lives, so that coming back does not write all of it again. */
+const IDLE_TOKENS = 250_000;
+/** What the cache still has to live when that starts. */
+const IDLE_MARGIN_MS = 5 * 60_000;
 
 type Preparation = SessionBeforeCompactEvent["preparation"];
 
@@ -195,6 +201,27 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_end", () => {
 		running = false;
 	});
+	let idle: ReturnType<typeof setInterval> | undefined;
+	pi.on("agent_start", () => clearInterval(idle));
+	pi.on("session_shutdown", () => clearInterval(idle));
+	pi.on("agent_settled", (_event, ctx) => {
+		clearInterval(idle);
+		const ttl = ctx.model && nativeApi(ctx.model) === "anthropic-messages" ? getPromptCacheTtlMs(ctx.model, undefined) : undefined;
+		// A cache of a few minutes ends while the user still reads the answer.
+		if (!ctx.hasUI || process.env[CHILD_ENV] || ttl === undefined || ttl < 4 * IDLE_MARGIN_MS) return;
+		idle = setInterval(() => {
+			const left = (sent?.at ?? 0) + ttl - Date.now();
+			if (left > IDLE_MARGIN_MS) return;
+			clearInterval(idle);
+			const last = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+			const failed = last?.type === "message" && last.message.role === "assistant" && last.message.stopReason === "error";
+			// A Mac that slept until now finds the cache gone, and a usage limit would refuse this request too.
+			if (left < IDLE_MARGIN_MS / 2 || failed || sent?.payload.model !== ctx.model?.id) return;
+			if (!ctx.isIdle() || ctx.hasPendingMessages() || (ctx.getContextUsage()?.tokens ?? 0) < IDLE_TOKENS) return;
+			ctx.compact({ onComplete: () => ctx.ui.notify("Compacted while idle, before the prompt cache expired.", "info") });
+		}, 60_000);
+	});
+
 	pi.on("before_provider_request", (event, ctx) => {
 		const previous = latestCheckpoint(ctx.sessionManager.getBranch());
 		const replayed = previous && replay(event.payload, previous.details.checkpoint, summaryText(previous.summary));
