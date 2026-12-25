@@ -131,7 +131,7 @@ export default function (pi: ExtensionAPI) {
 	const switchTo = (ctx: ExtensionContext, next: Worktree | undefined) => {
 		worktree = next;
 		setSessionDir(ctx, next?.path, repo?.root);
-		pi.appendEntry(ENTRY, next ?? { main: sessionCwd });
+		pi.appendEntry(ENTRY, next ?? { main: sessionCwd, guarded });
 		if (next && ctx.hasUI) ctx.ui.notify(`Worktree ${next.path} on ${next.branch}`, "info");
 	};
 
@@ -243,16 +243,18 @@ export default function (pi: ExtensionAPI) {
 			.getBranch()
 			.filter((entry) => entry.type === "custom" && entry.customType === ENTRY)
 			.at(-1);
-		const data = saved?.type === "custom" ? (saved.data as Worktree | { main?: string } | null | undefined) : undefined;
+		const data = saved?.type === "custom" ? (saved.data as Worktree | { main?: string; guarded?: boolean } | null | undefined) : undefined;
 		if (data && "main" in data && typeof data.main === "string" && existsSync(data.main)) {
 			sessionCwd = data.main;
 			repo = (await detectRepo(data.main)) ?? repo;
-			guarded = Boolean(repo && !repo.linked && repo.hasCommits);
+			guarded = data.guarded ?? Boolean(repo && !repo.linked && repo.hasCommits);
 			worktree = undefined;
 			setSessionDir(ctx, data.main);
 		} else {
 			worktree = data && "path" in data && existsSync(data.path) ? data : undefined;
 			setSessionDir(ctx, worktree?.path, repo?.root);
+			// Its first commits must not start the guard when this session is resumed.
+			if (repo && !repo.hasCommits) pi.appendEntry(ENTRY, { main: sessionCwd, guarded });
 		}
 	});
 
@@ -461,10 +463,10 @@ const worktreeParams = Type.Object({
 					sessionCwd = mainRoot;
 					const previous = repo;
 					repo = (await detectRepo(mainRoot)) ?? repo;
+					if (previous.linked) guarded = Boolean(repo && repo.hasCommits);
 					switchTo(ctx, undefined);
 					// The session directory is the main checkout now, even when the session started in the worktree.
 					setSessionDir(ctx, mainRoot);
-					if (previous.linked) guarded = Boolean(repo && repo.hasCommits);
 					const base = await baseRef(mainRoot);
 					let branch = target.branch ? `; branch ${target.branch} kept` : "";
 					const tip = target.branch && (await mergedBranch(mainRoot, base, target.branch));
