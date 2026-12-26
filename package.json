@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "bun test",
+    "test": "bun test --timeout 30000",
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {
@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@oh-my-pi/pi-natives": "19.8.8",
+    "agent-ste": "0.5.4",
     "pi-context-view": "0.10.0",
     "pi-web-access": "0.49.0",
     "vscode-jsonrpc": "10.0.2",

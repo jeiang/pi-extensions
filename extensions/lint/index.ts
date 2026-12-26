@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { Violation } from "agent-ste/src/host/lint.mjs";
 import { sessionDir, sessionRoot } from "../workspace/cwd.ts";
+import { commitMessages, configProblem, fileFaults, textFaults } from "./prose.ts";
 
 interface Rule {
 	pattern: RegExp;
@@ -77,7 +79,46 @@ function changedPaths(toolName: string, input: Record<string, unknown>): string[
 	return typeof input.path === "string" ? [input.path] : [];
 }
 
+/** The faults as a list, each message once. */
+function listed(faults: Violation[]): string {
+	const counts = new Map<string, number>();
+	for (const { message } of faults) counts.set(message, (counts.get(message) ?? 0) + 1);
+	return [...counts].slice(0, 12).map(([message, count]) => `- ${message}${count > 1 ? ` (${count}x)` : ""}`).join("\n");
+}
+
 export default function (pi: ExtensionAPI) {
+	pi.on("session_start", (_event, ctx) => {
+		const problem = configProblem(ctx.cwd);
+		if (problem && ctx.hasUI) ctx.ui.notify(`Writing rules: ${problem}`, "warning");
+	});
+
+	/** The commit messages that were held back once. */
+	const held = new Set<string>();
+	pi.on("tool_call", (event, ctx) => {
+		const { command, stdin, cwd = ".", host } = event.input as Record<string, unknown>;
+		if (event.toolName !== "run" || host || typeof command !== "string" || !command.includes("commit")) return;
+		const dir = resolve(sessionDir(ctx), String(cwd));
+		const messages = commitMessages(command, typeof stdin === "string" ? stdin : undefined, dir).filter((message) => !held.has(message));
+		const faults = messages.flatMap((message) => textFaults(message, dir)).filter(({ severity }) => severity === "hard");
+		if (faults.length === 0) return;
+		for (const message of messages) held.add(message);
+		return { block: true, reason: `Nothing ran, because the commit message breaks the user's writing rules:\n${listed(faults)}\nChange what they are right about and run it again. The same message passes the second time.` };
+	});
+
+	/** The faults of the last reply, for the next run to hear of. */
+	let faults: Violation[] = [];
+	pi.on("agent_settled", (_event, ctx) => {
+		const reply = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+		if (reply?.type !== "message" || reply.message.role !== "assistant" || reply.message.stopReason !== "stop") return;
+		faults = textFaults(reply.message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n"), sessionDir(ctx));
+	});
+	pi.on("before_agent_start", (event) => {
+		if (event.messageType !== "user" || faults.length === 0) return;
+		const content = `Your last reply broke the user's writing rules:\n${listed(faults)}\nKeep to them from here on, and do not mention it.`;
+		faults = [];
+		return { message: { customType: "writing", content, display: false } };
+	});
+
 	pi.on("tool_result", (event, ctx) => {
 		if (event.isError || (event.toolName !== "edit" && event.toolName !== "write" && event.toolName !== "replace")) return;
 		// A scratch file or one under /tmp reaches no commit, so its debug output is the point.
@@ -96,7 +137,9 @@ export default function (pi: ExtensionAPI) {
 				: addedLines(diffOf(event.details) ?? "");
 		// The diff of several files does not say which line is whose, so the widest limit holds.
 		const limit = Math.max(...changed.map((path) => lineLimit(resolve(sessionDir(ctx), path.replace(/^@/, "")))));
-		const findings = lintLines(lines, limit);
+		const texts = new Map(lines);
+		const prose = changed.flatMap((path) => fileFaults(resolve(sessionDir(ctx), path.replace(/^@/, "")), root, lines).map(({ line, message }): Finding => ({ line, message, text: texts.get(line)?.trim() ?? "" })));
+		const findings = [...lintLines(lines, limit), ...prose].sort((a, b) => a.line - b.line);
 		if (findings.length === 0) return;
 		const report = findings.map((f) => `L${f.line}: ${f.message}\n  ${f.text.slice(0, 160)}`).join("\n");
 		return { content: [...event.content, { type: "text", text: `\nLint (added lines):\n${report}` }] };

@@ -36,6 +36,7 @@ const REWRITE: Guard = { key: "history", title: "Allow a history rewrite?", guid
 /** Shares its grants with the local rewrites, but is never the decision model's to allow. */
 const FORCE_PUSH: Guard = { ...REWRITE };
 const SECRET: Guard = { key: "secrets", title: "Allow decrypting secrets?", guidance: DECRYPT };
+const MAC_APPS: Guard = { key: "mac-apps", title: "Let the agent see and operate your Mac apps?", guidance: "Test the app another way, or say in your report what the user should try in it." };
 
 /** `git` with any options before its subcommand, so `git -C dir reset` counts as `git reset`. */
 const GIT = String.raw`\bgit(?:\s+(?:-[cC]\s+(?:"[^"]*"|'[^']*'|\S+)|--(?:git-dir|work-tree|namespace)\s+\S+|--?[a-z][\w-]*(?:=\S+)?))*\s+`;
@@ -52,6 +53,7 @@ const COMMAND_RULES: Rule[] = [
 	{ pattern: /\b(pipx|uv\s+tool)\s+install\b/, guard: INSTALLS },
 	{ pattern: /\bnix\s+profile\s+(install|add)\b/, guard: INSTALLS },
 	{ pattern: /\bnix-env\s+(-i|--install)/, guard: INSTALLS },
+	{ pattern: /(^|[\s/"'(])cua-driver\s+(?!(--version|--help|status|doctor|describe|list-tools|(telemetry|permissions)\s+status)\b)/, guard: MAC_APPS },
 	{ pattern: git(String.raw`commit\b[^|;&]*\s--amend\b`), guard: REWRITE },
 	{ pattern: git(String.raw`rebase\b`), guard: REWRITE },
 	{ pattern: git(String.raw`reset\b[^|;&]*\s(--hard|--soft|--keep|--merge|HEAD[~^])`), guard: REWRITE },
@@ -319,6 +321,7 @@ export function guardsPrompt(): string {
 		"- Switching the main checkout off its branch, or checking out the default branch anywhere else. Other branch switches in a worktree are fine; fast-forward the default branch with worktree ff_main.",
 		"- Commits with signing off in a repository that has a remote: -c commit.gpgsign=false, --no-gpg-sign, git config commit.gpgsign false.",
 		"- Decrypting secrets: sops -d, decrypt, exec-env, exec-file.",
+		...(process.platform === "darwin" ? ["- Operating the user's Mac apps: mac_apps, and cua-driver in a command."] : []),
 		"- sudo, doas, run0, pkexec. Once allowed, sudo over ssh on the NixOS hosts needs no password; elsewhere, without tty it fails at once.",
 		`- Restricted folders: ${folders}.`,
 		"A denial is final for this request: do not retry it another way. Follow the reason the user gave. A request nobody answers stops the script that made it, not your run.",
@@ -559,6 +562,11 @@ export default function (pi: ExtensionAPI) {
 				const verdict = await review(ctx, guard, shown);
 				if (!verdict.allowed) return refused(event, ctx, verdict, guard.guidance);
 			}
+			return;
+		}
+		if (enabled && event.toolName === "mac_apps") {
+			const verdict = await review(ctx, MAC_APPS, "It sees their windows, clicks, and types in the background, until this session ends.");
+			if (!verdict.allowed) return refused(event, ctx, verdict, MAC_APPS.guidance);
 			return;
 		}
 		if (enabled && event.toolName === "transfer" && typeof input.local === "string") {
