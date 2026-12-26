@@ -23,7 +23,7 @@ import { registerInterrupt } from "./interrupt.ts";
 import { trackedJob, trackedJobs } from "./jobs.ts";
 import { readTextTool, structuredFind, structuredLs } from "./listing.ts";
 import { createProject } from "./project.ts";
-import { registerShell } from "./shell.ts";
+import { duration, lastLines, registerShell } from "./shell.ts";
 import { registerSsh } from "./ssh.ts";
 import { ASK_ENV, CHILD_ENV, LINK_ENV, registerChildLink } from "./link.ts";
 import { trackedLike } from "./similar.ts";
@@ -53,6 +53,8 @@ import {
 const ENTRY = "workspace-worktree";
 /** How long a worktree change and the calls made beside it wait for each other. */
 const TAKE_TURNS_MS = 30_000;
+/** How long a project's setup command may take in a new worktree. */
+const SETUP_S = 600;
 
 /** macOS names screenshots with a narrow no-break space before AM or PM; a typed path has a plain one. */
 export function withNarrowSpaces(absolute: string): string | undefined {
@@ -60,6 +62,18 @@ export function withNarrowSpaces(absolute: string): string | undefined {
 	const narrow = absolute.replace(/ (AM|PM)\b/g, "\u202f$1");
 	return existsSync(narrow) ? narrow : undefined;
 }
+/** The command that prepares a new worktree of the project: `worktree.setup` in its `.pi/settings.json`. */
+function setupCommand(root: string): string | undefined {
+	const file = join(root, ".pi", "settings.json");
+	try {
+		const { worktree } = JSON.parse(readFileSync(file, "utf8")) as { worktree?: { setup?: unknown } };
+		return typeof worktree?.setup === "string" ? worktree.setup.trim() || undefined : undefined;
+	} catch {
+		// pi reports a settings file it cannot read.
+		return undefined;
+	}
+}
+
 const NEEDS_WORKTREE =
 	"The main checkout stays untouched. Call the worktree tool first (action create with a short kebab-case name, or enter with an existing branch); paths and git commands then resolve in that worktree.";
 
@@ -163,6 +177,21 @@ export default function (pi: ExtensionAPI) {
 		pi.appendEntry(ENTRY, next ?? { main: sessionCwd, guarded });
 		if (next && ctx.hasUI) ctx.ui.notify(`Worktree ${next.path} on ${next.branch}`, "info");
 	};
+
+	/** Runs the project's setup command in a worktree just made, unless `skip` says why not. Returns what the agent has to know about it. */
+	const setUp = async (root: string, made: Worktree, skip: string | false, signal?: AbortSignal): Promise<string> => {
+		const command = made.copied && setupCommand(root);
+		if (!command) return "";
+		if (skip) return ` The project's setup command, \`${command}\`, did not run: ${skip}.`;
+		const started = Date.now();
+		let output = "";
+		const failure = await createLocalBashOperations()
+			.exec(command, made.path, { env: await env(made.path), signal, timeout: SETUP_S, onData: (data) => (output += data.toString()) })
+			.then(({ exitCode }) => (exitCode === 0 ? undefined : `exit ${exitCode}`), (error: Error) => error.message);
+		return failure ? ` The project's setup command, \`${command}\`, failed (${failure}):\n${lastLines(output, 20).content}` : ` The project's setup command, \`${command}\`, ran in ${duration(Date.now() - started)}.`;
+	};
+	/** Setup runs code of the repository, so only a project the user trusts gets it. */
+	const untrusted = (ctx: ExtensionContext) => !ctx.isProjectTrusted() && "the user has not trusted this project (/trust)";
 
 	/** Gives a write whose text shows a secret as a placeholder the value back, when the file has it already. */
 	const keepSecrets = (tool: string, input: Record<string, unknown>, dir: string) => {
@@ -422,7 +451,11 @@ const worktreeParams = Type.Object({
 			structuredContent: { output, cwd: cwd(), ...identity(path, target?.branch, target?.commit), ...(message === undefined ? { worktrees } : {}) },
 		};
 	};
-	const startOf = (w: Worktree) => `branch ${w.branch} (from ${w.base} at ${w.commit}${existsSync(join(w.path, ".pre-commit-config.yaml")) ? ", with the .pre-commit-config.yaml of the main checkout" : ""})`;
+	const startOf = (w: Worktree) => {
+		const copies = [...(existsSync(join(w.path, ".pre-commit-config.yaml")) ? [".pre-commit-config.yaml"] : []), ...(w.copied ?? [])];
+		const more = copies.length > 8 ? ` and ${copies.length - 8} more` : "";
+		return `branch ${w.branch} (from ${w.base} at ${w.commit}${copies.length > 0 ? `, with ${copies.slice(0, 8).join(", ")}${more} of the main checkout` : ""})`;
+	};
 	/** The branches prune treats as merged: origin's default branch and its local copy. */
 	const mergeBases = (base: string) => (base.startsWith("origin/") ? [base, base.slice("origin/".length)] : [base]);
 	const pruneText = (removed: string[], kept: string[]) =>
@@ -451,7 +484,7 @@ const worktreeParams = Type.Object({
 				if (!input.name) throw new Error(`${input.action} needs a name.`);
 				const made = input.action === "create" ? await createWorktree(root, input.name) : await enterWorktree(root, input.name);
 				if (input.action === "create") await fastForwardMain(root, made.base);
-				return reply(`Worktree ${made.path} on ${startOf(made)}. ${hint}`, root, made);
+				return reply(`Worktree ${made.path} on ${startOf(made)}. ${hint}${await setUp(root, made, "this session belongs to another project")}`, root, made);
 			}
 			case "remove": {
 				if (!input.name) throw new Error("remove with repo needs the branch name of the worktree.");
@@ -484,7 +517,7 @@ const worktreeParams = Type.Object({
 		promptSnippet: "Create, enter, exit, remove, list, or prune .worktrees/ worktrees; carry main-checkout changes in; fast-forward main. Create one before writing",
 		parameters: worktreeParams,
 		outputSchema: Type.Object({ ...checkout.properties, output: Type.String(), cwd: Type.String(), worktrees: Type.Optional(Type.Array(checkout)) }),
-		async execute(_id, input: Static<typeof worktreeParams>, _signal, _onUpdate, ctx) {
+		async execute(_id, input: Static<typeof worktreeParams>, signal, _onUpdate, ctx) {
 			if (!worktree && !repo?.hasCommits) repo = await detectRepo(sessionCwd);
 			if (input.repo) {
 				const other = await detectRepo(resolve(cwd(), input.repo.replace(/^@/, "")));
@@ -509,7 +542,7 @@ const worktreeParams = Type.Object({
 					// A repository that had no commits when the session started is guarded too, once the session works in worktrees.
 					guarded = true;
 					if (input.action === "create") await fastForwardMain(root, next.base);
-					return reply(`Now in worktree ${next.path} on ${startOf(next)}. All paths resolve there; the main checkout stays untouched.`, root, next);
+					return reply(`Now in worktree ${next.path} on ${startOf(next)}. All paths resolve there; the main checkout stays untouched.${await setUp(root, next, untrusted(ctx), signal)}`, root, next);
 				}
 				case "remove": {
 					if (input.name && input.name !== worktree?.branch) return removeNamed(root, input.name, input.force ?? false);
@@ -621,7 +654,10 @@ const worktreeParams = Type.Object({
 			if (worktree) return ctx.ui.notify(`Already in ${worktree.path}`, "info");
 			if (!repo?.hasCommits) repo = await detectRepo(sessionCwd);
 			if (!repo || repo.linked || !repo.hasCommits) return ctx.ui.notify("No worktree needed here", "info");
-			switchTo(ctx, await createWorktree(repo.root, args.trim() || request || "work"));
+			const made = await createWorktree(repo.root, args.trim() || request || "work");
+			switchTo(ctx, made);
+			const note = await setUp(repo.root, made, untrusted(ctx));
+			if (note) ctx.ui.notify(note.trim(), "info");
 		},
 	});
 }

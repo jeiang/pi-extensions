@@ -119,13 +119,34 @@ async function addWorktree(root: string, path: string, ref: string, ...options: 
 	}
 }
 
-async function prepare(root: string, path: string) {
+/** Copies the files that the main checkout's `.worktreeinclude` names, as .gitignore patterns, and that git ignores. */
+async function copyIncluded(root: string, path: string): Promise<string[]> {
+	const list = join(root, ".worktreeinclude");
+	if (!existsSync(list)) return [];
+	const others = async (...options: string[]) => (await git(root, "ls-files", "-z", "--others", ...options)).split("\0").filter(Boolean);
+	const [named, untracked] = await Promise.all([others("--ignored", `--exclude-from=${list}`), others("--exclude-standard")]);
+	const files = named.filter((file) => !untracked.includes(file) && !existsSync(join(path, file)));
+	await Promise.all(
+		files.map(async (file) => {
+			const [from, to] = [join(root, file), join(path, file)];
+			await mkdir(dirname(to), { recursive: true });
+			if (lstatSync(from).isSymbolicLink()) symlinkSync(readlinkSync(from), to);
+			else await copyFile(from, to, constants.COPYFILE_FICLONE);
+		}),
+	);
+	return files;
+}
+
+/** Makes a new worktree ready to work in and returns the ignored files it got from the main checkout. */
+async function prepare(root: string, path: string): Promise<string[]> {
 	const hooks = join(root, ".pre-commit-config.yaml");
 	if (existsSync(hooks) && !existsSync(join(path, ".pre-commit-config.yaml"))) {
 		if (lstatSync(hooks).isSymbolicLink()) symlinkSync(readlinkSync(hooks), join(path, ".pre-commit-config.yaml"));
 		else copyFileSync(hooks, join(path, ".pre-commit-config.yaml"));
 	}
+	const copied = await copyIncluded(root, path);
 	await allowDirenv(root, path);
+	return copied;
 }
 
 export interface Worktree {
@@ -134,6 +155,8 @@ export interface Worktree {
 	base: string;
 	/** The commit `base` resolved to when the worktree was made, abbreviated. */
 	commit: string;
+	/** For a worktree just made, the ignored files it got from the main checkout. */
+	copied?: string[];
 }
 
 /** Creates `.worktrees/<name>` on a new branch `<name>` from the default branch, without touching the main checkout. */
@@ -143,9 +166,9 @@ export async function createWorktree(root: string, name: string): Promise<Worktr
 	const base = await baseRef(root);
 	await addWorktree(root, path, base, "-b", branch);
 	await git(path, "branch", "--quiet", "--unset-upstream").catch(() => undefined);
-	await prepare(root, path);
+	const copied = await prepare(root, path);
 	const commit = await git(path, "rev-parse", "--short=12", "HEAD");
-	return { path, branch, base, commit };
+	return { path, branch, base, commit, copied };
 }
 
 interface Listed {
@@ -184,8 +207,8 @@ export async function enterWorktree(root: string, branch: string): Promise<Workt
 	await ignoreWorktrees(root, path);
 	if (local) await addWorktree(root, path, branch);
 	else await addWorktree(root, path, `origin/${branch}`, "--track", "-b", branch);
-	await prepare(root, path);
-	return { path, branch, base: local ? branch : `origin/${branch}`, commit: await git(path, "rev-parse", "--short=12", "HEAD") };
+	const copied = await prepare(root, path);
+	return { path, branch, base: local ? branch : `origin/${branch}`, commit: await git(path, "rev-parse", "--short=12", "HEAD"), copied };
 }
 
 /** Removes a worktree and keeps its branch. Returns a refusal instead when it has uncommitted changes and `force` is unset. */

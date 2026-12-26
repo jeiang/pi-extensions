@@ -94,6 +94,19 @@ test("writes to the main checkout are blocked until a worktree exists, then land
 	assert.equal(execFileSync("git", ["branch", "--show-current"], { cwd: worktree, encoding: "utf8" }).trim(), "add-a");
 });
 
+test("a project's setup command runs in a new worktree only when the user trusts the project", async () => {
+	for (const trusted of [false, true]) {
+		const dir = repo();
+		mkdirSync(join(dir, ".pi"));
+		writeFileSync(join(dir, ".pi", "settings.json"), JSON.stringify({ worktree: { setup: "touch prepared" } }));
+		const { session: s } = await session(dir, [{ tool: "worktree", args: { action: "create", name: "feature" } }]);
+		s.settingsManager.setProjectTrusted(trusted);
+		await s.prompt("start");
+		s.dispose();
+		assert.equal(existsSync(join(dir, ".worktrees", "feature", "prepared")), trusted);
+	}
+});
+
 test("a repository made during the session gets worktrees but no write block", async () => {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "ws-new-")));
 	const init = "git init -q -b main && git -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false commit -q --allow-empty -m init";

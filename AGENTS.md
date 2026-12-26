@@ -10,8 +10,9 @@ the prompt templates; cornn-flaek links all four into `~/.pi/agent`.
 
 - Check: `npm run check` (typecheck and tests), inside the devshell.
   `nix build` runs the same check.
-- A worktree resolves packages from the main checkout's `node_modules`
-  until it has its own: run `npm ci` in it before the first check.
+- A new worktree gets `npm ci` from `worktree.setup` in `.pi/settings.json`.
+  One without its own `node_modules` resolves packages from the main
+  checkout's: run `npm ci` in it before the first check.
 - Tests run under Bun (`bun test`), like the compiled pi binary: the
   `@oh-my-pi/pi-natives` loader needs Bun. They use pi's SDK in process with
   scripted providers (`test/harness.ts`) and never call a real model.
