@@ -25,24 +25,27 @@ const TRIES = 50;
 const dirOf = (name: string) => liveDir("claims", encodeURIComponent(name));
 const spare = () => liveDir("claims", `.${randomUUID()}`);
 
-/** Moves the claim away and returns the sessions on its list; undefined when another session was faster. */
-function end(name: string): Party[] | undefined {
-	const grave = spare();
+const othersIn = (dir: string) => jsonFiles(dir).flatMap((file) => (file === HOLDER ? [] : (readJson<Party>(join(dir, file)) ?? [])));
+
+/**
+ * Clears away the claim of a session that died. What is left of it keeps its place for good: another session that
+ * read the same holder a moment ago would otherwise move away the claim that followed.
+ */
+function bury(name: string, dead: Party) {
+	const grave = liveDir("claims", `.${encodeURIComponent(name)}.${dead.id}.${dead.at}`);
 	try {
 		renameSync(dirOf(name), grave);
 	} catch {
-		return undefined;
+		// Another session was faster.
+		return;
 	}
-	const others = jsonFiles(grave).flatMap((file) => (file === HOLDER ? [] : (readJson<Party>(join(grave, file)) ?? [])));
-	rmSync(grave, { recursive: true, force: true });
-	return others;
+	for (const other of othersIn(grave)) rmSync(join(grave, `${other.id}.json`), { force: true });
 }
 
 export function claimOf(name: string): Claim | undefined {
 	const dir = dirOf(name);
 	const holder = readJson<Party>(join(dir, HOLDER));
-	if (!holder || !alive(holder)) return undefined;
-	return { name, holder, others: jsonFiles(dir).flatMap((file) => (file === HOLDER ? [] : (readJson<Party>(join(dir, file)) ?? []))) };
+	return holder && alive(holder) ? { name, holder, others: othersIn(dir) } : undefined;
 }
 
 export function claims(): Claim[] {
@@ -72,7 +75,7 @@ export function take(name: string, me: Party): Claim {
 		const holder = readJson<Party>(join(dir, HOLDER));
 		if (!holder) continue;
 		if (!alive(holder)) {
-			end(name);
+			bury(name, holder);
 			continue;
 		}
 		try {
@@ -91,7 +94,11 @@ export function take(name: string, me: Party): Claim {
 /** Ends the claim of session `id` and returns the sessions on its list. */
 export function release(name: string, id: string): Party[] {
 	if (claimOf(name)?.holder.id !== id) throw new Error(`This session does not hold ${name}.`);
-	return end(name) ?? [];
+	const old = spare();
+	renameSync(dirOf(name), old);
+	const others = othersIn(old);
+	rmSync(old, { recursive: true, force: true });
+	return others;
 }
 
 /** Takes the change of session `id` off the list. */

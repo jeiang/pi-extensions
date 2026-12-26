@@ -28,6 +28,8 @@ export interface Mail {
 	from: Pick<Live, "id" | "name" | "cwd">;
 	claim?: string;
 	text: string;
+	/** With a result, what its reader wanted done under the claim. */
+	change?: string;
 }
 
 export const liveDir = (...path: string[]) => join(getAgentDir(), "live", ...path);

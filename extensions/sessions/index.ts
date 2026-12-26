@@ -68,9 +68,15 @@ export default function (pi: ExtensionAPI) {
 		announce(me);
 	};
 
+	const outcome = ({ claim, from, text, change = "" }: Mail) => `${claim} is done, by ${title(from)}:\n\n${text}\n\nCheck that it covers your change (${clip(change, 200)}). If it does not, claim ${claim} again.`;
+
 	const receive = (ctx: ExtensionContext, mail: Mail) => {
 		const from = `${title(mail.from)}, in ${mail.from.cwd}`;
-		if (mail.kind === "result") return awaited.get(mail.claim ?? "")?.(mail);
+		if (mail.kind === "result") {
+			const pass = awaited.get(mail.claim ?? "");
+			// A reload ends the wait, and the result can come after it.
+			return pass ? pass(mail) : sendWake(pi, NAME, outcome(mail), {});
+		}
 		if (mail.kind === "message") return sendWake(pi, NAME, `Message from another session, ${from}:\n\n${mail.text}\n\n${NO_APPROVAL} If it asks something, answer with sessions.send({ to: "${short(mail.from.id)}", message }).`, {});
 		const content = `Another session wants ${mail.claim} too, ${from}:\n\n${mail.text}\n\nTake it along if you have not started, and name the revision when you release the claim. ${NO_APPROVAL}`;
 		// A session that something of its own will wake sees it then; a turn for this alone would cost its whole context.
@@ -88,6 +94,10 @@ export default function (pi: ExtensionAPI) {
 		ended = new AbortController();
 		update(ctx);
 		showClaims(ctx);
+		for (const { name, others } of claims()) {
+			const own = others.find(({ id }) => id === ctx.sessionManager.getSessionId());
+			if (own) awaitResult(ctx, name, own);
+		}
 		clearInterval(timer);
 		timer = setInterval(() => {
 			try {
@@ -104,9 +114,9 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", (event, ctx) => {
 		clearInterval(timer);
 		ended.abort();
+		if (event.reason === "reload") return;
 		const id = ctx.sessionManager.getSessionId();
 		for (const name of awaited.keys()) withdraw(name, id);
-		if (event.reason === "reload") return;
 		// Without a result, so the first session on its list takes it over.
 		for (const { name } of heldBy(id)) release(name, id);
 		leave(id);
@@ -152,8 +162,12 @@ export default function (pi: ExtensionAPI) {
 			let gone = 0;
 			for (;;) {
 				const mail = await Promise.race([promise, delay(WATCH_MS)]);
-				if (mail) return { text: `${name} is done, by ${title(mail.from)}:\n\n${mail.text}\n\nCheck that it covers your change (${clip(party.change, 200)}). If it does not, claim ${name} again.` };
-				if (signal.aborted) return { text: `Took the change off the list of ${name}.`, failed: true };
+				if (mail) return { text: outcome(mail) };
+				if (signal.aborted) {
+					// Only a kill gives the wait up: a reload goes on with it, and any other end of the session clears it away.
+					if (!ended.signal.aborted) withdraw(name, party.id);
+					return { text: `Took the change off the list of ${name}.`, failed: true };
+				}
 				if (claimOf(name)?.others.some(({ id }) => id === party.id)) {
 					gone = 0;
 					continue;
@@ -172,13 +186,19 @@ export default function (pi: ExtensionAPI) {
 
 	const track = (ctx: ExtensionContext, label: string, work: (signal: AbortSignal) => Promise<{ text: string; failed?: boolean }>) => {
 		const stop = new AbortController();
-		const job = trackJob(ctx.sessionManager.getSessionId(), `session${next++}`, "session", label, sessionDir(ctx), work(AbortSignal.any([stop.signal, ended.signal])), () => stop.abort());
+		const { signal } = ended;
+		const job = trackJob(ctx.sessionManager.getSessionId(), `session${next++}`, "session", label, sessionDir(ctx), work(AbortSignal.any([stop.signal, signal])), () => stop.abort());
 		onCompletion(job, () => {
+			// The replaced session's pi throws, and nobody would catch that here.
+			if (signal.aborted) return;
 			showClaims(ctx);
 			sendWake(pi, NAME, job.result ?? "", { error: job.status !== "done" });
 		});
 		return job.id;
 	};
+
+	const awaitResult = (ctx: ExtensionContext, name: string, party: Party) =>
+		track(ctx, `the result of ${name}`, (signal) => untilReleased(name, party, { id: party.id, name: party.name, cwd: sessionDir(ctx) }, signal));
 
 	pi.registerTool({
 		name: NAME,
@@ -228,7 +248,7 @@ export default function (pi: ExtensionAPI) {
 						return say([`You hold ${claim.name}. Release it with the result.`, others.length > 0 && `Take these along:\n${others.join("\n")}`, elsewhere.length > 0 && `Other sessions hold: ${elsewhere.join(", ")}.`].filter(Boolean).join("\n"));
 					}
 					post(claim.holder.id, { kind: "change", from, claim: claim.name, text: party.change });
-					if (!awaited.has(claim.name)) track(ctx, `the result of ${claim.name}`, (signal) => untilReleased(claim.name, party, from, signal));
+					if (!awaited.has(claim.name)) awaitResult(ctx, claim.name, party);
 					return say(`${title(claim.holder)} has held ${claim.name} for ${ago(claim.holder.at)}, to do this: ${claim.holder.change}\nYour change is on its list, and you are woken with the result. Do not do it yourself.`);
 				}
 				case "release": {
@@ -236,7 +256,7 @@ export default function (pi: ExtensionAPI) {
 					const text = written("result", input.result);
 					const others = release(input.claim, id);
 					showClaims(ctx);
-					for (const other of others) if (sessionOf(other.id)) post(other.id, { kind: "result", from, claim: input.claim, text });
+					for (const other of others) if (sessionOf(other.id)) post(other.id, { kind: "result", from, claim: input.claim, text, change: other.change });
 					return say(`Released ${input.claim}.${others.length > 0 ? ` Told ${others.map(title).join(", ")}.` : ""}`);
 				}
 			}
