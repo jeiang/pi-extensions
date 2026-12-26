@@ -15,6 +15,12 @@ tree (hosts, clusters, cloud, remote data, published packages) need explicit
 authorization. Never print, log, or commit secret values; name them by
 location.
 
+Give a program under test its own surroundings: home directory, preferences,
+server or socket, and account. Before the first run, name what it writes
+outside the repository and point each at a scratch place. What cannot be
+redirected, such as macOS's audio daemon, needs the user's word first. Stop
+what you started.
+
 Other sessions of the user may work on the same hosts. Before you deploy to
 one or restart it, claim it with `sessions` (`deploy:<host>`), and release
 the claim with the result. While work you started on one runs on after your
