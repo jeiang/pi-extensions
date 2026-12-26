@@ -15,6 +15,10 @@ tree (hosts, clusters, cloud, remote data, published packages) need explicit
 authorization. Never print, log, or commit secret values; name them by
 location.
 
+Other sessions of the user may work on the same hosts. Before you deploy to
+one or restart it, claim it with `sessions` (`deploy:<host>`), and release
+the claim with the result.
+
 ## Smallest complete change
 
 Before writing, list every place the change must reach (callers, tests,
