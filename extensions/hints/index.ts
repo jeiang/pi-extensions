@@ -1,6 +1,8 @@
+import { extname } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { HELPER_NAMES } from "../codemode/names.ts";
 import { effectsOf } from "../workspace/effects.ts";
+import { OUTLINE_CHARS, PROSE } from "../workspace/hashline.ts";
 import { commandHints, type Hint, type Rule, SKILLS } from "./rules.ts";
 
 /** Results that carry a rule's advice before it stops: a model that ignored it three times is not moved by the next. */
@@ -82,6 +84,8 @@ interface Script {
 	polled: boolean;
 	/** Calls that rejected, as "tools.name failed: message". */
 	rejected: string[];
+	/** Long code files the script read whole. */
+	whole: { path: string; text: string }[];
 }
 
 const text = (content: { type: string; text?: string }[]) => content.map((part) => (part.type === "text" ? (part.text ?? "") : "")).join("\n");
@@ -98,7 +102,7 @@ export function render(hints: Hint[], notes: string[] = []): string {
 export default function (pi: ExtensionAPI) {
 	const scripts = new Map<string, Script>();
 	const reminded = new Set<string>();
-	const shown = new Map<Rule, number>();
+	const shown = new Map<Rule | "outline", number>();
 	// Compaction drops the results that carried the advice.
 	pi.on("session_compact", () => shown.clear());
 
@@ -138,7 +142,7 @@ export default function (pi: ExtensionAPI) {
 		if (event.toolName !== "codemode" || event.parentToolCallId) return;
 		// A call another extension blocks never returns a result; the cap keeps those from piling up.
 		if (scripts.size >= 64) scripts.delete(scripts.keys().next().value ?? "");
-		scripts.set(event.toolCallId, { tools: callable(), hints: [], notes: [], slept: false, polled: false, rejected: [] });
+		scripts.set(event.toolCallId, { tools: callable(), hints: [], notes: [], slept: false, polled: false, rejected: [], whole: [] });
 	});
 
 	pi.on("tool_result", (event, ctx) => {
@@ -191,6 +195,8 @@ export default function (pi: ExtensionAPI) {
 			script.hints.push(...hints);
 			script.notes.push(...notes);
 			if (event.toolName === "sleep") script.slept = true;
+			const read = event.toolName === "read_text" ? (event.structuredContent as { text?: string } | undefined)?.text : undefined;
+			if (read && read.length > OUTLINE_CHARS && typeof input.path === "string" && !PROSE.test(extname(input.path))) script.whole.push({ path: input.path, text: read });
 			if (event.toolName === "github" && (input.op === "pr_view" || input.op === "run_list")) script.polled = true;
 			// A call that returns an object resolves with it on failure too; one that returns text rejects.
 			if (event.isError && event.structuredContent === undefined) script.rejected.push(`tools.${event.toolName} failed: ${text(event.content).trim().split("\n")[0]?.slice(0, 200) ?? ""}`);
@@ -208,6 +214,12 @@ export default function (pi: ExtensionAPI) {
 				const why = error && typeof input.code === "string" ? failureHint(error, input.code, own.rejected, own.tools) : undefined;
 				if (why) notes.push(why);
 				const said = text(event.content);
+				// A line from further in tells a file that was printed from one the script only searched; pi cuts long output in the middle.
+				const printed = own.whole.find(({ text }) => said.length > OUTLINE_CHARS && said.includes(text.slice(Math.min(text.length / 4, 8000)).split("\n").find((line) => line.trim().length > 20) ?? text));
+				if (printed && (shown.get("outline") ?? 0) < SHOWINGS) {
+					shown.set("outline", (shown.get("outline") ?? 0) + 1);
+					notes.push(`This script returned a whole code file of ${Math.round(printed.text.length / 1000)}k characters: fs.outline("${printed.path}") shows its declarations with line numbers, and fs.rows(path, from, count) the parts you need.`);
+				}
 				const silent = !error && typeof input.code === "string" && /\bsettle\(/.test(input.code) ? own.rejected.filter((line) => !said.includes(line.slice(line.indexOf(" failed: ") + 9).slice(0, 60))) : [];
 				if (silent.length > 0) notes.push(`${silent.slice(0, 3).join("; ")}${silent.length > 3 ? `; and ${silent.length - 3} more` : ""}. settle() turned this into { ok: false, error }, which reads as empty output.`);
 			}

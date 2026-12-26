@@ -81,11 +81,12 @@ export default function (pi: ExtensionAPI) {
 	};
 	// Built-in tools resolve relative paths against ctx.cwd, which pi cannot change mid-session.
 	const inCwd = <T extends ExtensionContext>(ctx: T, dir: string): T =>
-		new Proxy(ctx, {
-			get(target, key) {
+		// An empty target: a proxy must return pi's fixed methods unbound when ctx itself is the target.
+		new Proxy({} as T, {
+			get(_target, key) {
 				if (key === "cwd") return dir;
-				const value: unknown = Reflect.get(target, key, target);
-				return typeof value === "function" ? value.bind(target) : value;
+				const value: unknown = Reflect.get(ctx, key, ctx);
+				return typeof value === "function" ? value.bind(ctx) : value;
 			},
 		});
 	const remap = (path: unknown) => (typeof path === "string" && repo && worktree ? remapPath(path, repo.root, worktree.path) : path);
