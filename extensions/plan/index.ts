@@ -208,6 +208,11 @@ export default function (pi: ExtensionAPI) {
 			pi.sendUserMessage(feedback);
 		};
 		const sendNotes = () => revise(`Revise the plan by my notes, each under the part it is about:\n\n${notesOf()}`);
+		/** The prompt that starts the work. The pane closes first, so the user cannot add a note after they are read. */
+		const kickoffPrompt = async () => {
+			await closePreview();
+			return executionPrompt(readFileSync(file, "utf8"), file, notesOf());
+		};
 		for (;;) {
 			// Rex shows the first line as what pi waits for.
 			const choice = await ctx.ui.select(
@@ -216,13 +221,12 @@ export default function (pi: ExtensionAPI) {
 				{ signal: sent.signal },
 			);
 			if (sent.signal.aborted) return sendNotes();
-			const plan = readFileSync(file, "utf8");
-			const remarks = notesOf();
 			if (choice === ANNOTATE) {
 				if (await showSheet(ctx, request)) return sendNotes();
 				continue;
 			}
 			if (choice === "Edit the plan") {
+				const plan = readFileSync(file, "utf8");
 				const edited = await ctx.ui.editor("Edit the plan", plan);
 				if (edited !== undefined && edited !== plan) writeFileSync(file, edited);
 				continue;
@@ -232,17 +236,17 @@ export default function (pi: ExtensionAPI) {
 				const target = await pickModel(ctx, `Model for the work${tokens ? `; another one reads the ${Math.round(tokens / 1000)}k tokens of this session anew` : ""}`);
 				if (!target) continue;
 				if (target.provider !== ctx.model?.provider || target.id !== ctx.model.id || target.thinkingLevel !== ctx.thinkingLevel) await use(ctx, target);
+				const kickoff = await kickoffPrompt();
 				exit(ctx);
 				pi.appendEntry(LIST, { file });
 				settle();
-				pi.sendUserMessage(executionPrompt(plan, file, remarks));
+				pi.sendUserMessage(kickoff);
 				return;
 			}
 			if (choice === "Approve and execute in a new session") {
 				const target = await pickModel(ctx, "Model for the new session");
 				if (!target) continue;
-				const kickoff = executionPrompt(plan, file, remarks);
-				settle();
+				const kickoff = await kickoffPrompt();
 				exit(ctx);
 				handoffSlot[HANDOFF] = { ...target, file };
 				const result = await ctx.newSession({
@@ -254,13 +258,16 @@ export default function (pi: ExtensionAPI) {
 				if (result.cancelled) {
 					delete handoffSlot[HANDOFF];
 					ctx.ui.notify("New session cancelled; plan mode is off. Run /plan to resume planning.", "warning");
-				}
+				} else settle();
 				return;
 			}
 			if (choice === "Revise with feedback") {
-				const feedback = await ctx.ui.editor("What should change in the plan?", remarks);
-				if (!feedback?.trim()) continue;
-				return revise(feedback.trim());
+				const before = notesOf();
+				const feedback = (await ctx.ui.editor("What should change in the plan?", before))?.trim();
+				if (!feedback) continue;
+				// The pane still takes notes while this editor is open.
+				const after = notesOf();
+				return revise(after === before ? feedback : `${feedback}\n\n${after}`);
 			}
 			ctx.ui.notify(state.enabled ? "Plan mode stays on. /plan-review reopens the plan; /plan leaves plan mode." : "Nothing changed. /plan-review reopens the plan.", "info");
 			return;

@@ -9,7 +9,7 @@ import { onCompletion, trackJob } from "../workspace/jobs.ts";
 import { CHILD_ENV } from "../workspace/link.ts";
 import { hostBlock } from "../workspace/pane.ts";
 import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
-import { answersOf, openSheet, showSheet, type SheetRequest, sheetOf } from "./pane.ts";
+import { answersOf, openSheet, type SheetPane, showSheet, type SheetRequest, sheetOf } from "./pane.ts";
 import { answersText, VERDICTS } from "./sheet.ts";
 
 const NAME = "triage";
@@ -48,6 +48,12 @@ export default function (pi: ExtensionAPI) {
 	if (process.env[CHILD_ENV]) return;
 	registerWakeRenderer(pi, NAME);
 	let next = 1;
+	const open = new Set<SheetPane>();
+	// Its answers would wake nobody; they are saved, and the same title opens the list again.
+	pi.on("session_shutdown", async () => {
+		await Promise.all([...open].map((pane) => pane.close()));
+	});
+
 	pi.registerTool({
 		name: NAME,
 		label: "Triage",
@@ -65,7 +71,9 @@ export default function (pi: ExtensionAPI) {
 			const again = existsSync(request.answers);
 			const host = hostBlock();
 			const pane = host ? await openSheet(host, BOUNDS, request, sessionDir(ctx)) : undefined;
+			if (pane) open.add(pane);
 			const work = (pane?.sent ?? showSheet(ctx, request)).then((sent) => {
+				if (pane) open.delete(pane);
 				const answers = answersOf(request);
 				const counts = VERDICTS.map((verdict) => `${source.filter(({ id }) => answers[id]?.verdict === verdict).length} ${verdict}`).join(", ");
 				if (!sent) return { text: `"${input.title}" closed before the user sent it: so far ${counts}, of ${source.length}, kept in ${request.answers}. Open it again, with the same title, only when they ask.`, failed: true };

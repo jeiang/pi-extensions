@@ -83,8 +83,6 @@ const MARK: Record<Verdict, string> = { yes: "✓", maybe: "~", no: "✗" };
 const COLOR = { yes: "success", maybe: "warning", no: "muted" } as const;
 /** From this width on the list stands beside the card. */
 const BESIDE = 90;
-/** Rows above the list or the document. */
-const HEAD = 2;
 
 export interface SheetEvents {
 	changed: (answers: Answers) => void;
@@ -103,7 +101,7 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 	let asked = false;
 	/** The item the note being written belongs to. */
 	let noting = "";
-	/** The item on each row under the head, and how far right a click on it counts. */
+	/** The item on each row, and how far right a click on it counts. */
 	let targets: (string | undefined)[] = [];
 	let reach = 0;
 	let cache: { width: number; rows: number; lines: string[] } | undefined;
@@ -141,11 +139,11 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 		events.changed(answers);
 		refresh();
 	};
-	const keepNote = (text: string) => {
+	const takeNote = (text: string) => answer(noting, { note: text.trim() });
+	editor.onSubmit = (text) => {
 		mode = "browse";
-		answer(noting, { note: text.trim() || undefined });
+		takeNote(text);
 	};
-	editor.onSubmit = keepNote;
 	const leaveSearch = () => {
 		mode = "browse";
 		if (!sheet.document || !query) return refresh();
@@ -222,7 +220,7 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 		if (note && mode !== "note") lines.push("", ...noteLines(note, width));
 		clampScroll(lines.length, rows);
 		const visible = lines.slice(scroll, scroll + rows);
-		if (scroll + rows < lines.length) visible[visible.length - 1] = theme.fg("dim", `… ${lines.length - scroll - rows + 1} more lines (space)`);
+		if (rows > 0 && scroll + rows < lines.length) visible[visible.length - 1] = theme.fg("dim", `… ${lines.length - scroll - rows + 1} more lines (space)`);
 		return visible;
 	};
 
@@ -238,13 +236,17 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 
 		editor.focused = view.focused && mode === "note";
 		search.focused = view.focused && mode === "search";
-		const input = mode === "note" ? [theme.fg("accent", "Your note (Enter or Esc keeps it)"), ...editor.render(inner)] : mode === "search" ? [theme.fg("accent", "Search"), ...search.render(inner)] : [];
 		const keys = sheet.document
 			? "j/k move · [ ] heading · e note · x clear · / search · s send the notes · q close"
 			: `j/k move · y/m/n yes, maybe, no · x clear · ${item()?.options ? "1-9 pick · " : ""}e note · / search${query ? ` (${query}, Esc shows all)` : ""} · s send · q close`;
-		const foot = [...inset(input), rule, ...inset(wrapped(asked ? theme.fg("warning", `${count()} still open: s sends them that way, any other key goes on`) : theme.fg("dim", keys), inner))];
+		const foot =
+			mode === "note"
+				? inset([theme.fg("accent", "Your note (Enter or Esc leaves it)"), ...editor.render(inner)])
+				: mode === "search"
+					? [rule, ...inset([theme.fg("accent", "Search (Enter or Esc leaves it)"), ...search.render(inner)])]
+					: [rule, ...inset(wrapped(asked ? theme.fg("warning", `${count()} still open: s sends them that way, any other key goes on`) : theme.fg("dim", keys), inner))];
 
-		const body = Math.max(1, rows - HEAD - foot.length);
+		const body = Math.max(0, rows - head.length - foot.length);
 		let middle: string[];
 		reach = width;
 		if (sheet.document) middle = inset(documentLines(inner, body));
@@ -254,10 +256,16 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 			middle = Array.from({ length: body }, (_, i) => ` ${pad(list[i] ?? "", left)} ${theme.fg("dim", "│")} ${card[i] ?? ""}`);
 			reach = left + 2;
 		} else {
-			const list = listLines(inner, Math.max(3, Math.floor(body / 3)));
-			middle = [...inset(list), rule, ...inset(cardLines(inner, Math.max(1, body - list.length - 1)))];
+			// A low terminal has room for the card alone.
+			const list = listLines(inner, body < 8 ? 0 : Math.max(3, Math.floor(body / 3)));
+			const above = list.length > 0 ? [...inset(list), rule] : [];
+			middle = [...above, ...inset(cardLines(inner, body - above.length))];
 		}
-		const lines = [...head, ...middle, ...Array.from({ length: Math.max(0, body - middle.length) }, () => ""), ...foot].map((line) => pad(line, width));
+		const all = [...head, ...middle, ...Array.from({ length: Math.max(0, body - middle.length) }, () => ""), ...foot];
+		// The overlay cuts off what does not fit at the bottom, where the user types.
+		const over = Math.max(0, all.length - rows);
+		targets = [...head.map(() => undefined), ...targets].slice(over);
+		const lines = all.slice(over).map((line) => pad(line, width));
 		cache = { width, rows, lines };
 		return lines;
 	};
@@ -265,8 +273,10 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 	const handleInput = (data: string) => {
 		const key = (id: Parameters<typeof matchesKey>[1]) => matchesKey(data, id);
 		if (mode === "note") {
-			if (key(Key.escape)) return keepNote(editor.getExpandedText());
-			editor.handleInput(data);
+			if (key(Key.escape)) mode = "browse";
+			else editor.handleInput(data);
+			// Saved with every key: the pane can close at any moment.
+			if (mode === "note") takeNote(editor.getExpandedText());
 			return refresh();
 		}
 		if (mode === "search") {
@@ -328,7 +338,7 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 				refresh();
 				return { handled: true };
 			}
-			const target = event.type === "click" && event.x < reach ? targets[event.y - HEAD] : undefined;
+			const target = event.type === "click" && event.x < reach ? targets[event.y] : undefined;
 			if (target === undefined) return undefined;
 			show(target);
 			return { handled: true };
