@@ -48,6 +48,8 @@ test("allows ordinary installs and git commands", () => {
 		"rg 'git push --force' src",
 		"git -C repo status",
 		"sops updatekeys secrets.yaml",
+		"cua-driver permissions status --json",
+		"rg 'cua-driver click' src",
 	]) {
 		assert.equal(commandGuard(command), undefined, command);
 	}
@@ -98,6 +100,7 @@ test("each rule names the guard its grant covers", () => {
 	assert.equal(commandGuard("brew install jq")?.key, "install");
 	assert.equal(commandGuard("git rebase -i HEAD~3")?.key, "history");
 	assert.equal(commandGuard("sops -d s.yaml")?.key, "secrets");
+	assert.equal(commandGuard("timeout 5 /opt/homebrew/bin/cua-driver click '{}'")?.key, "mac-apps");
 });
 
 test("a grant written to the session comes back until its end, a session grant without one", () => {
