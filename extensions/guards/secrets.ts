@@ -1,4 +1,4 @@
-import { CHILD_ENV } from "../workspace/link.ts";
+import { CHILD_ENV } from "../workspace/agent.ts";
 
 /** Text that is a secret whatever stands around it. */
 const FORMATS: RegExp[] = [

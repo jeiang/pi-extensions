@@ -7,8 +7,7 @@ import { Type } from "typebox";
 export const LINK_ENV = "PI_SUBAGENT_LINK";
 /** Set when the parent can answer the child's questions. */
 export const ASK_ENV = "PI_SUBAGENT_ASK";
-/** Set in every subagent child, whose tools read and never change anything. */
-export const CHILD_ENV = "PI_SUBAGENT";
+export { CHILD_ENV } from "./agent.ts";
 
 // Not .jsonl: pi takes every .jsonl under a session directory for a transcript.
 export const eventsFile = (link: string) => join(link, "events.ndjson");

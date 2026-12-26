@@ -1,6 +1,5 @@
 import { hostname } from "node:os";
 import { commandsOf } from "../guards/commands.ts";
-import { duration } from "../workspace/shell.ts";
 import { type Live, sessions } from "./live.ts";
 
 /** cornn-flaek's servers. Each upgrades itself once an hour, ten minutes after the one before it here. */
@@ -130,7 +129,7 @@ const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-dig
 export function useOf({ holds, uses }: Live, machine: string): string | undefined {
 	const [hold, use] = [holds?.[machine], uses?.[machine]];
 	if (hold) return `holds it since ${clock(hold.at)}: ${hold.why}`;
-	return use && Date.now() - use.at < RECENT_MS ? `ran there ${duration(Date.now() - use.at)} ago: ${use.command}` : undefined;
+	return use && Date.now() - use.at < RECENT_MS ? `ran there at ${clock(use.at)}: ${use.command}` : undefined;
 }
 
 /** The other sessions that use `machine`, and how. */

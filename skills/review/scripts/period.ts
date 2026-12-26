@@ -1,13 +1,13 @@
 // What a review covers: bun period.ts [<section>...]
 // After it: bun period.ts done <until> <section>...
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { agentDir } from "../../../extensions/workspace/agent.ts";
 
 const SECTIONS = ["harness", "odd-behaviour", "decisions", "facts", "leftovers"];
 /** How far a section's first review looks back. */
 const FIRST_DAYS = 7;
-const file = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "reviews.jsonl");
+const file = join(agentDir(), "reviews.jsonl");
 
 const args = process.argv.slice(2);
 const until = args[0] === "done" ? args[1] : undefined;

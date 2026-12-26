@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { gitSummary, openSteps, todoFile } from "../plan/todo.ts";
 import { scratchDir } from "../scratch/index.ts";
-import { digestFor } from "../history/digest.ts";
+import { digestFor } from "../history/files.ts";
 import { heldBy } from "../sessions/claims.ts";
 import { sessionOf } from "../sessions/live.ts";
 import { sessionDir, sessionRoot } from "./cwd.ts";

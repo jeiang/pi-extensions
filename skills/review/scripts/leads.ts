@@ -2,7 +2,7 @@
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { maskSecrets } from "../../../extensions/guards/secrets.ts";
-import { digests } from "../../../extensions/history/digest.ts";
+import { digests } from "../../../extensions/history/files.ts";
 import { HERE, machineOf, steps } from "../../../extensions/sessions/machines.ts";
 import { loadCorpus, type Session } from "./corpus.ts";
 
