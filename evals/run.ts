@@ -3,7 +3,7 @@
  * and checks each result with that pull request's own tests.
  *
  *   bun evals/run.ts verify [task…]   the tests of each task fail before its pull request and pass after it
- *   bun evals/run.ts run <task…|all> [--arm harness|bare|-<extension>]… [--model provider/model:level]… [--runs 1] [--jobs 2]
+ *   bun evals/run.ts run <task…|all> [--arm harness|bare|without:<extension>]… [--model provider/model:level]… [--runs 1] [--jobs 2]
  *   bun evals/run.ts report
  */
 import { type ChildProcess, execFile, spawn } from "node:child_process";
@@ -118,7 +118,7 @@ function agentDir(dir: string, arm: string) {
 	link(join(HARNESS, "prompts", "AGENTS.md"), "AGENTS.md");
 	link(join(HARNESS, "agents"), "agents");
 	const own = readdirSync(join(HARNESS, "extensions"));
-	for (const name of own) if (arm !== `-${name}`) link(join(HARNESS, "extensions", name), join("extensions", name));
+	for (const name of own) if (arm !== `without:${name}`) link(join(HARNESS, "extensions", name), join("extensions", name));
 	for (const name of readdirSync(join(USER, "extensions"))) if (!own.includes(name)) link(join(USER, "extensions", name), join("extensions", name));
 }
 
@@ -137,7 +137,7 @@ async function finalTree(repo: string, base: string): Promise<{ dir: string; add
 }
 
 async function runTask(name: string, arm: string, model: string, commit: string): Promise<Result> {
-	const label = arm === "bare" ? arm : `harness${arm === "harness" ? "" : arm}@${commit}`;
+	const label = arm === "bare" ? arm : `${arm.replace("without:", "harness-")}@${commit}`;
 	const at = new Date().toISOString();
 	const dir = join(ROOT, "runs", `${name}_${label}_${model.replace(/[/:]/g, "-")}_${at.replace(/[:.]/g, "-")}`);
 	const [repo, sessions] = [join(dir, "repo"), join(dir, "sessions")];
@@ -255,7 +255,9 @@ if (command === "verify") {
 } else if (command === "run") {
 	const commit = `${await git(HARNESS, "rev-parse", "--short", "HEAD")}${(await git(HARNESS, "status", "--porcelain", "extensions", "prompts", "agents")) ? "+" : ""}`;
 	const models = values.model ?? ["anthropic/claude-opus-5-6:high"];
-	const runs = Array.from({ length: Number(values.runs) }).flatMap(() => chosen.flatMap((name) => models.flatMap((model) => (values.arm ?? ["harness", "bare"]).map((arm) => ({ name, model, arm })))));
+	const arms = values.arm ?? ["harness", "bare"];
+	for (const arm of arms) if (!["harness", "bare"].includes(arm) && !existsSync(join(HARNESS, "extensions", arm.replace(/^without:/, "")))) throw new Error(`No arm ${arm}.`);
+	const runs = Array.from({ length: Number(values.runs) }).flatMap(() => chosen.flatMap((name) => models.flatMap((model) => arms.map((arm) => ({ name, model, arm })))));
 	// Made here once, so that runs side by side do not make them twice.
 	for (const name of chosen) for (const at of ["before", "after"] as const) await checkout(name, at);
 	await each(runs, async ({ name, model, arm }) => {
