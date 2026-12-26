@@ -21,6 +21,8 @@ test("a digest holds no secret and no placeholder, wherever the session met one"
 	const answer = { role: "assistant", model: "m", usage: { cost: { total: 0 } } };
 	const messages = [
 		{ role: "user", content: `use ${both}` },
+		// Each lies across a place where a long message is cut.
+		...[typed, `API_KEY=${known}`, known].map((secret) => ({ role: "user", content: `${"x".repeat(1985)} ${secret} ${"y".repeat(3000)} ${secret} ${"z".repeat(490)}` })),
 		{ ...answer, content: [{ type: "text", text: `trying ${both}` }, { type: "toolCall", id: "1", name: "questionnaire", arguments: {} }] },
 		{ role: "toolResult", toolName: "questionnaire", content: [], details: { questions: [{ id: "q", prompt: `keep ${both}?` }], answers: [{ id: "q", selected: [{ label: `yes ${both}` }], custom: both }] } },
 		{ ...answer, content: [{ type: "text", text: `**Result** It works with ${both}.` }] },
@@ -34,11 +36,13 @@ test("a digest holds no secret and no placeholder, wherever the session met one"
 	].map((entry, i) => ({ id: String(i), parentId: null, timestamp: at(i + 1), ...entry })) as unknown as SessionEntry[];
 	try {
 		mkdirSync(children, { recursive: true });
-		const child = [{ ...header, id: "c653f5d7-f6ce-4856-b3a0-f00e05791e54" }, ...[messages[0], messages[3]].map((message, i) => ({ type: "message", id: String(i), parentId: null, timestamp: at(i), message }))];
+		const child = [{ ...header, id: "c653f5d7-f6ce-4856-b3a0-f00e05791e54" }, ...[messages[0], messages.at(-1)].map((message, i) => ({ type: "message", id: String(i), parentId: null, timestamp: at(i), message }))];
 		writeFileSync(join(children, "child.jsonl"), child.map((entry) => JSON.stringify(entry)).join("\n"));
 		const { path, text } = digestOf(header, entries, file)!;
 		for (const part of ["use ", "trying ", "keep ", "yes ", "It works", "feat: ", "Plan for", "login ", "**Subagent** c653f5d7"]) assert.ok(text.includes(part), part);
-		for (const secret of [typed, known, "<secret:"]) assert.ok(!`${path}${text}`.toLowerCase().includes(secret.toLowerCase()), `${secret} is in the digest`);
+		assert.match(text, /more characters/);
+		for (const secret of [typed, known, "<secret:"])
+			for (const part of [secret.slice(0, 8), secret.slice(-8)]) assert.ok(!`${path}${text}`.toLowerCase().includes(part.toLowerCase()), `${part} is in the digest`);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

@@ -20,7 +20,7 @@ const MESSAGE_END = 500;
 
 export const historyDir = (...path: string[]) => join(getAgentDir(), "history", ...path);
 
-/** `text` without its secrets, those only this session knows by their placeholders included. */
+/** `text` without its secrets, those only this session knows by their placeholders included. Shorten it only afterwards: half a secret looks like none. */
 export const masked = (text: string) => hideSecrets(text).replace(/<secret:\d+>/g, "[secret]");
 
 /** The name of the repository `dir` is in, which for a linked worktree is that of its main checkout; without one, the directory's own. */
@@ -43,9 +43,9 @@ export const textOf = (content: Content): string => (typeof content === "string"
 export const ownWords = (text: string) => text.replace(/<skill name="([^"]+)" location="[^"]*">\n[\s\S]*?\n<\/skill>/g, "/skill:$1").trim();
 
 function message(content: Content): string {
-	const text = ownWords(textOf(content));
+	const text = masked(ownWords(textOf(content)));
 	const left = text.length - MAX_MESSAGE;
-	return masked(left > 0 ? `${text.slice(0, MAX_MESSAGE - MESSAGE_END)}\n[… ${left} more characters …]\n${text.slice(-MESSAGE_END)}` : text);
+	return left > 0 ? `${text.slice(0, MAX_MESSAGE - MESSAGE_END)}\n[… ${left} more characters …]\n${text.slice(-MESSAGE_END)}` : text;
 }
 
 interface Card {

@@ -105,7 +105,7 @@ export default function (pi: ExtensionAPI) {
 				for (const commit of commitsSince(at, commits!.at)) note(ctx, { ...commit, text: `${repository === own ? "" : `in ${repository}: `}${commit.text}` });
 			}
 			if (!deployed && !restarted) return;
-			const text = `\`${clip(command, 200)}\`${host ? ` on ${host}` : ""}: ${code === 0 ? "done" : `exit ${code ?? "unknown"}`}`;
+			const text = `\`${clip(masked(command), 200)}\`${host ? ` on ${host}` : ""}: ${code === 0 ? "done" : `exit ${code ?? "unknown"}`}`;
 			note(ctx, { kind: deployed ? "Deploy" : "Restart", text: deployed ? `${text}, at` : text, ...(deployed ? { hash: git(dir, "rev-parse", "HEAD") || undefined } : {}) });
 		};
 		const result = event.structuredContent as { status?: string; job?: string; exit_code?: number | null } | undefined;
