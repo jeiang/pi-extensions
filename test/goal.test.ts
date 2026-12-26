@@ -59,7 +59,8 @@ test("goal execution waits for review even when proposed outside plan mode", asy
 		uiContext: {
 			notify() {},
 			setStatus() {},
-			async select() {
+			async select(title: string, options: string[]) {
+				if (!title.startsWith("Plan:")) return options[0];
 				order.push("review");
 				return "Approve and execute here";
 			},

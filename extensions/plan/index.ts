@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getMarkdownTheme, keyHint } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -20,7 +21,6 @@ const REVIEW = "plan-review";
 const TREEMD = "treemd";
 /** Where the plan floats: the right half, so the prompt under the conversation stays in view. */
 const PREVIEW = [0.5, 0.03, 0.48, 0.94];
-const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /** Survives the extension reload of a new session, whose session_start applies it. */
 const HANDOFF = Symbol.for("pi-extensions.plan.handoff");
 
@@ -152,20 +152,27 @@ export default function (pi: ExtensionAPI) {
 		save({ ...state, enabled: false, awaitingApproval: false }, ctx);
 	};
 
-	const pickModel = async (ctx: ExtensionCommandContext): Promise<Handoff | undefined> => {
-		const current = ctx.model;
-		const models = ctx.scopedModels.length > 0 ? ctx.scopedModels.map((scoped) => scoped.model) : ctx.modelRegistry.getAvailable();
-		const name = (model: { provider: string; id: string }) => `${model.provider}/${model.id}`;
-		const labels = [...new Set([...(current ? [`${name(current)} (current)`] : []), ...models.map(name).filter((n) => !current || n !== name(current))])];
-		const choice = await ctx.ui.select("Model for the new session", labels);
-		if (!choice) return undefined;
-		const spec = choice.replace(/ \(current\)$/, "");
-		const slash = spec.indexOf("/");
+	/** Asks for the model and thinking level of the work. The session's own pair comes first, so one Enter keeps it. */
+	const pickModel = async (ctx: ExtensionCommandContext, title: string): Promise<Handoff | undefined> => {
+		const { model: current } = ctx;
 		const level = ctx.thinkingLevel ?? "medium";
-		const levels = [`${level} (current)`, ...LEVELS.filter((l) => l !== level)];
-		const thinking = await ctx.ui.select("Thinking level for the new session", levels);
-		if (!thinking) return undefined;
-		return { provider: spec.slice(0, slash), id: spec.slice(slash + 1), thinkingLevel: thinking.replace(/ \(current\)$/, "") as ThinkingLevel };
+		const name = (model: { provider: string; id: string }) => `${model.provider}/${model.id}`;
+		const same = current ? `${name(current)} at ${level} (current)` : undefined;
+		const models = ctx.scopedModels.length > 0 ? ctx.scopedModels.map((scoped) => scoped.model) : ctx.modelRegistry.getAvailable();
+		const choice = await ctx.ui.select(title, [...(same ? [same] : []), ...new Set(models.map(name))]);
+		if (current && choice === same) return { provider: current.provider, id: current.id, thinkingLevel: level };
+		const model = models.find((candidate) => name(candidate) === choice);
+		if (!model) return undefined;
+		const levels = getSupportedThinkingLevels(model);
+		const usual = pi.getSettings().modelThinkingLevels?.[name(model)] ?? level;
+		const thinking = await ctx.ui.select(`Thinking level for ${choice}`, levels.includes(usual) ? [usual, ...levels.filter((l) => l !== usual)] : levels);
+		return thinking ? { provider: model.provider, id: model.id, thinkingLevel: thinking as ThinkingLevel } : undefined;
+	};
+
+	const use = async (ctx: ExtensionContext, { provider, id, thinkingLevel }: Handoff) => {
+		const model = ctx.modelRegistry.find(provider, id);
+		if (!model || !(await pi.setModel(model))) ctx.ui.notify(`Could not switch to ${provider}/${id}`, "error");
+		pi.setThinkingLevel(thinkingLevel);
 	};
 
 	const review = async (ctx: ExtensionCommandContext) => {
@@ -205,13 +212,17 @@ export default function (pi: ExtensionAPI) {
 				continue;
 			}
 			if (choice === "Approve and execute here") {
+				const tokens = ctx.getContextUsage()?.tokens;
+				const target = await pickModel(ctx, `Model for the work${tokens ? `; another one reads the ${Math.round(tokens / 1000)}k tokens of this session anew` : ""}`);
+				if (!target) continue;
+				if (target.provider !== ctx.model?.provider || target.id !== ctx.model.id || target.thinkingLevel !== ctx.thinkingLevel) await use(ctx, target);
 				exit(ctx);
 				pi.appendEntry(LIST, { file });
 				pi.sendUserMessage(executionPrompt(plan, file));
 				return;
 			}
 			if (choice === "Approve and execute in a new session") {
-				const target = await pickModel(ctx);
+				const target = await pickModel(ctx, "Model for the new session");
 				if (!target) continue;
 				const kickoff = executionPrompt(plan, file);
 				exit(ctx);
@@ -357,9 +368,7 @@ export default function (pi: ExtensionAPI) {
 		const handoff = handoffSlot[HANDOFF];
 		delete handoffSlot[HANDOFF];
 		if (event.reason === "new" && handoff) {
-			const model = ctx.modelRegistry.find(handoff.provider, handoff.id);
-			if (!model || !(await pi.setModel(model))) ctx.ui.notify(`Could not switch to ${handoff.provider}/${handoff.id}`, "error");
-			pi.setThinkingLevel(handoff.thinkingLevel);
+			await use(ctx, handoff);
 			if (handoff.file) pi.appendEntry(LIST, { file: handoff.file });
 		}
 		restore(event, ctx);

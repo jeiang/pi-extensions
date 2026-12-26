@@ -1,7 +1,9 @@
 ---
 name: checker
 description: Checks a run, a decision, or a finished change for the user. Reached through the check tool, which writes its brief.
+light: anthropic/claude-sonnet-5-6:medium
 model: anthropic/claude-opus-5-5:medium
+strong: anthropic/claude-opus-5-6:high
 hidden: true
 budget: 80
 inheritProjectContext: true
