@@ -15,7 +15,7 @@ import { onCompletion, trackJob } from "../workspace/jobs.ts";
 import { CHILD_ENV } from "../workspace/link.ts";
 import { clip } from "../workspace/subagent.ts";
 import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
-import { GITHUB_OPS, GITHUB_READS, type GithubOp } from "./ops.ts";
+import { GITHUB_OPS, GITHUB_READS, type GithubOp, MERGED } from "./ops.ts";
 
 const run = promisify(execFile);
 const POLL_MS = 15_000;
@@ -146,6 +146,7 @@ const outputSchema = Type.Object({
 	main: Type.Optional(Type.String({ description: "After a merge of this repository's PR: the commit the main checkout's default branch is at." })),
 });
 type Output = Static<typeof outputSchema>;
+export type MergedPr = NonNullable<Output["pr"]>;
 
 interface PrView {
 	number: number;
@@ -580,6 +581,7 @@ export default function (pi: ExtensionAPI) {
 							}
 						}
 						const merged = prOf(await fetchPr(url, from));
+						pi.events.emit(MERGED, merged);
 						const output = `PR #${merged.number} merged as ${merged.merge_sha ?? "a commit GitHub does not name yet"}.\n${url}`;
 						return reply(op, output, { output, pr: merged, conclusion: "merged" });
 					}, signal);
@@ -623,7 +625,9 @@ export default function (pi: ExtensionAPI) {
 						notes = `Auto-merge was refused (${(error as Error).message.split("\n")[0]}); merged now instead.\n${(await ghRun(target, args, { settled: merged })).stderr}`;
 					}
 					// gh notes on stderr when it cannot delete a branch checked out in a worktree; the merge still happened.
-					return view(input.pr, notes.trim() ? `${notes.trim()}\n` : "");
+					const result = await view(input.pr, notes.trim() ? `${notes.trim()}\n` : "");
+					if (result.structuredContent.pr?.mergedAt) pi.events.emit(MERGED, result.structuredContent.pr);
+					return result;
 				}
 				case "pr_watch": {
 					const checks = input.until === "checks";
@@ -633,6 +637,7 @@ export default function (pi: ExtensionAPI) {
 						const { pr, status, conclusion } = await watchPr(input.pr, { checks, sha, recent, follow: true }, watchSignal, (status) => {
 							if (attached()) onUpdate?.({ content: [{ type: "text", text: status }], details: { runs: [] } });
 						});
+						if (conclusion === "merged") pi.events.emit(MERGED, pr);
 						return { ...reply(op, `${status}\n${pr.url}`, { pr, conclusion }), isError: conclusion === "failure" || (conclusion === "closed" && !checks) };
 					}, signal);
 				}

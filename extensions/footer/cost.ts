@@ -36,7 +36,7 @@ export function addUsage(first: Usage | undefined, second: Usage | undefined): U
 const isUsage = (value: unknown): value is Usage => typeof (value as Usage | undefined)?.cost?.total === "number";
 
 /** Which part of the session spent each entry's usage. */
-function attribute(entry: SessionEntry): [Source, Usage] | undefined {
+export function attribute(entry: SessionEntry): [Source, Usage] | undefined {
 	if (entry.type === "message") {
 		const { message } = entry;
 		if (message.role === "assistant") return ["main", message.usage];

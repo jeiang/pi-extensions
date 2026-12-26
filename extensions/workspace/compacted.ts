@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { gitSummary, openSteps, todoFile } from "../plan/todo.ts";
 import { scratchDir } from "../scratch/index.ts";
+import { digestFor } from "../history/digest.ts";
 import { heldBy } from "../sessions/claims.ts";
 import { sessionOf } from "../sessions/live.ts";
 import { sessionDir, sessionRoot } from "./cwd.ts";
@@ -37,6 +38,8 @@ function remaining(ctx: ExtensionContext): string | undefined {
 				.sort((a, b) => b.at - a.at)
 		: [];
 	if (notes.length > 0) parts.push(`In SCRATCH (${scratch}), newest first: ${notes.slice(0, NAMED_FILES).map(({ name }) => name).join(", ")}${notes.length > NAMED_FILES ? `, and ${notes.length - NAMED_FILES} more` : ""}.`);
+	const digest = digestFor(id);
+	if (digest) parts.push(`This session's digest, with every message of the user, their picks, your replies, and your commits: ${digest}`);
 	return parts.length > 0 ? `[after the compaction] What holds now, whatever the summary says:\n\n${parts.join("\n\n")}` : undefined;
 }
 

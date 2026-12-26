@@ -4,6 +4,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import type { Before } from "../guards/index.ts";
+import { digestFor } from "../history/digest.ts";
+import { readSession } from "../history/read.ts";
 import { hasPlaceholder, maskSecrets } from "../guards/secrets.ts";
 import { sessionDir } from "../workspace/cwd.ts";
 import { onCompletion, trackedJob, trackedJobs, trackJob, wakePending } from "../workspace/jobs.ts";
@@ -60,14 +62,16 @@ const upgradeNote = (machine: string) => {
 };
 
 const params = Type.Object({
-	op: Type.Union([Type.Literal("list"), Type.Literal("send"), Type.Literal("wait"), Type.Literal("claim"), Type.Literal("release")], {
+	op: Type.Union([Type.Literal("list"), Type.Literal("send"), Type.Literal("wait"), Type.Literal("claim"), Type.Literal("release"), Type.Literal("read")], {
 		description:
-			`list: the other sessions with id, name, directory, branch, state, claims, the machines they use, the start of the last reply, and the transcript, which often answers a question without asking. send: a message that a working session reads after its current step and an idle one at its next turn; only the answer to a message of its own with a question in it wakes it. wait: be woken once that session is done or has ended. claim: hold what only one session should do, such as deploy:<host>, before you start. When another session holds it, your change goes on its list, it takes the change along, and you are woken with the result; do not do it yourself. claim use:<host>: keep a machine from being restarted by another session while you need it, above all for work that runs on there after your command ended. claim quiet:<host>: other sessions' new commands on that machine wait up to 5 minutes, for a measurement; this one is ${HERE}. release: end your claim and tell the sessions on its list how it went. What you hold ends by itself when your turn is over and nothing is left to wake you, and a machine also when you only wait for another session.`,
+			`list: the other sessions with id, name, directory, branch, state, claims, the machines they use, the start of the last reply, and the digest of what was asked, decided, and done, which often answers a question without asking. send: a message that a working session reads after its current step and an idle one at its next turn; only the answer to a message of its own with a question in it wakes it. wait: be woken once that session is done or has ended. claim: hold what only one session should do, such as deploy:<host>, before you start. When another session holds it, your change goes on its list, it takes the change along, and you are woken with the result; do not do it yourself. claim use:<host>: keep a machine from being restarted by another session while you need it, above all for work that runs on there after your command ended. claim quiet:<host>: other sessions' new commands on that machine wait up to 5 minutes, for a measurement; this one is ${HERE}. release: end your claim and tell the sessions on its list how it went. What you hold ends by itself when your turn is over and nothing is left to wake you, and a machine also when you only wait for another session. read: the transcript of any session, ended ones and subagents included, from a time in its digest on: messages, scripts, and output.`,
 	}),
 	to: Type.Optional(Type.String({ description: "send, wait: the session's id or name from list." })),
 	message: Type.Optional(Type.String({ description: "send: what it has to know or to answer. It does not see this conversation. No thanks and no acknowledgements." })),
 	claim: Type.Optional(Type.String({ description: "claim, release: a name every session would pick, such as deploy:artemis, use:artemis, or quiet:artemis." })),
 	change: Type.Optional(Type.String({ description: "claim: what you want done under it, with the revision that has it; for use and quiet, what you need the machine for." })),
+	session: Type.Optional(Type.String({ description: "read: its digest, or its id or the end of it." })),
+	at: Type.Optional(Type.String({ description: "read: a time as the digest gives it, such as 2026-12-25 14:02; the start without one." })),
 	result: Type.Optional(Type.String({ description: "release: how it went and at which revision, so the other sessions can check that it covers their changes." })),
 });
 
@@ -305,7 +309,8 @@ export default function (pi: ExtensionAPI) {
 			const how = machine === HERE ? undefined : useOf(session, machine);
 			if (how) about.push(`${machine}: ${how}`);
 		}
-		return [`${short(session.id)} "${session.name}", ${session.state} for ${ago(session.since)}, in ${session.cwd}${session.branch ? `, branch ${session.branch}` : ""}`, ...about, session.last && `last reply: ${session.last}`, session.file && `transcript: ${session.file}`].filter(Boolean).join("\n  ");
+		const digest = digestFor(session.id);
+		return [`${short(session.id)} "${session.name}", ${session.state} for ${ago(session.since)}, in ${session.cwd}${session.branch ? `, branch ${session.branch}` : ""}`, ...about, session.last && `last reply: ${session.last}`, digest ? `digest: ${digest}` : session.file && `transcript: ${session.file}`].filter(Boolean).join("\n  ");
 	};
 
 	/** Resolves once `id` is done or gone, or this session ends. */
@@ -431,6 +436,7 @@ export default function (pi: ExtensionAPI) {
 				case "send": {
 					const text = written("message", input.message);
 					const target = find(id, input.to);
+					const digest = digestFor(target.id) ?? target.file ?? "not saved";
 					if (sent >= MAX_SENT) throw new Error(`${MAX_SENT} messages went out since the user last wrote. Stop here and tell the user what is still open.`);
 					sent++;
 					const asks = text.includes("?");
@@ -438,11 +444,11 @@ export default function (pi: ExtensionAPI) {
 					update(ctx);
 					post(target.id, { kind: "message", from, text });
 					const reads = target.state === "working" ? "reads it after its current step" : target.asked?.includes(id) ? "waited for it and is woken" : "is idle and reads it at its next turn";
-					return say(`Sent to ${title(target)}, which ${reads}. ${asks ? `Its answer wakes you. Its transcript may already have it: ${target.file ?? "not saved"}` : "It asks nothing, so a reply does not wake you."}`);
+					return say(`Sent to ${title(target)}, which ${reads}. ${asks ? `Its answer wakes you. Its digest may already have it: ${digest}` : "It asks nothing, so a reply does not wake you."}`);
 				}
 				case "wait": {
 					const target = find(id, input.to);
-					const about = (session: Live | undefined) => (session ? `${title(session)} is done.${session.last ? ` Its last reply: ${session.last}` : ""}` : `${title(target)} has ended. Its transcript: ${target.file ?? "not saved"}`);
+					const about = (session: Live | undefined) => (session ? `${title(session)} is done.${session.last ? ` Its last reply: ${session.last}` : ""}` : `${title(target)} has ended. Its digest: ${digestFor(target.id) ?? target.file ?? "not saved"}`);
 					if (target.state === "idle") return say(about(target));
 					const job = track(ctx, `until ${target.name} is done`, async (signal) => {
 						const session = await untilDone(target.id, signal);
@@ -475,6 +481,10 @@ export default function (pi: ExtensionAPI) {
 					post(claim.holder.id, { kind: "change", from, claim: claim.name, text: party.change });
 					if (!awaited.has(claim.name)) awaitResult(ctx, claim.name, party);
 					return say(`${title(claim.holder)} has held ${claim.name} for ${ago(claim.holder.at)}, to do this: ${claim.holder.change}\n${kind === "quiet" ? "You are woken when it is done. Claim it then." : "Your change is on its list, and you are woken with the result. Do not do it yourself."}`);
+				}
+				case "read": {
+					if (!input.session) throw new Error("session is missing: a digest, or a session's id.");
+					return say(readSession(input.session, input.at));
 				}
 				case "release": {
 					if (!input.claim) throw new Error("claim is missing: the one to release.");

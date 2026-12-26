@@ -7,10 +7,9 @@ import { promisify } from "node:util";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const NAME = "scratch";
-/** Where the sessions directory holds them: a session's own, and that of a child it ran. */
-const PLACES = [`*/*/${NAME}`, `*/subagents/*/*/${NAME}`];
-/** How long a scratch directory outlives the last use of its session. */
-const UNUSED_MS = 7 * 24 * 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
+/** How long a session's scratch directory and its commands' logs outlive its last use. */
+const KEPT_MS = { [NAME]: 7 * DAY_MS, logs: 30 * DAY_MS };
 
 /** The session's scratch directory: a folder beside its session file, or in the temp directory when the session is not saved. */
 export function scratchDir(file: string | undefined, sessionId: string): string {
@@ -47,12 +46,13 @@ async function remove(dir: string): Promise<void> {
 	});
 }
 
-/** Removes the scratch directories under `sessions` whose session was last used over a week ago. Its transcript, logs, and plans stay. */
+/** Removes the scratch directories and command logs under `sessions` whose session was last used longer ago than they are kept. Its transcript and plans stay. */
 export async function clearScratch(sessions: string): Promise<void> {
-	const since = Date.now() - UNUSED_MS;
-	const places: string[] = [];
-	for await (const place of glob(PLACES, { cwd: sessions })) places.push(place);
-	for (const place of places) {
+	const places: { place: string; since: number }[] = [];
+	for (const [name, kept] of Object.entries(KEPT_MS))
+		// A session's own, and that of a child it ran.
+		for await (const place of glob([`*/*/${name}`, `*/subagents/*/*/${name}`], { cwd: sessions })) places.push({ place, since: Date.now() - kept });
+	for (const { place, since } of places) {
 		const dir = join(sessions, place);
 		const transcript = `${dirname(dir)}.jsonl`;
 		try {
@@ -68,7 +68,7 @@ export async function clearScratch(sessions: string): Promise<void> {
 
 const listed = (files: { path: string; bytes: number }[]) => files.map((file) => `- ${file.path} (${file.bytes} B)`).join("\n");
 
-/** Reminds a resumed session of the notes it left in its scratch directory, which codemode gives scripts as SCRATCH, and clears the ones no session has used for a week. */
+/** Reminds a resumed session of the notes it left in its scratch directory, which codemode gives scripts as SCRATCH, and clears those and the command logs of sessions long unused. */
 export default function (pi: ExtensionAPI) {
 	let cleared = false;
 	// Not at the start: a session taken up again after a week has used its own by the end of a run.

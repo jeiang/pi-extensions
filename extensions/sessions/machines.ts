@@ -67,7 +67,8 @@ function stepsOf(argv: string[], machine: string): Step[] {
 	}
 	if (COPIES.has(program)) return [here, ...argv.slice(1).flatMap((arg) => /^([\w.@-]+):/.exec(arg)?.[1] ?? []).map((host) => ({ machine: machineOf(host), program: "", args: [] }))];
 	// The recipes of cornn-flaek's justfile reach machines that the command line names without ssh, or not at all.
-	if (program === "just" && !argv.some((arg) => /^(-s|-n|-l|--show|--dry-run|--list)$/.test(arg))) {
+	if (program === "just") {
+		if (argv.some((arg) => /^(-s|-n|-l|--show|--dry-run|--list)$/.test(arg))) return [];
 		const named = SERVERS.filter((server) => argv.includes(server));
 		const all = argv.includes("deploy-legion") || (argv.includes("reboot-legion") && named.length === 0);
 		const machines = argv.includes("prepush") ? ["artemis"] : all ? LEGION : named;
@@ -108,6 +109,11 @@ export function machinesOf(tool: string, input: Record<string, unknown>): string
 
 /** The machines a command restarts or turns off. */
 export const restartsOf = (command: string, host = ""): string[] => unique(steps(command, host.trim() ? machineOf(host) : HERE).flatMap((step) => (takesDown(step) ? [step.machine] : [])));
+
+const DEPLOYERS = new Set(["nixos-rebuild", "darwin-rebuild", "nh", "switch-to-configuration", "just"]);
+/** Whether a command puts a new system on a machine. */
+export const deploys = (command: string, host = ""): boolean =>
+	steps(command, host).some(({ program, args }) => (program === "just" && args.some((arg) => /^(clean-)?deploy(-legion)?$/.test(arg))) || (DEPLOYERS.has(program) && (program !== "just" || args.includes("nh")) && args.some((arg) => /^(switch|boot)$/.test(arg))));
 
 /** Minutes until `machine` upgrades itself, if it does. */
 export function nextUpgrade(machine: string, now = new Date()): number | undefined {
