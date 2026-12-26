@@ -51,6 +51,8 @@ function past(argv: string[], takesValue: RegExp): number {
 /** What `argv` runs on `machine`, or on others: what it wraps, hands to a shell, or runs over ssh included. */
 function stepsOf(argv: string[], machine: string): Step[] {
 	const program = nameOf(argv[0]);
+	// It only says where the program is.
+	if (program === "command" && /^-[vV]$/.test(argv[1] ?? "")) return [];
 	const wrapper = WRAPPERS.get(program);
 	if (wrapper) return stepsOf(argv.slice(past(argv, wrapper)), machine);
 	const here = { machine, program, args: argv.slice(1) };

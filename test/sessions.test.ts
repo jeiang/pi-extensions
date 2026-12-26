@@ -39,6 +39,7 @@ test("a restart is recognized however it is wrapped, and a mention of one is not
 		["git pull && just reboot-legion", "", legion],
 		["just --show reboot-legion", "", []],
 		["last reboot", ARTEMIS, []],
+		["command -v reboot just", ARTEMIS, []],
 		["journalctl -b | grep reboot", ARTEMIS, []],
 		["git commit -m 'reboot artemis'", "", []],
 		["sudo shutdown -c", ARTEMIS, []],
