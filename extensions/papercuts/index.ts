@@ -53,7 +53,7 @@ function builtState(root: string): Checkout {
 		return { root };
 	}
 }
-const harnessState = () => (harness ??= checkoutState(HARNESS_ROOT) ?? builtState(HARNESS_ROOT));
+export const harnessState = () => (harness ??= checkoutState(HARNESS_ROOT) ?? builtState(HARNESS_ROOT));
 
 /** A `papercut` tool that appends agents' complaints about the harness to `papercuts.jsonl` in the agent directory. */
 export default function (pi: ExtensionAPI) {
