@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@oh-my-pi/pi-natives": "19.8.8",
+    "pi-context-view": "0.10.0",
     "pi-web-access": "0.49.0",
     "vscode-jsonrpc": "10.0.2",
     "vscode-languageserver-protocol": "3.18.7"

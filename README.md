@@ -36,8 +36,10 @@ Extensions for the [pi](https://github.com/earendil-works/pi) coding agent.
 | `loadout` | Leaves the tools named in `loadout.json` (`{"hidden": [...]}`) out of the model's tool list; they stay callable from codemode and findable with `searchTools()`. |
 | `skill-mentions` | Skills mid-prompt: typing `$` or `/skill:` opens a skill menu that inserts `/skill:name`, and a `/skill:name` anywhere in a prompt loads that skill (pi itself expands only a leading one). Its editor draws a completed `/skill:name` as one chip that Backspace deletes whole; it widens two private fields of pi's editor, so retest it on each pi bump. Only one extension can own the editor. |
 
-The package also bundles the third-party pi package the setup loads, so one
-lock file pins it: `pi-web-access`, under `node_modules/`.
+The package also bundles the third-party pi packages the setup loads, so one
+lock file pins them, under `node_modules/`: `pi-web-access`, and
+`pi-context-view`, whose `/context` draws what fills the context, by category
+and by the extension that put it there.
 
 It also carries the text pi reads, so a tool and the prompt that describes it
 change in one commit: `prompts/AGENTS.md` (the global instructions),
