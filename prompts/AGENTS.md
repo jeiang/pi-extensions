@@ -17,7 +17,8 @@ location.
 
 Other sessions of the user may work on the same hosts. Before you deploy to
 one or restart it, claim it with `sessions` (`deploy:<host>`), and release
-the claim with the result.
+the claim with the result. While work you started on one runs on after your
+command, hold the host (`use:<host>`), so that no other session restarts it.
 
 ## Smallest complete change
 
