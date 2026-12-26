@@ -4,6 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { gitSummary, openSteps, todoFile } from "../plan/todo.ts";
 import { scratchDir } from "../scratch/index.ts";
 import { heldBy } from "../sessions/claims.ts";
+import { sessionOf } from "../sessions/live.ts";
 import { sessionDir, sessionRoot } from "./cwd.ts";
 import { trackedJobs } from "./jobs.ts";
 import { duration } from "./shell.ts";
@@ -25,7 +26,7 @@ function remaining(ctx: ExtensionContext): string | undefined {
 	const jobs = trackedJobs(id).filter((job) => job.background && job.status === "running");
 	if (jobs.length > 0)
 		parts.push(`Running in the background; you are woken when one ends:\n${jobs.map((job) => `- ${job.id} (${job.kind}, ${duration(Date.now() - job.started)}) ${clip(job.label, 160)}`).join("\n")}`);
-	const held = heldBy(id).map(({ name }) => name);
+	const held = [...heldBy(id).map(({ name }) => name), ...Object.keys(sessionOf(id)?.holds ?? {}).map((machine) => `use:${machine}`)];
 	if (held.length > 0) parts.push(`This session holds ${held.join(", ")}; sessions({ op: "release" }) ends that with the result.`);
 	const open = openSteps(todoFile(session.getBranch(), file, id));
 	if (open) parts.push(open);

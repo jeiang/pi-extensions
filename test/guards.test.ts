@@ -272,6 +272,7 @@ test("a refusal inside a nested call aborts the run only when a user can be aske
 			},
 			registerCommand() {},
 			appendEntry() {},
+			events: { emit() {} },
 		} as unknown as Parameters<typeof guards>[0]);
 		assert.ok(handle);
 		return handle;
@@ -337,7 +338,7 @@ test("a decision model answers clear cases only, never for sudo, force pushes, s
 	};
 	const start = async (config?: string) => {
 		if (config) writeFileSync(join(agentDir, "guards.json"), config);
-		guards({ on: (event: string, handler: any) => handlers.set(event, handler), registerCommand() {}, appendEntry() {} } as unknown as Parameters<typeof guards>[0]);
+		guards({ on: (event: string, handler: any) => handlers.set(event, handler), registerCommand() {}, appendEntry() {}, events: { emit() {} } } as unknown as Parameters<typeof guards>[0]);
 		await handlers.get("session_start")!({ reason: "startup" }, ctx);
 	};
 	const run = async (command: string) => {

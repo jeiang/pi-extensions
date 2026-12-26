@@ -6,12 +6,14 @@ import { promisify, stripVTControlCharacters } from "node:util";
 import type { AgentToolResult, ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
+import { sessions } from "../sessions/live.ts";
 import { formatDuration } from "../turn-time/index.ts";
 import { sessionPath } from "../workspace/cwd.ts";
 import { readableJson } from "../workspace/readable.ts";
 import { registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { onCompletion, trackJob } from "../workspace/jobs.ts";
 import { CHILD_ENV } from "../workspace/link.ts";
+import { clip } from "../workspace/subagent.ts";
 import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
 import { GITHUB_OPS, GITHUB_READS, type GithubOp } from "./ops.ts";
 
@@ -162,6 +164,10 @@ interface PrView {
 	statusCheckRollup?: { name?: string; context?: string; workflowName?: string; status?: string; state?: string; conclusion?: string | null; detailsUrl?: string; targetUrl?: string }[];
 }
 const PR_FIELDS = "number,title,state,url,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,autoMergeRequest,reviewDecision,mergedAt,mergeCommit,statusCheckRollup";
+
+type OpenPr = Pick<PrView, "number" | "title" | "headRefName"> & { files: { path: string }[] };
+/** The branches `ship` has named other PRs for; the next call opens their own. */
+const shared = new Set<string>();
 
 type Rollup = Pick<PrView, "statusCheckRollup">;
 /** What runs a PR's checks: a workflow, or a check outside Actions under its own name. */
@@ -456,6 +462,18 @@ export default function (pi: ExtensionAPI) {
 				const { stdout } = await ghRun(target, ["pr", "create", ...fill, ...(input.base ? ["--base", input.base] : []), ...args], { settled: async () => Boolean(await openPr(head)) });
 				return stdout.trim().split("\n").at(-1) || (await openPr(head));
 			};
+			/** The other open PRs that change one of `files`, a line each; of the files of `head`'s own PR when none are given. */
+			const sharing = async (head: string, files?: string[]): Promise<string> => {
+				const open = await gh<OpenPr[]>(target, ["pr", "list", "--state", "open", "--limit", "50", "--json", "number,title,headRefName,files"]);
+				const mine = new Set(files ?? open.find((pr) => pr.headRefName === head)?.files.map(({ path }) => path));
+				return open
+					.flatMap((pr) => {
+						const both = pr.headRefName === head ? [] : pr.files.flatMap(({ path }) => (mine.has(path) ? [path] : []));
+						const owner = sessions().find((session) => session.branch === pr.headRefName);
+						return both.length > 0 ? [`#${pr.number} "${pr.title}", branch ${pr.headRefName}${owner ? `, by the session "${owner.name}" (${owner.id.slice(-6)})` : ""}: ${clip(both.join(", "), 200)}`] : [];
+					})
+					.join("\n");
+			};
 			const recentPrs = () => gh<Rollup[]>(target, ["pr", "list", "--state", "merged", "--limit", "3", "--json", "statusCheckRollup"]);
 			/** The commit this checkout pushed to `branch` in the last REGISTER_MS, while GitHub may still show the head before it. */
 			const justPushed = async (branch: string) => {
@@ -520,7 +538,15 @@ export default function (pi: ExtensionAPI) {
 					if (dirty) throw new Error(`Commit or drop these changes first; ship merges only what is committed:\n${dirty}`);
 					const sha = await git("rev-parse", "HEAD");
 					await push(branch);
-					const url = (await openPr(branch)) ?? (await createPr(branch));
+					const existing = await openPr(branch);
+					const changed = existing || shared.has(`${cwd}:${branch}`) ? [] : (await git("diff", "--name-only", `origin/${base}...HEAD`).catch(() => "")).split("\n").filter(Boolean);
+					const others = changed.length > 0 ? await sharing(branch, changed).catch(() => "") : "";
+					if (others) {
+						shared.add(`${cwd}:${branch}`);
+						const output = `Not opened yet. Other open pull requests change the same files:\n${others}\nAdd this change to one of them when that saves a round, or ship again to open its own.`;
+						return { ...reply(op, output, { output, conclusion: "blocked" }), isError: true };
+					}
+					const url = existing ?? (await createPr(branch));
 					if ((await fetchPr(url)).isDraft) throw new Error(`${url} is a draft; pr_ready it first.`);
 					const recent = await recentPrs();
 					return detachable(ctx.sessionManager.getSessionId(), id, cwd, `ship ${branch}`, input, async (watchSignal, attached) => {
@@ -568,7 +594,9 @@ export default function (pi: ExtensionAPI) {
 					if (input.push) await push(input.head ?? "HEAD");
 					const head = input.head ?? (await git("branch", "--show-current").catch(() => ""));
 					try {
-						return view(await createPr(head, [...(input.head ? ["--head", input.head] : []), ...(input.draft ? ["--draft"] : [])]));
+						const url = await createPr(head, [...(input.head ? ["--head", input.head] : []), ...(input.draft ? ["--draft"] : [])]);
+						const others = await sharing(head).catch(() => "");
+						return view(url, others && `Other open pull requests change the same files:\n${others}\n\n`);
 					} catch (error) {
 						const message = (error as Error).message;
 						if (/must first push|--head flag/.test(message)) throw new Error(`${message}\nPass push: true to push the branch first.`);

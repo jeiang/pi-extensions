@@ -20,6 +20,16 @@ export interface Live {
 	last?: string;
 	/** Its transcript. */
 	file?: string;
+	/** The branch checked out in `cwd`. */
+	branch?: string;
+	/** When it last ran something on a machine, and what. */
+	uses?: Record<string, { at: number; command: string }>;
+	/** The machines it keeps from being restarted, and why. */
+	holds?: Record<string, { at: number; why: string }>;
+	/** The sessions it asked something, whose answer wakes it. */
+	asked?: string[];
+	/** The restarts it waits to decide on again. */
+	waits?: { machines: string[]; command: string }[];
 }
 
 /** What one session leaves for another: a message, a change for the claim it holds, or the result of a claim it waits for. */

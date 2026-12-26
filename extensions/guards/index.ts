@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir, type ToolCallEvent, type ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { split } from "../hints/rules.ts";
 import { scratchDir } from "../scratch/index.ts";
 import { effectsOf } from "../workspace/effects.ts";
@@ -328,6 +328,13 @@ export function guardsPrompt(): string {
 	].join("\n");
 }
 
+/** A command about to be judged. An extension that listens for `guards:before` can answer for it before the user is asked. */
+export interface Before {
+	event: ToolCallEvent;
+	ctx: ExtensionContext;
+	answer?: Promise<ToolCallEventResult | undefined>;
+}
+
 const STATE = "guards";
 const GRANT_STATUS = `${STATE}-grants`;
 /** The commits of its own a session remembers. */
@@ -523,6 +530,10 @@ export default function (pi: ExtensionAPI) {
 		if (halt) return { block: true, reason: `This script stopped at an earlier call. ${halt}` };
 		const input = event.input as Record<string, unknown>;
 		if (COMMAND_TOOLS[event.toolName] && typeof input.command === "string") {
+			const before: Before = { event, ctx };
+			pi.events.emit("guards:before", before);
+			const answer = await before.answer;
+			if (answer) return answer;
 			const shown = input.command;
 			const command = revealed(shown);
 			const local = typeof input.host !== "string" || input.host.trim() === "";
