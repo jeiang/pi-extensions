@@ -1,0 +1,3 @@
+{
+	"worktree": { "setup": "npm ci" }
+}

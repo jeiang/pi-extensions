@@ -7,8 +7,10 @@ const AFTER_MS = 10 * 60_000;
 /** The Mac stays awake for a wait of `retry` that ends within this: a five-hour limit's, not a weekly one's. A lost network gets as long again to come back. */
 const WAIT_MAX_MS = 6 * 60 * 60_000;
 
-/** Whether something works on the next run by itself; a list open for the user can wait all night. */
-const working = (session: string) => trackedJobs(session).some((job) => job.kind !== "command" && job.kind !== "triage" && job.status === "running");
+/** Jobs that do no work here: a list open for the user can wait all night, and another session keeps the Mac awake itself. */
+const WAITS = ["command", "triage", "session"];
+/** Whether something works on the next run by itself. */
+const working = (session: string) => trackedJobs(session).some((job) => !WAITS.includes(job.kind) && job.status === "running");
 
 /** Keeps a Mac from going to sleep by itself while a run goes on, or work that will start the next one. The screen still sleeps. */
 export default function (pi: ExtensionAPI) {
