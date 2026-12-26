@@ -203,6 +203,13 @@ export function save({ path, text }: { path: string; text: string }, id: string)
 	if (before && before !== path) rmSync(before, { force: true });
 }
 
+/** The costs in a digest's first lines, by day and model. */
+export const costsIn = (head: Partial<Head>): { day: string; model: string; cost: number }[] =>
+	(head["Cost at list price"] ?? "").split("; ").flatMap((part) => {
+		const [, day = "", models = ""] = /^(\S+) (.*)$/.exec(part) ?? [];
+		return [...models.matchAll(/([^\s,]+) \$([\d.]+)/g)].map(([, model = "", cost]) => ({ day, model, cost: Number(cost) }));
+	});
+
 /** What a digest says about its session in its first lines. */
 export function headOf(path: string): Partial<Head> & { title: string } {
 	const [title = "", , ...rest] = readFileSync(path, "utf8").split("\n", 12);

@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
+import { basename, dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { costsIn, digests, headOf } from "../history/digest.ts";
 import { limits, usageLevel, usageShared } from "../usage/index.ts";
 import { sessionDir, sessionRoot } from "../workspace/cwd.ts";
 import { costBreakdown, SOURCES, type Totals } from "./cost.ts";
@@ -46,6 +48,19 @@ const count = (tokens: number) =>
 	tokens < 1000
 		? `${tokens}`
 		: (tokens < 1_000_000 ? `${(tokens / 1000).toFixed(1)}k` : `${(tokens / 1_000_000).toFixed(1)}M`).replace(".0", "");
+
+/** What all sessions cost in the last `days` days, by day, model, and project, from their digests. */
+function costOverDays(days: number): string {
+	const since = new Date(Date.now() - (days - 1) * 24 * 60 * 60_000).toLocaleDateString("en-CA");
+	const spent = digests().flatMap((path) => costsIn(headOf(path)).flatMap((cost) => (cost.day >= since ? [{ ...cost, path, project: basename(dirname(path)) }] : [])));
+	const total = (of: typeof spent) => of.reduce((sum, { cost }) => sum + cost, 0);
+	const row = (name: string, cost: number) => `  ${name.padEnd(28)} $${cost.toFixed(2).padStart(8)}`;
+	const by = (key: "day" | "model" | "project") => [...Map.groupBy(spent, (cost) => cost[key])].map(([name, of]) => [name, total(of)] as const).sort(([a, x], [b, y]) => (key === "day" ? a.localeCompare(b) : y - x));
+	return [
+		`$${total(spent).toFixed(2)} at list price since ${since}, in ${new Set(spent.map(({ path }) => path)).size} sessions`,
+		...(["day", "model", "project"] as const).flatMap((key) => [`By ${key}`, ...by(key).map(([name, cost]) => row(name, cost))]),
+	].join("\n");
+}
 
 /** The footer: one icon per segment, a color per group, and a thin separator between segments. */
 export default function (pi: ExtensionAPI) {
@@ -223,8 +238,12 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("cost", {
-		description: "Show the cost and tokens of this branch per source: main agent, checks, subagents, tools, and other (compaction, summaries)",
-		handler: async (_args, ctx) => {
+		description: "Show the cost and tokens of this branch per source: main agent, checks, subagents, tools, and other (compaction, summaries); /cost 7d shows the last 7 days of all sessions by day, model, and project",
+		getArgumentCompletions: (prefix) => ["7d", "30d"].filter((value) => value !== prefix && value.startsWith(prefix)).map((value) => ({ value, label: value })),
+		handler: async (args, ctx) => {
+			const days = Number(/^(\d+)d$/.exec(args.trim())?.[1]);
+			if (days > 0) return ctx.ui.notify(costOverDays(days), "info");
+			if (args.trim()) return ctx.ui.notify(`Expected a number of days such as 7d, got "${args.trim()}"`, "error");
 			const { total, sources } = costBreakdown(ctx.sessionManager.getBranch());
 			const row = (name: string, part: Totals) =>
 				`${name.padEnd(9)} $${part.cost.toFixed(2).padStart(7)}  in ${count(part.input)} out ${count(part.output)} cache R ${count(part.cacheRead)} W ${count(part.cacheWrite)}`;

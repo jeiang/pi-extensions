@@ -5,7 +5,7 @@ import { chartTables } from "./chart.ts";
 
 // The labels of a final report, named in the Communication section of prompts/AGENTS.md.
 const LABELS: Record<string, string> = {
-  finding: "\uf002", plan: "\uf0ae", result: "\uf11e", changed: "\uf040", checked: "\uf00c", remains: "\uf141",
+  finding: "\uf002", plan: "\uf0ae", result: "\uf11e", changed: "\uf040", decided: "\uf126", checked: "\uf00c", remains: "\uf141",
   "needs you": "\uf007", risk: "\uf071", next: "\uf061", cause: "\uf0e7", fix: "\uf0ad",
 };
 const URL_ICON = "\uf08e";
