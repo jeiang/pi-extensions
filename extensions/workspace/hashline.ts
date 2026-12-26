@@ -157,21 +157,23 @@ export async function hashlineRead(
 
 /**
  * The declarations of a code file as numbered rows, with the line ranges of the bodies left out, from its grammar or else
- * its language server; undefined when neither knows the language, or when `text` is short and no outline was asked for.
+ * its language server; undefined when neither knows the language, or when `text` is short or has nothing to
+ * leave out and no outline was asked for.
  */
 async function outlineOf(store: EditStore, cwd: string, absolute: string, asked: boolean, ctx: ExtensionToolContext, signal?: AbortSignal): Promise<string | undefined> {
 	const text = (await readFile(absolute, "utf8")).replace(/\r\n?/g, "\n");
 	if (!asked && (text.length <= OUTLINE_CHARS || PROSE.test(extname(absolute)))) return undefined;
 	const tag = store.recordSnapshot(absolute, text);
 	const summary = summarizeCode({ code: text, path: absolute, unfoldUntilLines: OUTLINE_ROWS });
+	if (summary.parsed && !summary.elided && !asked) return undefined;
 	let rows: string | undefined;
-	// Asked for, a short file that has nothing to leave out comes back whole.
-	if (summary.parsed && (summary.elided || asked)) {
+	if (summary.parsed) {
 		rows = summary.segments.map((part) => (part.text === undefined ? `${part.startLine}-${part.endLine}: …` : hashlineFormatNumberedLines(part.text, part.startLine))).join("\n");
 		store.recordSeenLinesFromBody(absolute, tag, rows);
 	} else {
 		const { result, isError } = await ctx.executeTool("lsp", { op: "symbols", path: absolute }, { signal }).catch(() => ({ result: { content: [] }, isError: true }));
-		if (!isError) rows = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+		const symbols = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+		if (!isError && symbols !== "No symbols.") rows = symbols;
 	}
 	const all = summary.parsed && !summary.elided;
 	return rows && `${hashlineFormatHeader(displayPath(absolute, cwd), tag)}\n${rows}${all ? "" : `\n\n[Outline of ${lineCount(text)} lines, bodies left out. Read the ones you need with ranges or symbol; offset: 1 reads all of it.]`}`;
