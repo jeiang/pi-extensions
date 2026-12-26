@@ -110,7 +110,8 @@ interface CheckState {
 const format = (target: Target) => `${target.provider}/${target.id}:${target.thinkingLevel}`;
 
 /** `instructions` is the checker agent's prompt, so the checks with and without tools follow one set of rules. */
-export function createCheck(config: CheckConfig, instructions: string) {
+/** `levels` are the checker's models at the light and strong level of `/subagents`. */
+export function createCheck(config: CheckConfig, instructions: string, levels: { light?: string; strong?: string } = {}) {
 	const timeoutMs = config.timeoutMs ?? 90_000;
 	const systemPrompt = `${instructions}\n\nMode: RUN.${config.rubric ? `\n\nRubric (a breach is a concern):\n${config.rubric}` : ""}`;
 
@@ -129,7 +130,7 @@ export function createCheck(config: CheckConfig, instructions: string) {
 
 		/** The models to ask, in order: the one this session runs the checker on, then the configured ones. */
 		const order = (ctx: ExtensionContext): Target[] => {
-			const chosen = agentModel(ctx, CHECKER);
+			const chosen = agentModel(ctx, { ...levels, name: CHECKER });
 			if (!chosen) return targets;
 			const first = parseTarget(chosen);
 			return [first, ...targets.filter((target) => target.provider !== first.provider || target.id !== first.id)];
@@ -316,5 +317,5 @@ export default function (pi: ExtensionAPI) {
 	const file = process.env.PI_CHECK_CONFIG ?? join(getAgentDir(), "check.json");
 	const checker = loadAgents(join(getAgentDir(), "agents")).find((agent) => agent.name === CHECKER);
 	if (!checker) throw new Error(`check needs the ${CHECKER} agent in ${join(getAgentDir(), "agents")}.`);
-	createCheck(JSON.parse(readFileSync(file, "utf8")) as CheckConfig, checker.prompt)(pi);
+	createCheck(JSON.parse(readFileSync(file, "utf8")) as CheckConfig, checker.prompt, checker)(pi);
 }

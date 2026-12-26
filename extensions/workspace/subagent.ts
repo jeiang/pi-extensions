@@ -11,7 +11,7 @@ import { addUsage } from "../footer/cost.ts";
 import { untilInterrupt } from "./interrupt.ts";
 import { onCompletion, trackedJob, trackJob } from "./jobs.ts";
 import { appendLine, ASK_ENV, CHILD_ENV, eventsFile, follow, inboxFile, LINK_ENV } from "./link.ts";
-import { agentModel, agentOff, parseModelSpec, resetOverrides, restoreOverrides, setAgent, THINKING_LEVELS } from "./overrides.ts";
+import { agentModel, agentOff, allowedLevel, type Level, LEVELS, parseModelSpec, resetOverrides, restoreOverrides, setAgent, setLevel, THINKING_LEVELS } from "./overrides.ts";
 import { hostBlock, openPane, type Pane } from "./pane.ts";
 import { registerWakeRenderer, sendWake } from "./wake.ts";
 
@@ -29,6 +29,9 @@ export interface Agent {
 	name: string;
 	description: string;
 	model?: string;
+	/** The models of the light and the strong level, where they differ from `model`. */
+	light?: string;
+	strong?: string;
 	thinking?: string;
 	tools?: string;
 	extensions: string[];
@@ -64,6 +67,8 @@ export function loadAgents(dir: string): Agent[] {
 					name,
 					description: text("description") ?? "",
 					model: text("model"),
+					light: text("light"),
+					strong: text("strong"),
 					thinking: text("thinking"),
 					tools: list(frontmatter.tools).join(",") || undefined,
 					extensions: list(frontmatter.extensions).map((path) => path.replace(/^~(?=\/)/, homedir())),
@@ -570,14 +575,15 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	const listed = agents.filter((agent) => !agent.hidden);
 	const known = () => listed.map((agent) => agent.name).join(", ");
 	/** The agent as this session runs it; one the user turned off is refused. */
-	const prepared = (ctx: ExtensionContext, name: string): Agent => {
+	const prepared = (ctx: ExtensionContext, name: string, level?: Level): Agent => {
 		const agent = agents.find((candidate) => candidate.name === name);
 		if (!agent) throw new Error(`No agent "${name}"; known: ${known()}.`);
 		if (agentOff(ctx, name)) throw new Error(`${name} is off for this session; the user turned it off with /subagents.`);
-		const model = agentModel(ctx, name);
+		const model = agentModel(ctx, agent, level);
 		return model ? onModel(agent, model) : agent;
 	};
 	/** The agents this session may run: a list without the ones the user turned off keeps the model from calling them. */
+	const levelParam = Type.Optional(Type.Union([Type.Literal("light"), Type.Literal("normal"), Type.Literal("strong")], { description: "How strong a model it runs on: light for a plain lookup, strong for hard judgment. Up to the level the user allows, which is the default." }));
 	const paramsFor = (on: Agent[]) => Type.Object({
 		agent: Type.Optional(Type.String({ description: on.length > 0 ? `One of: ${on.map((agent) => agent.name).join(", ")}.` : "None: the user turned every agent off with /subagents." })),
 		task: Type.Optional(
@@ -586,9 +592,10 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		resume: Type.Optional(
 			Type.String({ description: "Session id of an earlier child of the same agent, to continue it with its transcript instead of starting fresh." }),
 		),
+		level: levelParam,
 		background: Type.Optional(Type.Boolean({ description: "Return at once; you are woken with the result." })),
 		briefs: Type.Optional(
-			Type.Array(Type.Object({ agent: Type.String(), task: Type.String() }), {
+			Type.Array(Type.Object({ agent: Type.String(), task: Type.String(), level: levelParam }), {
 				description: "Several children in one call, each at most maxConcurrent at a time; returns one section per brief and fails only if every child failed.",
 			}),
 		),
@@ -733,7 +740,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			};
 			if (input.briefs?.length) {
 				// Every brief is resolved before a child starts, so a bad one cannot leave the others running unheard.
-				const briefs = input.briefs.map((brief) => ({ ...brief, found: prepared(ctx, brief.agent), session: randomUUID() }));
+				const briefs = input.briefs.map((brief) => ({ ...brief, found: prepared(ctx, brief.agent, brief.level), session: randomUUID() }));
 				const names = briefs.map((brief) => brief.agent).join(", ");
 				const fanOut = async (signal: AbortSignal) => {
 					const results = await Promise.all(
@@ -767,7 +774,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				return text(answer, "fan-out", failed ? "failed" : "done", "", usage, { children });
 			}
 			if (!input.agent) throw new Error(`subagent needs an agent; known: ${known()}.`);
-			const agent = prepared(ctx, input.agent);
+			const agent = prepared(ctx, input.agent, input.level);
 			const task = input.task?.trim() || (input.resume ? "You were interrupted mid-task. Continue from where you stopped and give your final answer." : "");
 			if (!task) throw new Error("subagent needs a task, unless resume names a session to continue.");
 			if (input.resume && !(sessionDir && sessionExists(sessionDir, input.resume)))
@@ -842,11 +849,16 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		pi.registerTool({ ...tool, description: describe(on), promptSnippet: snippet(on), parameters: paramsFor(on) });
 	};
 
+	const allowance: Record<Level, string> = {
+		light: " The user keeps them on light models now, whatever `level` a call names.",
+		normal: "",
+		strong: " The user allows strong models now, and a call without a `level` gets one: name a lower level for work that does not need it.",
+	};
 	// The prompt's advice on delegating follows the agents the user left on, so it never sends the agent to one that is off.
 	if (!process.env[CHILD_ENV])
 		pi.on("before_agent_start", (event, ctx) => {
 			const delegation = listed.some((agent) => !agentOff(ctx, agent.name))
-				? "Delegate to the agents `subagent` lists only to save context: to find code you cannot locate in two searches, or for a question that needs web sources or judgment. Children never edit files. Put the paths and facts you have in the task."
+				? `Delegate to the agents \`subagent\` lists only to save context: to find code you cannot locate in two searches, or for a question that needs web sources or judgment. Children never edit files. Put the paths and facts you have in the task.${allowance[allowedLevel(ctx)]}`
 				: `The user turned subagents off for this session: explore, research, and do the whole task yourself, and launch no child agents.${agentOff(ctx, "checker") ? "" : " `check` still works."}`;
 			event.systemPromptOptions.sections = { ...event.systemPromptOptions.sections, delegation };
 		});
@@ -862,7 +874,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 	pi.on("session_tree", restore);
 
 	const stateOf = (ctx: ExtensionContext, agent: Agent) => {
-		const model = agentModel(ctx, agent.name);
+		const model = agentModel(ctx, agent);
 		return agentOff(ctx, agent.name) ? "off" : model ? `${model} (this session)` : `${agent.model ?? "pi's default model"} (default)`;
 	};
 	/** Applies a model, off, on, or default to `agent`; returns what is wrong with `value`, if anything. */
@@ -883,17 +895,17 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 		const model = await ctx.ui.select(`Model for ${agent.name}`, [usual, "Off", ...models]);
 		if (!model) return;
 		if (model === usual || model === "Off") return void apply(ctx, agent, model === "Off" ? "off" : "default");
-		const current = parseModelSpec(agentModel(ctx, agent.name) ?? agent.model ?? "")?.level ?? "medium";
+		const current = parseModelSpec(agentModel(ctx, agent) ?? agent.model ?? "")?.level ?? "medium";
 		const level = await ctx.ui.select(`Thinking level for ${agent.name}`, [`${current} (current)`, ...THINKING_LEVELS.filter((candidate) => candidate !== current)]);
 		if (level) apply(ctx, agent, `${model}:${level.replace(/ \(current\)$/, "")}`);
 	};
 
 	pi.registerCommand("subagents", {
 		description:
-			"Choose the model a subagent runs on in this session, or turn subagents off: /subagents [<agent> [<provider/model[:level]> | off | on | default] | off | on | reset | <n> at once]",
+			"Set how strong the subagents' models may be, choose one agent's model, or turn subagents off: /subagents [light | normal | strong | <agent> [<provider/model[:level]> | off | on | default] | off | on | reset | <n> at once]",
 		getArgumentCompletions: (prefix) => {
 			const space = prefix.search(/\s/);
-			if (space < 0) return [...agents.map((agent) => agent.name), "off", "on", "reset"].filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value }));
+			if (space < 0) return [...LEVELS, ...agents.map((agent) => agent.name), "off", "on", "reset"].filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value }));
 			const typed = prefix.slice(space).trimStart();
 			const colon = typed.lastIndexOf(":");
 			const values = typed.includes("/") && colon > typed.indexOf("/") ? THINKING_LEVELS.map((level) => `${typed.slice(0, colon + 1)}${level}`) : ["off", "on", "default", ...available];
@@ -909,6 +921,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				// The checker is reached through check, so only its own name turns it off.
 				setAgent(pi, ctx, listed.map((agent) => agent.name), { off: first === "off" });
 			} else if (first === "reset") resetOverrides(pi, ctx);
+			else if ((LEVELS as readonly string[]).includes(first)) setLevel(pi, ctx, first as Level);
 			else if (named && second) {
 				const problem = apply(ctx, named, second);
 				if (problem) return ctx.ui.notify(problem, "error");
@@ -918,7 +931,7 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 			sync(ctx);
 			const running = [...children.values()].map((child) => `${child.id} ${child.agent} ${child.session} ${elapsed(Date.now() - child.started)}: ${child.progress.at(-1) ?? "starting"}`).join("\n") || "none";
 			ctx.ui.notify(
-				`Subagents: at most ${limit} at once, timeout ${timeoutSeconds}s\n${agents.map((agent) => `${agent.name}: ${stateOf(ctx, agent)}`).join("\n")}\nrunning:\n${running}\nwaiting: ${waiting.length}`,
+				`Subagents: ${allowedLevel(ctx)} models, at most ${limit} at once, timeout ${timeoutSeconds}s\n${agents.map((agent) => `${agent.name}: ${stateOf(ctx, agent)}`).join("\n")}\nrunning:\n${running}\nwaiting: ${waiting.length}`,
 				"info",
 			);
 		},
