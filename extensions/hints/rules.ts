@@ -1,4 +1,4 @@
-/** The shell habits a run() command falls into, the advice for each, and the skill each file type has; the session-review report counts with the same rules. */
+/** The shell habits a run() command falls into, the advice for each, and the skill each file type has; the review skill's report counts with the same rules. */
 
 /** Files a skill covers, and the skill to read before editing them. */
 export const SKILLS: [RegExp, string][] = [

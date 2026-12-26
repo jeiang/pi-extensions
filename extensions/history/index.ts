@@ -14,7 +14,8 @@ import { trackedJob } from "../workspace/jobs.ts";
 import { CHILD_ENV } from "../workspace/link.ts";
 import type { Job } from "../workspace/shell.ts";
 import { clip } from "../workspace/subagent.ts";
-import { digestFor, digestOf, digests, headOf, historyDir, masked, NOTE, type Note, repositoryOf, save } from "./digest.ts";
+import { digestOf, masked, NOTE, type Note, save } from "./digest.ts";
+import { digestFor, digests, headOf, historyDir, repositoryOf } from "./files.ts";
 
 /** How often a long run brings its digest up to date. */
 const EVERY_MS = 60_000;

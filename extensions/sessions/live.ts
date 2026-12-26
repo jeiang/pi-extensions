@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { uptime } from "node:os";
 import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { agentDir } from "../workspace/agent.ts";
 
 /** What a running session tells the others about itself. */
 export interface Live {
@@ -42,7 +42,7 @@ export interface Mail {
 	change?: string;
 }
 
-export const liveDir = (...path: string[]) => join(getAgentDir(), "live", ...path);
+export const liveDir = (...path: string[]) => join(agentDir(), "live", ...path);
 const inboxOf = (id: string) => liveDir("sessions", id, "inbox");
 const cardOf = (id: string) => liveDir("sessions", id, "session.json");
 

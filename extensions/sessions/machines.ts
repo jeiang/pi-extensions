@@ -1,6 +1,5 @@
 import { hostname } from "node:os";
 import { commandsOf } from "../guards/commands.ts";
-import { duration } from "../workspace/shell.ts";
 import { type Live, sessions } from "./live.ts";
 
 /** cornn-flaek's servers. Each upgrades itself once an hour, ten minutes after the one before it here. */
@@ -51,6 +50,8 @@ function past(argv: string[], takesValue: RegExp): number {
 /** What `argv` runs on `machine`, or on others: what it wraps, hands to a shell, or runs over ssh included. */
 function stepsOf(argv: string[], machine: string): Step[] {
 	const program = nameOf(argv[0]);
+	// It only says where the program is.
+	if (program === "command" && /^-[vV]$/.test(argv[1] ?? "")) return [];
 	const wrapper = WRAPPERS.get(program);
 	if (wrapper) return stepsOf(argv.slice(past(argv, wrapper)), machine);
 	const here = { machine, program, args: argv.slice(1) };
@@ -77,7 +78,8 @@ function stepsOf(argv: string[], machine: string): Step[] {
 	return [here];
 }
 
-function steps(command: string, machine: string): Step[] {
+/** What `command` runs, and where. */
+export function steps(command: string, machine: string): Step[] {
 	if (!command.trim()) return [];
 	const commands = commandsOf(command, "/");
 	// What the shell may read differently still counts when it could take the machine down.
@@ -127,7 +129,7 @@ const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-dig
 export function useOf({ holds, uses }: Live, machine: string): string | undefined {
 	const [hold, use] = [holds?.[machine], uses?.[machine]];
 	if (hold) return `holds it since ${clock(hold.at)}: ${hold.why}`;
-	return use && Date.now() - use.at < RECENT_MS ? `ran there ${duration(Date.now() - use.at)} ago: ${use.command}` : undefined;
+	return use && Date.now() - use.at < RECENT_MS ? `ran there at ${clock(use.at)}: ${use.command}` : undefined;
 }
 
 /** The other sessions that use `machine`, and how. */

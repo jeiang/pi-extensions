@@ -12,6 +12,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { type Static, type TObject, Type } from "typebox";
 import { hasPlaceholder, revealFor } from "../guards/secrets.ts";
+import { sessions } from "../sessions/live.ts";
 import { registerCompacted } from "./compacted.ts";
 import { sessionPath, setSessionDir } from "./cwd.ts";
 import { effectsOf } from "./effects.ts";
@@ -247,11 +248,13 @@ export default function (pi: ExtensionAPI) {
 	registerShell(pi, { cwd, env, devshellError: (dir, name) => devshellErrors.get(devshellKey(dir, name)), devshellProblem, sshCommand: ssh.command });
 	registerSubagent(pi, { cwd: () => cwd(), env });
 	registerHandoff(pi, { cwd, env });
-	/** Why prune must keep a worktree: a running job has its directory. */
+	/** Why a worktree must stay: a running job has its directory, or another session works in it. */
 	const busyWith = (path: string) => {
-		const dirs = trackedJobs().filter((job) => job.status === "running").map((job) => job.cwd);
-		const dir = dirs.find((entry): entry is string => typeof entry === "string" && (entry === path || entry.startsWith(`${path}/`)));
-		return dir ? `a running job uses ${dir}` : undefined;
+		const inside = (dir: string) => dir === path || dir.startsWith(`${path}/`);
+		const job = trackedJobs().find(({ status, cwd }) => status === "running" && inside(cwd));
+		if (job) return `a running job uses ${job.cwd}`;
+		const other = sessions().find(({ pid, cwd }) => pid !== process.pid && inside(cwd));
+		return other && `the session "${other.name}" works in it`;
 	};
 	const link = process.env[LINK_ENV];
 	if (link) registerChildLink(pi, link);

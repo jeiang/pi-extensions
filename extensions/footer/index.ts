@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { costsIn, digests, headOf } from "../history/digest.ts";
+import { costsIn, digests, headOf } from "../history/files.ts";
 import { limits, usageLevel, usageShared } from "../usage/index.ts";
 import { sessionDir, sessionRoot } from "../workspace/cwd.ts";
 import { costBreakdown, SOURCES, type Totals } from "./cost.ts";

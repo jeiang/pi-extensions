@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import type { Before } from "../guards/index.ts";
-import { digestFor } from "../history/digest.ts";
+import { digestFor } from "../history/files.ts";
 import { readSession } from "../history/read.ts";
 import { hasPlaceholder, maskSecrets } from "../guards/secrets.ts";
 import { sessionDir } from "../workspace/cwd.ts";

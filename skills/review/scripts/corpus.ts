@@ -59,6 +59,8 @@ export interface Session {
 	end: string;
 	models: Record<string, ModelUse>;
 	users: { ts: string; text: string }[];
+	/** What the agent ended a run with. */
+	replies: { ts: string; text: string }[];
 	calls: Call[];
 	/** Each time a skill's text reached the model: read by the agent, or typed by the user as /skill:. */
 	skills: { ts: string; name: string; by: "agent" | "user" }[];

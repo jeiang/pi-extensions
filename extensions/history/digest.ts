@@ -1,9 +1,10 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { getAgentDir, parseSessionEntries, type SessionEntry, type SessionHeader } from "@earendil-works/pi-coding-agent";
+import { parseSessionEntries, type SessionEntry, type SessionHeader } from "@earendil-works/pi-coding-agent";
 import { attribute } from "../footer/cost.ts";
 import { hideSecrets } from "../guards/secrets.ts";
 import { clip } from "../workspace/subagent.ts";
+import { digestFor, type Head, historyDir, repositoryOf } from "./files.ts";
 
 export const NOTE = "history";
 /** What a session did outside the conversation, which pi's transcript does not hold. */
@@ -18,20 +19,8 @@ export interface Note {
 const MAX_MESSAGE = 2500;
 const MESSAGE_END = 500;
 
-export const historyDir = (...path: string[]) => join(getAgentDir(), "history", ...path);
-
 /** `text` without its secrets, those only this session knows by their placeholders included. Shorten it only afterwards: half a secret looks like none. */
 export const masked = (text: string) => hideSecrets(text).replace(/<secret:\d+>/g, "[secret]");
-
-/** The name of the repository `dir` is in, which for a linked worktree is that of its main checkout; without one, the directory's own. */
-export function repositoryOf(dir: string): string {
-	for (let at = dir; at !== dirname(at); at = dirname(at)) {
-		const git = join(at, ".git");
-		const found = statSync(git, { throwIfNoEntry: false });
-		if (found) return basename((found.isFile() && /^gitdir: (.*)\/\.git\/worktrees\//.exec(readFileSync(git, "utf8"))?.[1]) || at);
-	}
-	return basename(dir) || "root";
-}
 
 const date = (at: string) => new Date(at).toLocaleDateString("en-CA");
 const time = (at: string) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -87,18 +76,6 @@ function children(file: string, session: string): { at: string; text: string }[]
 
 const noted = ({ kind, text, hash, url }: Note) => `**${kind}** ${url ? `[${url.split("/").at(-1)}](${url}) ` : ""}${masked(text)}${hash ? ` ${hash}` : ""}`;
 
-/** A digest's first lines, `- Key: value` each, which other code reads back. */
-export interface Head {
-	Repository: string;
-	When: string;
-	Outcome?: string;
-	"Cost at list price"?: string;
-	Harness?: string;
-	Continues?: string;
-	Session: string;
-	Transcript: string;
-}
-
 /** A reply's first sentence, without the label it starts with. */
 const outcome = (reply: string) => {
 	const text = reply.replace(/^\s*(\*\*\w+:?\*\*:?|#+ [^\n]*)\s*/, "").replace(/\*\*/g, "");
@@ -115,6 +92,7 @@ export function digestOf({ id, timestamp, cwd, parentSession }: SessionHeader, a
 	const lines: { at: string; text: string; heading?: string }[] = [];
 	const costs = new Map<string, Map<string, number>>();
 	const harness: string[] = [];
+	const branches = new Set<string>();
 	let [name, last] = ["", ""];
 	for (const entry of entries) {
 		const at = entry.timestamp;
@@ -124,7 +102,10 @@ export function digestOf({ id, timestamp, cwd, parentSession }: SessionHeader, a
 			const day = costs.get(date(at)) ?? new Map<string, number>();
 			costs.set(date(at), day.set(model.replace(/-\d{8}$/, ""), (day.get(model.replace(/-\d{8}$/, "")) ?? 0) + spent[1].cost.total));
 		}
-		if (entry.type === "session_info" && entry.name) name = entry.name;
+		if (entry.type === "custom" && entry.customType === "workspace-worktree") {
+			const { branch } = (entry.data ?? {}) as { branch?: string };
+			if (branch) branches.add(branch);
+		} else if (entry.type === "session_info" && entry.name) name = entry.name;
 		else if (entry.type === "compaction") lines.push({ at, text: "The context was compacted." });
 		else if (entry.type === "custom" && entry.customType === NOTE) {
 			const note = entry.data as Note;
@@ -158,6 +139,7 @@ export function digestOf({ id, timestamp, cwd, parentSession }: SessionHeader, a
 		...(last ? { Outcome: outcome(last) } : {}),
 		"Cost at list price": [...costs].map(([day, models]) => `${day} ${[...models].filter(([, cost]) => cost >= 0.005).sort(([, a], [, b]) => b - a).map(([model, cost]) => `${model} $${cost.toFixed(2)}`).join(", ") || "nothing"}`).join("; "),
 		...(harness.length > 0 ? { Harness: harness.join(", then ") } : {}),
+		...(branches.size > 0 ? { Branches: [...branches].join(", ") } : {}),
 		...(parentSession ? { Continues: `session ${basename(parentSession, ".jsonl").replace(/^.*_/, "")}` } : {}),
 		Session: id,
 		Transcript: file,
@@ -178,22 +160,6 @@ export function digestOf({ id, timestamp, cwd, parentSession }: SessionHeader, a
 	};
 }
 
-/** Every digest, or those of one repository, by path. */
-export function digests(repository?: string): string[] {
-	const list = (dir: string) => {
-		try {
-			return readdirSync(dir);
-		} catch {
-			// No session has written one yet.
-			return [];
-		}
-	};
-	return (repository === undefined ? list(historyDir()) : [repository]).flatMap((name) => list(historyDir(name)).filter((file) => file.endsWith(".md")).map((file) => historyDir(name, file)));
-}
-
-/** The digest of the session `id`, which its name ends with. */
-export const digestFor = (id: string): string | undefined => digests().find((path) => path.endsWith(`-${id.slice(-6)}.md`));
-
 /** Writes a digest in one step, in place of the one the session had under another name. */
 export function save({ path, text }: { path: string; text: string }, id: string) {
 	const before = digestFor(id);
@@ -201,17 +167,4 @@ export function save({ path, text }: { path: string; text: string }, id: string)
 	writeFileSync(`${path}.${process.pid}`, text, { mode: 0o600 });
 	renameSync(`${path}.${process.pid}`, path);
 	if (before && before !== path) rmSync(before, { force: true });
-}
-
-/** The costs in a digest's first lines, by day and model. */
-export const costsIn = (head: Partial<Head>): { day: string; model: string; cost: number }[] =>
-	(head["Cost at list price"] ?? "").split("; ").flatMap((part) => {
-		const [, day = "", models = ""] = /^(\S+) (.*)$/.exec(part) ?? [];
-		return [...models.matchAll(/([^\s,]+) \$([\d.]+)/g)].map(([, model = "", cost]) => ({ day, model, cost: Number(cost) }));
-	});
-
-/** What a digest says about its session in its first lines. */
-export function headOf(path: string): Partial<Head> & { title: string } {
-	const [title = "", , ...rest] = readFileSync(path, "utf8").split("\n", 12);
-	return { title: title.replace(/^# /, ""), ...Object.fromEntries(rest.flatMap((line) => { const [, key, value] = /^- ([^:]+): (.*)$/.exec(line) ?? []; return key ? [[key, value]] : []; })) };
 }

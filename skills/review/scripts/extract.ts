@@ -56,10 +56,10 @@ if (Number.isNaN(cutoff)) {
 const excluded = valuesOf("--exclude");
 const root = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "sessions");
 
-/** pi's transcripts, by the start time in their names; a scratch directory can hold other .jsonl files. */
+/** pi's transcripts, by the start time in their names; a scratch directory can hold those of trials. */
 function transcripts(dir: string): string[] {
 	return readdirSync(dir, { recursive: true, withFileTypes: true })
-		.filter((entry) => entry.isFile() && /^(\d{4}-\d\d-\d\dT[\d-]+Z_.+|session)\.jsonl$/.test(entry.name))
+		.filter((entry) => entry.isFile() && !entry.parentPath.slice(dir.length).includes("/scratch") && /^(\d{4}-\d\d-\d\dT[\d-]+Z_.+|session)\.jsonl$/.test(entry.name))
 		.sort((a, b) => a.name.localeCompare(b.name))
 		.map((entry) => join(entry.parentPath, entry.name));
 }
@@ -78,7 +78,7 @@ let copies = 0;
 for (const path of transcripts(root)) {
 	if (statSync(path).mtimeMs < cutoff || excluded.some((text) => path.includes(text))) continue;
 	const file = path.slice(root.length + 1);
-	const session: Session = { file, kind: file.includes("/subagents/") ? "sub" : "main", project: file.split("/")[0] ?? "", start: "", end: "", models: {}, users: [], calls: [], skills: [], edited: [], errors: [], rewrites: [] };
+	const session: Session = { file, kind: file.includes("/subagents/") ? "sub" : "main", project: file.split("/")[0] ?? "", start: "", end: "", models: {}, users: [], replies: [], calls: [], skills: [], edited: [], errors: [], rewrites: [] };
 	const byId = new Map<string, Call>();
 	const inputs = new Map<Call, Record<string, unknown>>();
 	/** The skill a call that worked read where pi installs skills, or the files it changed. */
@@ -145,7 +145,9 @@ for (const path of transcripts(root)) {
 			}
 			previous = { end, context: contextOf(usage), model };
 			changed = "";
-			for (const part of typeof message.content === "string" ? [] : (message.content ?? [])) {
+			const parts = typeof message.content === "string" ? [] : (message.content ?? []);
+			if (textOf(message.content) && !parts.some((part) => part.type === "toolCall")) session.replies.push({ ts, text: textOf(message.content) });
+			for (const part of parts) {
 				if (part.type !== "toolCall") continue;
 				const input = part.arguments ?? {};
 				const call: Call = { ts, name: part.name ?? "?", model, failed: false, completed: false, ms: 0, out: "", nested: [] };
