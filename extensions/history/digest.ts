@@ -94,6 +94,7 @@ export interface Head {
 	Outcome?: string;
 	"Cost at list price"?: string;
 	Harness?: string;
+	Branches?: string;
 	Continues?: string;
 	Session: string;
 	Transcript: string;
@@ -115,6 +116,7 @@ export function digestOf({ id, timestamp, cwd, parentSession }: SessionHeader, a
 	const lines: { at: string; text: string; heading?: string }[] = [];
 	const costs = new Map<string, Map<string, number>>();
 	const harness: string[] = [];
+	const branches = new Set<string>();
 	let [name, last] = ["", ""];
 	for (const entry of entries) {
 		const at = entry.timestamp;
@@ -124,7 +126,10 @@ export function digestOf({ id, timestamp, cwd, parentSession }: SessionHeader, a
 			const day = costs.get(date(at)) ?? new Map<string, number>();
 			costs.set(date(at), day.set(model.replace(/-\d{8}$/, ""), (day.get(model.replace(/-\d{8}$/, "")) ?? 0) + spent[1].cost.total));
 		}
-		if (entry.type === "session_info" && entry.name) name = entry.name;
+		if (entry.type === "custom" && entry.customType === "workspace-worktree") {
+			const { branch } = (entry.data ?? {}) as { branch?: string };
+			if (branch) branches.add(branch);
+		} else if (entry.type === "session_info" && entry.name) name = entry.name;
 		else if (entry.type === "compaction") lines.push({ at, text: "The context was compacted." });
 		else if (entry.type === "custom" && entry.customType === NOTE) {
 			const note = entry.data as Note;
@@ -158,6 +163,7 @@ export function digestOf({ id, timestamp, cwd, parentSession }: SessionHeader, a
 		...(last ? { Outcome: outcome(last) } : {}),
 		"Cost at list price": [...costs].map(([day, models]) => `${day} ${[...models].filter(([, cost]) => cost >= 0.005).sort(([, a], [, b]) => b - a).map(([model, cost]) => `${model} $${cost.toFixed(2)}`).join(", ") || "nothing"}`).join("; "),
 		...(harness.length > 0 ? { Harness: harness.join(", then ") } : {}),
+		...(branches.size > 0 ? { Branches: [...branches].join(", ") } : {}),
 		...(parentSession ? { Continues: `session ${basename(parentSession, ".jsonl").replace(/^.*_/, "")}` } : {}),
 		Session: id,
 		Transcript: file,
