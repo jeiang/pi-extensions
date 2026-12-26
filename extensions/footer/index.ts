@@ -54,6 +54,9 @@ export default function (pi: ExtensionAPI) {
 	/** The request that arrived while git ran: another may be for a different session's checkout. */
 	let gitPending: ExtensionContext | undefined;
 	let totals: Totals = costBreakdown([]).total;
+	/** When the reply under way began to stream, and the output tokens per second of the last one long enough to tell. */
+	let streaming: number | undefined;
+	let speed: number | undefined;
 	let requestRender: (() => void) | undefined;
 
 	// ctx throws once its session is replaced, which is also when a result no longer belongs on screen.
@@ -113,6 +116,7 @@ export default function (pi: ExtensionAPI) {
 			// Providers that bill no cache writes report none: DeepSeek on Mistral, Codex, and local models.
 			out.push(theme.fg("syntaxType", `\uf1c0 R ${count(totals.cacheRead)}${totals.cacheWrite ? ` W ${count(totals.cacheWrite)}` : ""}`));
 		}
+		if (speed) out.push(theme.fg("muted", `\u{f04c5} ${Math.round(speed)} tok/s`));
 		if (totals.cost) out.push(theme.fg("syntaxNumber", `$${totals.cost.toFixed(2)}`));
 
 		const usage = ctx.getContextUsage();
@@ -194,6 +198,17 @@ export default function (pi: ExtensionAPI) {
 	const recountInTui = (_event: unknown, ctx: ExtensionContext) => {
 		if (ctx.mode === "tui") recount(ctx);
 	};
+	pi.on("message_start", () => {
+		streaming = undefined;
+	});
+	pi.on("message_update", () => {
+		streaming ??= Date.now();
+	});
+	pi.on("message_end", ({ message }) => {
+		if (message.role !== "assistant" || streaming === undefined) return;
+		const seconds = (Date.now() - streaming) / 1000;
+		if (message.usage.output >= 50 && seconds >= 1) speed = message.usage.output / seconds;
+	});
 	pi.on("turn_end", recountInTui);
 	pi.on("session_compact", recountInTui);
 	pi.on("session_tree", recountInTui);
