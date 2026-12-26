@@ -43,7 +43,7 @@
 	"life-sim-forced-pick": {
 		"repo": "life-sim",
 		"solution": "d419c79859e67f3cef47bf30491c66f07b16ece2",
-		"prompt": "Forced scripts that name an outcome by its text fail since outcomes have god-mode labels: `forced pick \"The death sentence...\" matches no label (15 years | 25 years | Life | Death sentence)`, for example in crime/death-penalty and escape. A forced string should match an outcome by its label first, then by its exact text. For that, `weightedPick` takes `{ label, text }` per outcome instead of one string; export the type as `PickName` from packages/core/src/rng.ts. When nothing matches, the error names both for every outcome: `matches no label or text (Win (text \"You win the day.\") | Lose (text \"You lose the day.\"))`. Leave CI alone.",
+		"prompt": "Forced scripts that name an outcome by its text fail since outcomes have god-mode labels: `forced pick \"The death sentence...\" matches no label (15 years | 25 years | Life | Death sentence)`, for example in crime/death-penalty and escape. A forced string should match an outcome by its label first, then by its exact text. For that, a name given to `weightedPick` is either a string, as now, or an outcome's `{ label, text }`; export that type as `PickName` from packages/core/src/rng.ts. When nothing matches, the error names both for every outcome: `matches no label or text (Win (text \"You win the day.\") | Lose (text \"You lose the day.\"))`. Leave CI alone.",
 		"prepare": "pnpm install --frozen-lockfile --prefer-offline",
 		"check": "pnpm exec vitest run packages/core/src/state/state.test.ts",
 		"tests": [
