@@ -1,11 +1,14 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { wakePending } from "../workspace/jobs.ts";
+import { trackedJobs } from "../workspace/jobs.ts";
 
 /** How long the Mac stays awake after a run, for a command it left in the background: that one may also be a server that never ends. */
 const AFTER_MS = 10 * 60_000;
 /** The Mac stays awake for a wait of `retry` that ends within this: a five-hour limit's, not a weekly one's. A lost network gets as long again to come back. */
 const WAIT_MAX_MS = 6 * 60 * 60_000;
+
+/** Whether something works on the next run by itself; a list open for the user can wait all night. */
+const working = (session: string) => trackedJobs(session).some((job) => job.kind !== "command" && job.kind !== "triage" && job.status === "running");
 
 /** Keeps a Mac from going to sleep by itself while a run goes on, or work that will start the next one. The screen still sleeps. */
 export default function (pi: ExtensionAPI) {
@@ -28,7 +31,7 @@ export default function (pi: ExtensionAPI) {
 		clearTimeout(check);
 		check = setTimeout(() => {
 			const waits = retryAt !== undefined && Math.abs(retryAt - Date.now()) < WAIT_MAX_MS;
-			if (waits || wakePending(session)) releaseLater(session);
+			if (waits || working(session)) releaseLater(session);
 			else release();
 		}, AFTER_MS);
 		check.unref();

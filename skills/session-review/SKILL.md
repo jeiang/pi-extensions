@@ -109,4 +109,5 @@ it.
 One row per finding: what happens, its cause, how often and for which
 models, and the fix with where it lands. `../papercut-review/SKILL.md`,
 section 4, says where the harness lives. Ask the user which fixes to make
-with `questionnaire`, and change nothing before the answer.
+with `questionnaire`, or with `triage` for more than six, and change
+nothing before the answer.
