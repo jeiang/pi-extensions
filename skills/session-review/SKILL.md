@@ -26,9 +26,6 @@ bun scripts/extract.ts <SCRATCH>/corpus.jsonl --since 14d --exclude <session id>
 `--since` takes a number of days or an ISO date. `--exclude` keeps this
 review out of its own numbers.
 
-The atel database in section 4 holds only sessions recorded since its
-store was created; the transcripts hold every session.
-
 Done when the script prints how many sessions it wrote.
 
 ## 2. Date the changes
@@ -85,21 +82,8 @@ single transcripts.
 
 In a raw transcript, a tool result's `nestedCalls.calls[].arguments`
 holds each nested call's whole arguments. `details.calls[].args` is the
-same call cut at 200 characters.
-
-When `atel` is installed, the same evidence is also SQLite with the
-inputs and outputs unclipped. The project's sessions directory is the
-grandparent of `SCRATCH`:
-
-```
-SESSIONS=$(dirname "$(dirname "$SCRATCH")")
-atel --project "$SESSIONS" actions --search TEXT
-atel --project "$SESSIONS" action --input ACTION_ID
-atel --project "$SESSIONS" action --output --output-limit 65536 ACTION_ID
-```
-
-The Hints block, the script errors, and anything recorded before the
-store existed are only in the transcripts.
+same call cut at 200 characters. The full output of a command is in the
+session's `logs/` directory.
 
 Done when every number you will report names the sessions you read for
 it.
