@@ -149,7 +149,7 @@ export function split(command: string): Segment[] {
 	return segments;
 }
 
-export type Rule = "gh" | "pipe" | "stderr" | "multi" | "cwd" | "fs" | "wait" | "covered" | "exit";
+export type Rule = "gh" | "pipe" | "stderr" | "multi" | "cwd" | "fs" | "wait" | "covered" | "exit" | "forward";
 
 export interface Hint {
 	rule: Rule;
@@ -215,6 +215,11 @@ function operands(args: string[], valued: RegExp): string[] {
 		else if (!arg.startsWith("-")) out.push(arg);
 	}
 	return out;
+}
+/** What `ssh` itself is told, up to the command it runs on the host. */
+function sshOptions(args: string[]): string[] {
+	const command = operands(args, /^-[46CNTfgnqv]*[BDEFIJLOPQRSWbceilmopw]$/)[1];
+	return command === undefined ? args : args.slice(0, args.indexOf(command));
 }
 const pipelines = (segments: Segment[]) =>
 	segments.reduce<Segment[][]>((out, part) => {
@@ -349,6 +354,9 @@ export function commandHints(command: string, context: Context): Hint[] {
 		}
 	}
 	if (covered.size > 0) add("covered", `${list(covered, ". ")}.`);
+
+	if (!host && segments.some(({ prog, args, text }) => prog === "ssh" && sshOptions(args).some((arg) => /^-[46CNTfgnqv]*[DLR]/.test(arg)) && !/ControlPath[= ]none|-S ?none/.test(text)))
+		add("forward", "`ssh -L`, `-R`, and `-D` hand the forward to the host's shared connection, which ends it when it closes: add `-o ControlPath=none`.");
 
 	return hints;
 }

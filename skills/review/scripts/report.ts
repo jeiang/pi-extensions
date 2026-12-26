@@ -20,7 +20,7 @@ const sessions = loadCorpus(file).filter((session) => session.start);
 
 /** Every tool the rules know a replacement for, so a rate means the same in every session. */
 const TOOLS = new Set(["run", "sleep", "job", "read", "read_text", "grep", "find", "ls", "write", "replace", "github", "nix", "transfer", "browser", "lsp"]);
-const RULES: Rule[] = ["multi", "cwd", "pipe", "stderr", "exit", "wait", "fs", "gh", "covered"];
+const RULES: Rule[] = ["multi", "cwd", "pipe", "stderr", "exit", "wait", "fs", "gh", "covered", "forward"];
 
 const count = <T>(items: T[], key: (item: T) => string) => {
 	const counts = new Map<string, number>();
