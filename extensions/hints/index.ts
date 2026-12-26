@@ -6,6 +6,16 @@ import { commandHints, type Hint, type Rule, SKILLS } from "./rules.ts";
 /** Results that carry a rule's advice before it stops: a model that ignored it three times is not moved by the next. */
 const SHOWINGS = 3;
 
+/** Models that hints on their shell habits do not change: they earn as many after the first as before it. */
+const UNMOVED = new Set(["claude-opus-5-6"]);
+
+/** What the models that earn a hint on every third command are told up front: the habits behind most of those hints. */
+const HABITS = `In a script, write these instead of the shell habit:
+- One program per run(), never \`a && b\` or \`a; b\`: \`await settle([run("a"), run("b")])\`, or one await after the other with { check: true }.
+- Files with fs.text(path), fs.rows(path, from, count), tools.grep({ pattern, path, glob }), fs.glob(pattern), and fs.ls(path), not with cat, sed -n, head, grep, rg, find, or ls.
+- No pipes into head, tail, grep, sort, or wc: run(cmd, { tail: 40 }) returns the end, and (await run(cmd)).lines() is an array to filter in JS.
+- run(cmd, { cwd }) instead of \`cd dir && cmd\`. stderr comes back apart as r.stderr, so no \`2>&1\`.`;
+
 /** Globals of Node and the web that the script sandbox does not have. */
 const ABSENT = new Set(["process", "require", "module", "exports", "__dirname", "__filename", "Buffer", "fetch", "URL", "URLSearchParams", "TextDecoder", "TextEncoder", "setTimeout", "setInterval", "setImmediate", "atob", "btoa", "crypto", "performance", "structuredClone", "AbortController", "Bun"]);
 
@@ -118,6 +128,12 @@ export default function (pi: ExtensionAPI) {
 		return known ? undefined : `This session edits ${path.split("/").at(-1)} without the ${name} skill: read ${skill.sourceInfo.path} before the next edit.`;
 	};
 
+	pi.on("before_agent_start", (event, ctx) => {
+		const { sections } = event.systemPromptOptions;
+		if (/^deepseek-/.test(ctx.model?.id ?? "") && pi.getActiveTools().includes("codemode")) sections.habits = HABITS;
+		else delete sections.habits;
+	});
+
 	pi.on("tool_call", (event) => {
 		if (event.toolName !== "codemode" || event.parentToolCallId) return;
 		// A call another extension blocks never returns a result; the cap keeps those from piling up.
@@ -156,7 +172,7 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		if (event.toolName === "run" && typeof input.command === "string") {
-			hints.push(...commandHints(input.command, { host: typeof input.host === "string" ? input.host : undefined, tools: script?.tools ?? callable() }));
+			if (!UNMOVED.has(ctx.model?.id ?? "")) hints.push(...commandHints(input.command, { host: typeof input.host === "string" ? input.host : undefined, tools: script?.tools ?? callable() }));
 			const result = (event.structuredContent ?? {}) as { exit_code?: number | null; stderr?: string };
 			const why = text(event.content);
 			const missing = missingProgram(result.exit_code ?? Number(/^exit (\d+):/.exec(why)?.[1]), result.stderr ?? why, Boolean(input.host));
