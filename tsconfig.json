@@ -15,6 +15,7 @@
     ]
   },
   "include": [
+    "evals",
     "extensions",
     "skills",
     "test"

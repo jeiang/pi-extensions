@@ -1,0 +1,83 @@
+{
+	"erdtree-summarize": {
+		"repo": "erdtree",
+		"solution": "64a511e2da843f7be351ce80cddd949b66b45217",
+		"prompt": "Add a `--summarize` option that prints only the total of the root, like `du -s`: one line such as `1241 B data`, without the tree and without the summary line below it, in every `--layout`. It wins over `--level`, so a `level` on the command line or in the config file is not an error. The config file can set it too, as `summarize = true`. Document it where the repository documents its options, and in the changelog.",
+		"prepare": "cargo test --locked --no-run",
+		"check": "cargo test --locked --test summarize",
+		"tests": [
+			"tests/summarize.rs"
+		]
+	},
+	"erdtree-include": {
+		"repo": "erdtree",
+		"solution": "cc719259d2f98bd3930992c9dbb3b1ceeb30051b",
+		"prompt": "Add `--include <GLOB>`, repeatable and also settable as `include = [...]` in the config file. It shows hidden entries that match a gitignore-style glob relative to the root without turning on `--hidden`, as in `erd --include .github`. An included directory shows what in it is not hidden itself; hidden entries inside need a match of their own, as with `--include '.github/**'`. It has to work together with `--pattern`. Document it where the repository documents its options, and in the changelog.",
+		"prepare": "cargo test --locked --no-run",
+		"check": "cargo test --locked --test include",
+		"tests": [
+			"tests/include.rs"
+		]
+	},
+	"erdtree-special-files": {
+		"repo": "erdtree",
+		"solution": "8cfa6c3eb04b396b8012e3f7e94b1003caafeccb",
+		"prompt": "In the long view with colour (`erd -l -C force`), the rows of FIFOs and of character and block devices are one column short and out of line with the others: the file type at the start of the permissions is missing, while the plain output has it (`prw-r--r--`). Show it in colour as well: `p` in yellow, `c` and `b` in bold yellow.",
+		"prepare": "cargo test --locked --no-run",
+		"check": "cargo test --locked --test color",
+		"tests": [
+			"tests/color.rs"
+		]
+	},
+	"life-sim-old-report": {
+		"repo": "life-sim",
+		"solution": "27fd9a04d6fe75415cdfcf18e3128bceee1e5bbe",
+		"prompt": "`pnpm tool balance-context` crashes on older report.json files that lack `decisions.byStorylet`. For those, print the line `decision share by storylet: n/a (report predates decisions.byStorylet)` in place of the usual one, keep the rest of the output, and exit with 0.",
+		"prepare": "pnpm install --frozen-lockfile --prefer-offline",
+		"check": "pnpm exec vitest run tools/balance-context.test.ts",
+		"tests": [
+			"tools/balance-context.test.ts",
+			"tools/fixtures/balance-context/report-old.json"
+		]
+	},
+	"life-sim-forced-pick": {
+		"repo": "life-sim",
+		"solution": "d419c79859e67f3cef47bf30491c66f07b16ece2",
+		"prompt": "Forced scripts that name an outcome by its text fail since outcomes have god-mode labels: `forced pick \"The death sentence...\" matches no label (15 years | 25 years | Life | Death sentence)`, for example in crime/death-penalty and escape. A forced string should match an outcome by its label first, then by its exact text. For that, `weightedPick` takes `{ label, text }` per outcome instead of one string; export the type as `PickName` from packages/core/src/rng.ts. When nothing matches, the error names both for every outcome: `matches no label or text (Win (text \"You win the day.\") | Lose (text \"You lose the day.\"))`. Leave CI alone.",
+		"prepare": "pnpm install --frozen-lockfile --prefer-offline",
+		"check": "pnpm exec vitest run packages/core/src/state/state.test.ts",
+		"tests": [
+			"packages/core/src/state/state.test.ts"
+		]
+	},
+	"life-sim-pet-cap": {
+		"repo": "life-sim",
+		"solution": "d41abdc69b3b2b01f17a0347c7e135fa9a209bba",
+		"prompt": "Saves hoard animals: a save has 5 to 10 living pets at p99. Cap them at three per save. At the cap, the storylets `stray-dog` and `found-cat` do not open, and the choices that adopt an animal in `adopt-a-pet` and `pet-adoption-senior` are greyed out, while those two storylets still open. When a pet dies, its place is free again. Leave the balance alone otherwise, and update the pack's documentation.",
+		"prepare": "pnpm install --frozen-lockfile --prefer-offline",
+		"check": "pnpm exec vitest run packages/core/test/pets.test.ts",
+		"tests": [
+			"packages/core/test/pets.test.ts"
+		]
+	},
+	"atrium-calendar-note": {
+		"repo": "atrium",
+		"solution": "bc600e07e855e92d4a75376ca7d16c1402584091",
+		"prompt": "With the Google connection unconfigured (no client ID), the Calendar screen shows \"Some events may be missing\" followed by the raw error of the failed request, with its full address and query string, ending in \"google client ID is not set\". A calendar source whose connection is not configured should not be asked at all and should add nothing to the `notes` of `GET /api/v1/calendar/events`: it is no failure. When a configured source does fail, its note names the source and a plain reason such as the provider's error code, and never the request's address: `Google: … invalid_grant …`.",
+		"prepare": "go build ./...",
+		"check": "go test ./cmd/atrium -count=1 -run '^TestCalendarEvents(SkipAnUnconfigured|NameAFailing)'",
+		"tests": [
+			"cmd/atrium/calendar_source_warning_test.go"
+		]
+	},
+	"pi-extensions-remove-worktree": {
+		"repo": "pi-extensions",
+		"solution": "e811f0feb57378824b6e52c72f9e42237148fbd5",
+		"prompt": "The `worktree` tool's `remove` ignores `name` in the session's own repository and deletes the current worktree instead. It should delete the worktree of the named branch and leave the session where it is; without a name, or with the current branch's name, it removes the current one as before. Also, `ff_main` from a worktree whose branch origin has already merged refuses with \"does not contain main\"; it should follow origin's default branch then.",
+		"prepare": "npm ci --no-audit --no-fund --prefer-offline",
+		"check": "bun test test/workspace.test.ts",
+		"tests": [
+			"test/workspace.test.ts"
+		]
+	}
+}
