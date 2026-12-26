@@ -247,6 +247,9 @@ export function writesInto(command: string, folder: string): boolean {
 
 /** Seconds a guard waits for the user before it denies the call, so an unattended run does not hang. */
 export const WAIT_SECONDS = 120;
+/** The same while the user has written within `NEAR_MS`, and so is likely to come back to the question. */
+const NEAR_WAIT_SECONDS = 600;
+const NEAR_MS = 5 * 60_000;
 const ALLOW = "Allow";
 const DENY = "Deny";
 const DENY_WITH_REASON = "Deny with a reason";
@@ -263,12 +266,14 @@ type Verdict = { allowed: true; choice: string } | { allowed: false; why: string
 async function ask(ctx: ExtensionContext, title: string, detail: string): Promise<Verdict> {
 	if (!ctx.hasUI) return { allowed: false, why: "No user is attached to approve it." };
 	const started = Date.now();
+	const written = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "user");
+	const seconds = written && started - Date.parse(written.timestamp) < NEAR_MS ? NEAR_WAIT_SECONDS : WAIT_SECONDS;
 	const allows = [ALLOW, ...GRANTS.map((grant) => grant.choice)];
-	const choice = await ctx.ui.select(`${title}\n\n${detail}`, [...allows, DENY, DENY_WITH_REASON], { timeout: WAIT_SECONDS * 1000, blockedKind: "permission" });
+	const choice = await ctx.ui.select(`${title}\n\n${detail}`, [...allows, DENY, DENY_WITH_REASON], { timeout: seconds * 1000, blockedKind: "permission" });
 	if (choice !== undefined && allows.includes(choice)) return { allowed: true, choice };
 	// Escape also returns nothing; only a dialog that ran its full time went unanswered.
-	if (choice === undefined && Date.now() - started >= WAIT_SECONDS * 1000 - 500)
-		return { allowed: false, unanswered: true, why: `Nobody answered within ${WAIT_SECONDS} seconds; the user may be away. Do not retry it; leave it for the user and carry on with other work.` };
+	if (choice === undefined && Date.now() - started >= seconds * 1000 - 500)
+		return { allowed: false, unanswered: true, why: `Nobody answered within ${seconds} seconds; the user may be away. Do not retry it; leave it for the user and carry on with other work.` };
 	const reason = choice === DENY_WITH_REASON ? (await ctx.ui.input("Why is it denied? The agent sees this.", "", { timeout: WAIT_SECONDS * 1000 }))?.trim() : undefined;
 	return { allowed: false, why: reason ? `The user denied it: ${reason}` : "The user denied it." };
 }
@@ -315,7 +320,7 @@ const block = (why: string, guidance: string) => ({ block: true as const, reason
 export function guardsPrompt(): string {
 	const folders = RESTRICTED.map((folder) => `${folder.path} (${folder.readable ? "writes only; reading is fine" : "reads and writes"})`).join(", ");
 	return [
-		`These calls stop and wait for the user's approval; unattended, they are denied after ${WAIT_SECONDS} seconds. The user can allow one call, or grant that rule for 10 minutes, 60 minutes, or the session. Avoid them, or ask the user first:`,
+		`These calls stop and wait for the user's approval; unattended, they are denied after ${WAIT_SECONDS} seconds, or ${NEAR_WAIT_SECONDS / 60} minutes when the user has just written. The user can allow one call, or grant that rule for 10 minutes, 60 minutes, or the session. Avoid them, or ask the user first:`,
 		"- Permanent installs (brew or port install, npm -g, cargo or go install, pip --user, pipx, uv tool, nix profile, nix-env). Use nix shell, nix run, or the devshell.",
 		"- History rewrites: git commit --amend, rebase, reset --hard/--soft/--keep/--merge or to HEAD~, force pushes. Free: an amend of a commit this session made and no remote has, and all but pushes in a repository under SCRATCH.",
 		"- Switching the main checkout off its branch, or checking out the default branch anywhere else. Other branch switches in a worktree are fine; fast-forward the default branch with worktree ff_main.",
