@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -8,8 +8,10 @@ import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { askChecker, type Review } from "../check/review.ts";
 import { scratchDir } from "../scratch/index.ts";
+import { answersOf, openSheet, type SheetPane, type SheetRequest, sheetOf, showSheet } from "../triage/pane.ts";
+import { answersText } from "../triage/sheet.ts";
 import { effectsOf } from "../workspace/effects.ts";
-import { type Float, hostBlock, openFloat } from "../workspace/pane.ts";
+import { hostBlock } from "../workspace/pane.ts";
 import { LIST, registerTodo } from "./todo.ts";
 
 const ENTRY = "plan";
@@ -17,8 +19,7 @@ const CONTEXT = "plan-mode-context";
 const PROPOSAL = "plan-proposal";
 const PROPOSE = "propose";
 const REVIEW = "plan-review";
-/** The Markdown viewer; the package names its store path here. */
-const TREEMD = "treemd";
+const ANNOTATE = "Read it and take notes";
 /** Where the plan floats: the right half, so the prompt under the conversation stays in view. */
 const PREVIEW = [0.5, 0.03, 0.48, 0.94];
 /** Survives the extension reload of a new session, whose session_start applies it. */
@@ -82,10 +83,10 @@ You are planning. The user reviews your plan before anything changes.
 - When the plan is complete, call ${PROPOSE}({ title: "<slug>" }). Never ask for approval in prose. After feedback, update the same file and call ${PROPOSE} again.`;
 }
 
-function executionPrompt(plan: string, file: string): string {
+function executionPrompt(plan: string, file: string, notes: string): string {
 	return `Execute this approved plan step by step with full tool access. Verify each step before the next, and check it off with the todo tool (toggle by its id: 1, or 1a for a step grouped under 1) so the user sees the progress. The plan is also saved at ${file}.
 
-${plan}`;
+${plan}${notes && `\n\n---\n\nThe user approved it with these notes, each under the part it is about. Where one differs from the plan, the note counts.\n\n${notes}`}`;
 }
 
 function checkRequest(plan: string): string {
@@ -128,12 +129,12 @@ export default function (pi: ExtensionAPI) {
 	let checked = false;
 	/** The checker's nits on the proposed plan, shown on the review card. */
 	let notes = "";
-	/** The pane that shows the plan while its review is open. */
-	let preview: Float | undefined;
+	/** The pane that shows the plan and takes notes on it while its review is open. */
+	let preview: SheetPane | undefined;
 	const closePreview = async () => {
 		const open = preview;
 		preview = undefined;
-		await open?.close().catch(() => undefined);
+		await open?.close();
 	};
 
 	const save = (next: PlanState, ctx: ExtensionContext) => {
@@ -183,29 +184,44 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		const host = hostBlock();
+		const request: SheetRequest = { title: `Plan: ${basename(file, ".md")}`, source: file, answers: file.replace(/\.md$/, ".notes.json") };
 		// Without a pane the card holds the whole plan.
-		preview = host ? await openFloat(host, `Plan: ${basename(file, ".md")}`, PREVIEW, { command: [TREEMD, file], cwd: dirname(file), shell: "none" }).catch(() => undefined) : undefined;
+		preview = host ? await openSheet(host, PREVIEW, request, dirname(file)).catch(() => undefined) : undefined;
 		const card = notes ? `${readFileSync(file, "utf8")}\n\n---\n\n**Check**\n\n${notes}` : readFileSync(file, "utf8");
 		pi.sendMessage({ customType: PROPOSAL, content: card, display: true, details: { file, notes, pane: preview !== undefined } });
 		try {
-			await decide(ctx, file);
+			await decide(ctx, file, request);
 		} finally {
 			await closePreview();
 		}
 	};
 
-	/** Asks what to do with the plan until the user settles it. */
-	const decide = async (ctx: ExtensionCommandContext, file: string) => {
+	/** Asks what to do with the plan until the user settles it, or sends their notes from its pane. */
+	const decide = async (ctx: ExtensionCommandContext, file: string, request: SheetRequest) => {
+		const sent = new AbortController();
+		void preview?.sent.then((done) => done && sent.abort());
+		const notesOf = () => answersText(sheetOf(request), answersOf(request));
+		/** Notes the agent has been given do not come back with the next version of the plan. */
+		const settle = () => rmSync(request.answers, { force: true });
+		const revise = (feedback: string) => {
+			settle();
+			pi.sendUserMessage(feedback);
+		};
+		const sendNotes = () => revise(`Revise the plan by my notes, each under the part it is about:\n\n${notesOf()}`);
 		for (;;) {
 			// Rex shows the first line as what pi waits for.
-			const choice = await ctx.ui.select(`Plan: ${basename(file, ".md")}\n${file}`, [
-				"Approve and execute here",
-				"Approve and execute in a new session",
-				"Revise with feedback",
-				"Edit the plan",
-				"Not now",
-			]);
+			const choice = await ctx.ui.select(
+				`${request.title}\n${file}`,
+				["Approve and execute here", "Approve and execute in a new session", ...(preview ? [] : [ANNOTATE]), "Revise with feedback", "Edit the plan", "Not now"],
+				{ signal: sent.signal },
+			);
+			if (sent.signal.aborted) return sendNotes();
 			const plan = readFileSync(file, "utf8");
+			const remarks = notesOf();
+			if (choice === ANNOTATE) {
+				if (await showSheet(ctx, request)) return sendNotes();
+				continue;
+			}
 			if (choice === "Edit the plan") {
 				const edited = await ctx.ui.editor("Edit the plan", plan);
 				if (edited !== undefined && edited !== plan) writeFileSync(file, edited);
@@ -218,13 +234,15 @@ export default function (pi: ExtensionAPI) {
 				if (target.provider !== ctx.model?.provider || target.id !== ctx.model.id || target.thinkingLevel !== ctx.thinkingLevel) await use(ctx, target);
 				exit(ctx);
 				pi.appendEntry(LIST, { file });
-				pi.sendUserMessage(executionPrompt(plan, file));
+				settle();
+				pi.sendUserMessage(executionPrompt(plan, file, remarks));
 				return;
 			}
 			if (choice === "Approve and execute in a new session") {
 				const target = await pickModel(ctx, "Model for the new session");
 				if (!target) continue;
-				const kickoff = executionPrompt(plan, file);
+				const kickoff = executionPrompt(plan, file, remarks);
+				settle();
 				exit(ctx);
 				handoffSlot[HANDOFF] = { ...target, file };
 				const result = await ctx.newSession({
@@ -240,10 +258,9 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			if (choice === "Revise with feedback") {
-				const feedback = await ctx.ui.editor("What should change in the plan?", "");
+				const feedback = await ctx.ui.editor("What should change in the plan?", remarks);
 				if (!feedback?.trim()) continue;
-				pi.sendUserMessage(feedback.trim());
-				return;
+				return revise(feedback.trim());
 			}
 			ctx.ui.notify(state.enabled ? "Plan mode stays on. /plan-review reopens the plan; /plan leaves plan mode." : "Nothing changed. /plan-review reopens the plan.", "info");
 			return;

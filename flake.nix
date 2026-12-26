@@ -34,8 +34,6 @@
           if [ -d node_modules ]; then cp -r node_modules $out/; fi
           substituteInPlace $out/extensions/browser/index.ts \
             --replace-fail 'const BIN = "terminal-browser";' 'const BIN = "${self.packages.${pkgs.stdenv.hostPlatform.system}.terminal-browser}/bin/terminal-browser";'
-          substituteInPlace $out/extensions/plan/index.ts \
-            --replace-fail 'const TREEMD = "treemd";' 'const TREEMD = "${pkgs.treemd}/bin/treemd";'
           substituteInPlace $out/extensions/workspace/nixwatch.ts \
             --replace-fail 'const ROM = "rom";' 'const ROM = "${pkgs.rom}/bin/rom";'
           # pi-web-access reads any `data:` as an inline data URI, so Rust source like `data: &[u8]`
