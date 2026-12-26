@@ -55,3 +55,10 @@ change in one commit: `prompts/AGENTS.md` (the global instructions),
 | `/ship` | Checks, reviews, opens the pull request, waits for its checks, merges with a merge commit, prunes the worktree, and fast-forwards `main`. |
 | `/ship-bump` | `/ship`, then moves this repository's pin in cornn-flaek and ships that. |
 | `/ship-deploy <host>...` | `/ship-bump`, then deploys the named hosts by cornn-flaek's deploy runbook. |
+
+`evals/` measures what the harness is worth. `bun evals/run.ts run all --arm harness --arm bare --arm without:hints --runs 3`
+gives the tasks in `evals/tasks.json`, taken from merged pull requests, to this checkout's harness, to a bare pi, and to
+the harness without one extension; each run has its own checkout and agent directory under `~/.cache/pi-evals` and passes
+when the pull request's own tests do. `report` compares pass rates, list-price costs, tokens, turns, and time per arm, and
+`verify` shows that each task's tests fail before its pull request and pass after it. To compare two versions of the
+harness, run it from two checkouts: an arm is named by its commit.
