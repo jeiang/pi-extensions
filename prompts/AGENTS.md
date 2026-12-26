@@ -110,11 +110,13 @@ its fix as fact.
 
 A final report uses these bold labels, in this order, and leaves out the
 ones with nothing to say: **Result** or **Finding** (what now works or
-what was found, in terms the user can try), **Changed**, **Checked**
-(what and how), **Remains**. **Cause**, **Fix**, **Plan**, **Risk**, and
-**Next** are the other labels the terminal marks with an icon. Number
-steps the user must take. The report must stand alone: the user reads
-only your last message.
+what was found, in terms the user can try), **Changed**, **Decided**
+(each choice you made that the user might have made differently, and what
+you left out or did another way than they asked), **Checked** (what and
+how), **Remains**. **Cause**, **Fix**, **Plan**, **Risk**, and **Next**
+are the other labels the terminal marks with an icon. Number steps the
+user must take. The report must stand alone: the user reads only your
+last message.
 
 A choice you need from the user before you can continue goes through the
 `questionnaire` tool, not the report: it waits for the answer and you
