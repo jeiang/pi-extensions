@@ -67,9 +67,15 @@ export function fileFaults(file: string, dir: string, added: [number, string][])
 
 /** The messages of the commits that `command` makes from `cwd`: from `-m`, a file, a heredoc, or its standard input. */
 export function commitMessages(command: string, stdin: string | undefined, cwd: string): string[] {
-	const heredoc = (text: string) => [...text.matchAll(HEREDOC)].map(([body]) => body.split("\n").slice(1, -1).join("\n"))[0];
+	// Another command's heredoc, as in `cat > notes.md <<EOF`, is no message.
+	const heredocs = [...command.matchAll(HEREDOC)]
+		.filter(({ index }) => /\bgit\b[^;&|\n]*\bcommit\b[^;&|\n]*$/.test(command.slice(0, index).replaceAll("\\\n", " ")))
+		.map(([body]) => body.split("\n").slice(1, -1).join("\n"))
+		.join("\n\n");
 	const read = (dir: string, file: string) => {
-		if (file === "-") return stdin ?? heredoc(command) ?? "";
+		if (file === "-") return heredocs || (stdin ?? "");
+		// A file that the command names twice is one it writes first, so what it holds now is not the message.
+		if (!file || command.split(file).length > 2) return "";
 		try {
 			return readFileSync(resolve(dir, file), "utf8");
 		} catch {
@@ -85,7 +91,7 @@ export function commitMessages(command: string, stdin: string | undefined, cwd: 
 			const value = glued || (call.args[i + 1] ?? "");
 			if (short === "F" || long === "file") return [read(call.dir ?? cwd, value)];
 			// The parser leaves `"$(cat <<'EOF'` as written.
-			return [/^"?\$\(cat/.test(value) ? (heredoc(command) ?? "") : value];
+			return [/^"?\$\(cat/.test(value) ? heredocs : value];
 		});
 		return parts.join("\n\n").trim() || [];
 	});

@@ -53,7 +53,7 @@ const COMMAND_RULES: Rule[] = [
 	{ pattern: /\b(pipx|uv\s+tool)\s+install\b/, guard: INSTALLS },
 	{ pattern: /\bnix\s+profile\s+(install|add)\b/, guard: INSTALLS },
 	{ pattern: /\bnix-env\s+(-i|--install)/, guard: INSTALLS },
-	{ pattern: /(^|[\s/"'(])cua-driver\s+(?!(-|status\b|doctor\b|describe\b|list-tools\b|telemetry\b|permissions\s+status\b))/, guard: MAC_APPS },
+	{ pattern: /(^|[\s/"'(])cua-driver\s+(?!(--version|--help|status|doctor|describe|list-tools|(telemetry|permissions)\s+status)\b)/, guard: MAC_APPS },
 	{ pattern: git(String.raw`commit\b[^|;&]*\s--amend\b`), guard: REWRITE },
 	{ pattern: git(String.raw`rebase\b`), guard: REWRITE },
 	{ pattern: git(String.raw`reset\b[^|;&]*\s(--hard|--soft|--keep|--merge|HEAD[~^])`), guard: REWRITE },

@@ -100,7 +100,7 @@ test("each rule names the guard its grant covers", () => {
 	assert.equal(commandGuard("brew install jq")?.key, "install");
 	assert.equal(commandGuard("git rebase -i HEAD~3")?.key, "history");
 	assert.equal(commandGuard("sops -d s.yaml")?.key, "secrets");
-	assert.equal(commandGuard("timeout 5 /opt/homebrew/bin/cua-driver click '{}'")?.key, "mac-apps");
+	for (const command of ["timeout 5 /opt/homebrew/bin/cua-driver click '{}'", "cua-driver --json call click '{}'", "cua-driver telemetry enable"]) assert.equal(commandGuard(command)?.key, "mac-apps", command);
 });
 
 test("a grant written to the session comes back until its end, a session grant without one", () => {
