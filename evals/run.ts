@@ -253,7 +253,9 @@ if (command === "verify") {
 		console.log(`${name}: ${results.join(", ")}`);
 	});
 } else if (command === "run") {
-	const commit = `${await git(HARNESS, "rev-parse", "--short", "HEAD")}${(await git(HARNESS, "status", "--porcelain", "extensions", "prompts", "agents")) ? "+" : ""}`;
+	// The last commit that changed the harness itself, so that results stay comparable across other commits.
+	const parts = ["extensions", "prompts", "agents"];
+	const commit = `${await git(HARNESS, "log", "-1", "--format=%h", "--", ...parts)}${(await git(HARNESS, "status", "--porcelain", ...parts)) ? "+" : ""}`;
 	const models = values.model ?? ["anthropic/claude-opus-5-6:high"];
 	const arms = values.arm ?? ["harness", "bare"];
 	for (const arm of arms) if (!["harness", "bare"].includes(arm) && !existsSync(join(HARNESS, "extensions", arm.replace(/^without:/, "")))) throw new Error(`No arm ${arm}.`);

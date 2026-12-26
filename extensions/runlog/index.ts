@@ -10,15 +10,13 @@ export const CONTINUED = "runlog:continued";
 export const TAKE_UP = `Continue from where you stopped. A tool call whose result reads "Operation aborted" never started: issue it again. One that was stopped part-way may have changed something: check before you repeat it. Background jobs end when pi closes: check the ones you still wait for.`;
 /** Quitting aborts the run right before the session ends; an abort longer ago was the user's Esc. */
 const QUIT_MS = 2_000;
-/** Tools whose result ends the run. */
-const FINAL = new Set(["goal", "propose"]);
 
 interface Entry {
 	type: string;
 	customType?: string;
 	data?: unknown;
 	timestamp?: string;
-	message?: { role?: string; content?: unknown; toolCallId?: string; toolName?: string; stopReason?: string };
+	message?: { role?: string; content?: unknown; toolCallId?: string; stopReason?: string };
 }
 
 /** What stopped a run: pi ended in the middle of it, or while it waited for background work that would have woken it. */
@@ -86,11 +84,10 @@ export function cutOff(entries: Entry[]): Cut | undefined {
 	const last = entries[lastTurn(entries)]?.message;
 	switch (last?.role) {
 		case "user":
+		case "toolResult":
 			return "running";
 		case "assistant":
 			return last.stopReason === "toolUse" || last.stopReason === "error" ? "running" : undefined;
-		case "toolResult":
-			return FINAL.has(last.toolName ?? "") ? undefined : "running";
 	}
 	return undefined;
 }
@@ -114,6 +111,9 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("agent_settled", (event, ctx) => {
 		settled = { at: Date.now(), aborted: event.aborted, waiting: wakePending(ctx.sessionManager.getSessionId()) };
+		// A tool can end a run, as propose does, and its result alone reads like a run that was cut off.
+		const branch = ctx.sessionManager.getBranch() as Entry[];
+		if (!event.aborted && branch[lastTurn(branch)]?.message?.role === "toolResult") pi.appendEntry(ENTRY, { ended: true });
 	});
 	pi.on("session_shutdown", (event) => {
 		if (event.reason !== "quit" || !settled) return;

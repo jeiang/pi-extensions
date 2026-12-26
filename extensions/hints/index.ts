@@ -1,10 +1,22 @@
+import { extname } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { HELPER_NAMES } from "../codemode/names.ts";
 import { effectsOf } from "../workspace/effects.ts";
+import { OUTLINE_CHARS, PROSE } from "../workspace/hashline.ts";
 import { commandHints, type Hint, type Rule, SKILLS } from "./rules.ts";
 
 /** Results that carry a rule's advice before it stops: a model that ignored it three times is not moved by the next. */
 const SHOWINGS = 3;
+
+/** Models that hints on their shell habits do not change: they earn as many after the first as before it. */
+const UNMOVED = new Set(["claude-opus-5-6"]);
+
+/** What the models that earn a hint on every third command are told up front: the habits behind most of those hints. */
+const HABITS = `In a script, write these instead of the shell habit:
+- One program per run(), never \`a && b\` or \`a; b\`: \`await settle([run("a"), run("b")])\`, or one await after the other with { check: true }.
+- Files with fs.text(path), fs.rows(path, from, count), tools.grep({ pattern, path, glob }), fs.glob(pattern), and fs.ls(path), not with cat, sed -n, head, grep, rg, find, or ls.
+- No pipes into head, tail, grep, sort, or wc: run(cmd, { tail: 40 }) returns the end, and (await run(cmd)).lines() is an array to filter in JS.
+- run(cmd, { cwd }) instead of \`cd dir && cmd\`. stderr comes back apart as r.stderr, so no \`2>&1\`.`;
 
 /** Globals of Node and the web that the script sandbox does not have. */
 const ABSENT = new Set(["process", "require", "module", "exports", "__dirname", "__filename", "Buffer", "fetch", "URL", "URLSearchParams", "TextDecoder", "TextEncoder", "setTimeout", "setInterval", "setImmediate", "atob", "btoa", "crypto", "performance", "structuredClone", "AbortController", "Bun"]);
@@ -49,7 +61,7 @@ export function retrievalHint(input: Record<string, unknown>, result: string, fa
 		if (tools.has("github") && (url.hostname === "raw.githubusercontent.com" || (url.hostname === "github.com" && /^\/[^/]+\/[^/]+\/(blob|raw)\//.test(url.pathname))))
 			return "For GitHub source use tools.github.repo_file({ repo, ref, path }) instead of extracting the page.";
 	}
-	if (js && interactive && tools.has("browser")) return "This page needs JavaScript. Use tools.browser.open({ url }) and a fresh snapshot.";
+	if (js && interactive && tools.has("browser")) return 'This page needs JavaScript. Use tools.browser({ op: "open", url }) and a fresh snapshot.';
 	if (input.mode !== "raw" && /extract|no (?:readable )?(?:text|content)|empty (?:page|body)|readability/i.test(result))
 		return 'Try fetch_content({ url, mode: "raw" }) for the response body before using a paid extractor.';
 	return undefined;
@@ -72,6 +84,8 @@ interface Script {
 	polled: boolean;
 	/** Calls that rejected, as "tools.name failed: message". */
 	rejected: string[];
+	/** Long code files the script read whole. */
+	whole: { path: string; text: string }[];
 }
 
 const text = (content: { type: string; text?: string }[]) => content.map((part) => (part.type === "text" ? (part.text ?? "") : "")).join("\n");
@@ -88,7 +102,7 @@ export function render(hints: Hint[], notes: string[] = []): string {
 export default function (pi: ExtensionAPI) {
 	const scripts = new Map<string, Script>();
 	const reminded = new Set<string>();
-	const shown = new Map<Rule, number>();
+	const shown = new Map<Rule | "outline", number>();
 	// Compaction drops the results that carried the advice.
 	pi.on("session_compact", () => shown.clear());
 
@@ -118,11 +132,17 @@ export default function (pi: ExtensionAPI) {
 		return known ? undefined : `This session edits ${path.split("/").at(-1)} without the ${name} skill: read ${skill.sourceInfo.path} before the next edit.`;
 	};
 
+	pi.on("before_agent_start", (event, ctx) => {
+		const { sections } = event.systemPromptOptions;
+		if (/^deepseek-/.test(ctx.model?.id ?? "") && pi.getActiveTools().includes("codemode")) sections.habits = HABITS;
+		else delete sections.habits;
+	});
+
 	pi.on("tool_call", (event) => {
 		if (event.toolName !== "codemode" || event.parentToolCallId) return;
 		// A call another extension blocks never returns a result; the cap keeps those from piling up.
 		if (scripts.size >= 64) scripts.delete(scripts.keys().next().value ?? "");
-		scripts.set(event.toolCallId, { tools: callable(), hints: [], notes: [], slept: false, polled: false, rejected: [] });
+		scripts.set(event.toolCallId, { tools: callable(), hints: [], notes: [], slept: false, polled: false, rejected: [], whole: [] });
 	});
 
 	pi.on("tool_result", (event, ctx) => {
@@ -150,18 +170,13 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 		if (event.isError && (event.toolName === "edit" || event.toolName === "replace")) {
-			const tools = script?.tools ?? callable();
 			const error = text(event.content).split("\n", 1)[0] ?? "";
-			if (event.toolName === "edit" && /never displayed|not from this session|file changed between read and edit|unseen|not (?:yet )?read|stale|snapshot|tag mismatch/i.test(error))
-				notes.push("Verify the affected lines against the current tag and line numbers. Use read with ranges for any lines not shown.");
-			else if (event.toolName === "edit" && /patch|syntax|directive|PUT|CUT/.test(error) && tools.has("replace"))
-				notes.push("For one exact passage use tools.replace({ path, old_string, new_string }); keep edit for structural changes.");
-			else if (event.toolName === "replace" && /found \d+ occurrences|multiple matches|ambiguous match|more than once/i.test(error) && tools.has("edit"))
-				notes.push("Include unique surrounding text, or read the intended range and use edit for that occurrence.");
+			if (event.toolName === "edit") notes.push("tools.replace({ path, old_string, new_string }) changes one exact passage without tags or line numbers.");
+			else if (/found \d+ occurrences|multiple matches|ambiguous match|more than once/i.test(error)) notes.push("Include unique surrounding text in old_string, or pass replace_all: true.");
 		}
 
 		if (event.toolName === "run" && typeof input.command === "string") {
-			hints.push(...commandHints(input.command, { host: typeof input.host === "string" ? input.host : undefined, tools: script?.tools ?? callable() }));
+			if (!UNMOVED.has(ctx.model?.id ?? "")) hints.push(...commandHints(input.command, { host: typeof input.host === "string" ? input.host : undefined, tools: script?.tools ?? callable() }));
 			const result = (event.structuredContent ?? {}) as { exit_code?: number | null; stderr?: string };
 			const why = text(event.content);
 			const missing = missingProgram(result.exit_code ?? Number(/^exit (\d+):/.exec(why)?.[1]), result.stderr ?? why, Boolean(input.host));
@@ -180,6 +195,8 @@ export default function (pi: ExtensionAPI) {
 			script.hints.push(...hints);
 			script.notes.push(...notes);
 			if (event.toolName === "sleep") script.slept = true;
+			const read = event.toolName === "read_text" ? (event.structuredContent as { text?: string } | undefined)?.text : undefined;
+			if (read && read.length > OUTLINE_CHARS && typeof input.path === "string" && !PROSE.test(extname(input.path))) script.whole.push({ path: input.path, text: read });
 			if (event.toolName === "github" && (input.op === "pr_view" || input.op === "run_list")) script.polled = true;
 			// A call that returns an object resolves with it on failure too; one that returns text rejects.
 			if (event.isError && event.structuredContent === undefined) script.rejected.push(`tools.${event.toolName} failed: ${text(event.content).trim().split("\n")[0]?.slice(0, 200) ?? ""}`);
@@ -197,6 +214,12 @@ export default function (pi: ExtensionAPI) {
 				const why = error && typeof input.code === "string" ? failureHint(error, input.code, own.rejected, own.tools) : undefined;
 				if (why) notes.push(why);
 				const said = text(event.content);
+				// A line from further in tells a file that was printed from one the script only searched; pi cuts long output in the middle.
+				const printed = own.whole.find(({ text }) => said.length > OUTLINE_CHARS && said.includes(text.slice(Math.min(text.length / 4, 8000)).split("\n").find((line) => line.trim().length > 20) ?? text));
+				if (printed && (shown.get("outline") ?? 0) < SHOWINGS) {
+					shown.set("outline", (shown.get("outline") ?? 0) + 1);
+					notes.push(`This script returned a whole code file of ${Math.round(printed.text.length / 1000)}k characters: fs.outline("${printed.path}") shows its declarations with line numbers, and fs.rows(path, from, count) the parts you need.`);
+				}
 				const silent = !error && typeof input.code === "string" && /\bsettle\(/.test(input.code) ? own.rejected.filter((line) => !said.includes(line.slice(line.indexOf(" failed: ") + 9).slice(0, 60))) : [];
 				if (silent.length > 0) notes.push(`${silent.slice(0, 3).join("; ")}${silent.length > 3 ? `; and ${silent.length - 3} more` : ""}. settle() turned this into { ok: false, error }, which reads as empty output.`);
 			}

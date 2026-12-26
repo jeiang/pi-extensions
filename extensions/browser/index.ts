@@ -100,6 +100,8 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "browser",
 		label: "Browser",
+		exposure: "deferred",
+		namespace: { name: "browser", description: "Use websites in a real browser the user watches beside the conversation: open a page, then snapshot, click, and fill." },
 		description:
 			"Use websites in a real browser (terminal-browser) the user watches beside the conversation. open shows a url; in Rex it opens a floating pane. done clears the agent overlay early; the run also clears it on completion. Use agent-browser commands on the open tab: snapshot returns the accessibility tree with @e refs to pass to click, fill, and the like. Prefer webmcp invoke when a page publishes a tool for the task; confirm with the user before a tool marked consequential. A snapshot goes stale after the page changes; take a new one. Output is limited to 2000 lines or 50 KiB. Commands time out after 60 seconds.",
 		promptSnippet: "Open and drive websites in a browser beside the conversation",

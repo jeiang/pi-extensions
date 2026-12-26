@@ -20,6 +20,7 @@ import {
 	editDescription,
 	hashlineFormatHeader,
 	hashlineFormatNumberedLines,
+	summarizeCode,
 } from "@oh-my-pi/pi-natives";
 import { symbolLines } from "../lsp/bridge.ts";
 import { sessionPath } from "./cwd.ts";
@@ -28,6 +29,12 @@ import { withFileLocks } from "./mutation.ts";
 import { type Static, Type } from "typebox";
 
 const IMAGE = /^\.(png|jpe?g|gif|webp|bmp|svg)$/i;
+/** Text a reader wants as it stands. */
+export const PROSE = /^\.(mdx?|txt|jsonl?|jsonc|ya?ml|toml|lock|html?|css|csv|xml|diff|patch|log)$/i;
+/** A whole read of a longer code file answers with its outline. */
+export const OUTLINE_CHARS = 16_000;
+/** An outline opens bodies, outermost first, until it has this many rows. */
+const OUTLINE_ROWS = 150;
 // pi exports no name for the write tool's schema.
 type WriteTool = ReturnType<typeof createWriteToolDefinition>;
 
@@ -41,6 +48,7 @@ const readParams = Type.Object({
 		}),
 	),
 	symbol: Type.Optional(Type.String({ description: "A declaration's lines instead of offset/limit, found by the language server: foo, Class.method, or foo#2." })),
+	outline: Type.Optional(Type.Boolean({ description: "Only the declarations with their line numbers, bodies left out." })),
 });
 
 const editParams = Type.Object({
@@ -145,6 +153,30 @@ export async function hashlineRead(
 		if (cut) break;
 	}
 	return `${hashlineFormatHeader(displayPath(absolute, cwd), tag)}\n${parts.join("\n…\n")}${cut ?? ""}`;
+}
+
+/**
+ * The declarations of a code file as numbered rows, with the line ranges of the bodies left out, from its grammar or else
+ * its language server; undefined when neither knows the language, or when `text` is short or has nothing to
+ * leave out and no outline was asked for.
+ */
+async function outlineOf(store: EditStore, cwd: string, absolute: string, asked: boolean, ctx: ExtensionToolContext, signal?: AbortSignal): Promise<string | undefined> {
+	const text = (await readFile(absolute, "utf8")).replace(/\r\n?/g, "\n");
+	if (!asked && (text.length <= OUTLINE_CHARS || PROSE.test(extname(absolute)))) return undefined;
+	const tag = store.recordSnapshot(absolute, text);
+	const summary = summarizeCode({ code: text, path: absolute, unfoldUntilLines: OUTLINE_ROWS });
+	if (summary.parsed && !summary.elided && !asked) return undefined;
+	let rows: string | undefined;
+	if (summary.parsed) {
+		rows = summary.segments.map((part) => (part.text === undefined ? `${part.startLine}-${part.endLine}: …` : hashlineFormatNumberedLines(part.text, part.startLine))).join("\n");
+		store.recordSeenLinesFromBody(absolute, tag, rows);
+	} else {
+		const { result, isError } = await ctx.executeTool("lsp", { op: "symbols", path: absolute }, { signal }).catch(() => ({ result: { content: [] }, isError: true }));
+		const symbols = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+		if (!isError && symbols !== "No symbols.") rows = symbols;
+	}
+	const all = summary.parsed && !summary.elided;
+	return rows && `${hashlineFormatHeader(displayPath(absolute, cwd), tag)}\n${rows}${all ? "" : `\n\n[Outline of ${lineCount(text)} lines, bodies left out. Read the ones you need with ranges or symbol; offset: 1 reads all of it.]`}`;
 }
 
 async function writeRequest(request: EditWriteRequest): Promise<{ written: string }> {
@@ -331,11 +363,15 @@ export function hashlineTools(store: EditStore) {
 				...builtin,
 				parameters: readParams,
 				prepareArguments: parsedArrays<Static<typeof readParams>>("ranges"),
-				description: `${builtin.description}\n\nText files come back as a \`[path#TAG]\` header and \`N:\` numbered rows; edit anchors on both. A whole-file re-read of a file that has not changed answers with the header and a digest instead of the rows.`,
+				description: `${builtin.description}\n\nText files come back as a \`[path#TAG]\` header and \`N:\` numbered rows. A whole-file re-read of a file that has not changed answers with the header and a digest instead of the rows. A whole read of a code file over ${OUTLINE_CHARS / 1000},000 characters answers with its outline: the declarations, and the line ranges of the bodies left out.`,
 				async execute(id, input, signal, onUpdate, ctx: ExtensionToolContext) {
 					const absolute = resolve(cwd, input.path.replace(/^@/, ""));
 					const info = await stat(absolute);
 					if (IMAGE.test(extname(absolute)) || info.isDirectory()) return builtin.execute(id, input, signal, onUpdate, ctx);
+					const whole = input.symbol === undefined && !input.ranges?.length && input.offset === undefined && input.limit === undefined;
+					const outline = input.outline || whole ? await outlineOf(store, cwd, absolute, input.outline === true, ctx, signal) : undefined;
+					if (outline) return { content: [{ type: "text", text: outline }], details: undefined };
+					if (input.outline) throw new Error(`No outline of ${input.path}: no grammar or language server knows it. Read it whole or in ranges.`);
 					const lines = input.symbol ? await symbolLines(ctx, absolute, input.symbol) : undefined;
 					const request = lines ? { path: input.path, ranges: [lines] } : input;
 					return { content: [{ type: "text", text: await hashlineRead(store, cwd, request, fullReads, copies) }], details: undefined };
