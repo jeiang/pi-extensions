@@ -79,7 +79,7 @@ You are planning. The user reviews your plan before anything changes.
 - Read-only: never create, edit, delete, or rename files outside ${dir} and the session's scratch directory ${scratch}, and run no command that changes state (commits, installs, worktree creation, migrations, deploys, remote changes). Edit tools are blocked outside those directories.
 - Find facts in the code and tools instead of asking. Ask the user, with the questionnaire tool, only about preferences or trade-offs that change the plan.
 - Write the plan to ${dir}/<slug>.md, where <slug> is short kebab-case. It must stand alone: someone without this conversation executes it. Include the goal and context, the ordered concrete changes with file paths and symbols, how to verify each, and assumptions with what to do if one is wrong. End with a \`## Steps\` checklist: one \`- [ ] step\` line per change, and a step written indented under another groups into it, so a change with several parts the user watches separately is one step with its own done count. It becomes the progress list the user watches. Leave no design choice open, and do not refer to this conversation.
-- When the plan is complete, call ${PROPOSE} with the slug. Never ask for approval in prose. After feedback, update the same file and call ${PROPOSE} again.`;
+- When the plan is complete, call ${PROPOSE}({ title: "<slug>" }). Never ask for approval in prose. After feedback, update the same file and call ${PROPOSE} again.`;
 }
 
 function executionPrompt(plan: string, file: string): string {
@@ -242,6 +242,8 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: PROPOSE,
 		label: "Propose plan",
+		exposure: "deferred",
+		namespace: { name: PROPOSE, description: "Submit a finished plan for the user's review, in or out of plan mode: they approve, revise, or edit it before you start." },
 		description: "Submit the finished plan for the user's review, in or out of plan mode. Call it with the plan's markdown to write <slug>.md and show it, or with just the slug of a file you already wrote; the user approves, revises, or edits it.",
 		parameters: Type.Object({
 			title: Type.String({ description: "The plan's slug: the <slug> of <slug>.md in the session's plan directory." }),

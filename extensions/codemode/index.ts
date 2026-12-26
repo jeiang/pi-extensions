@@ -194,7 +194,9 @@ export default function (pi: ExtensionAPI) {
 		prepareLoadout: original.prepareLoadout
 			? (loadout) => {
 					// A codemode tool activated by name, as a subagent's --tools list does, stays callable and is listed in the codemode section, not declared.
-					const scriptOnly = loadout.declared.filter((tool) => loadout.getExposure(tool.name) === "codemode").map((tool) => tool.name);
+					// Where the model has only scripts, neither is a deferred tool that is active because pi's defaults name it.
+					const only = pi.getSettings().codemode?.mode === "only";
+					const scriptOnly = loadout.declared.map((tool) => tool.name).filter((name) => loadout.getExposure(name) === "codemode" || (only && loadout.getExposure(name) === "deferred"));
 					const result = original.prepareLoadout?.(loadout);
 					return {
 						...result,

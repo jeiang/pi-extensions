@@ -38,6 +38,7 @@ test("goal execution waits for review even when proposed outside plan mode", asy
 	const done = Promise.withResolvers<void>();
 	const { session } = await createTestSession({
 		model: ["p1", "m"],
+		settings: { defaultTools: ["+propose"] },
 		extensions: [
 			scriptedProviders((_m, _c, i): import("./harness.ts").Reply => {
 				if (i === 0) return { tool: "propose", args: { title: "cache", plan: "# Cache" } };

@@ -52,6 +52,8 @@ export function registerHandoff(pi: ExtensionAPI, options: HandoffOptions) {
 	pi.registerTool({
 		name: "handoff",
 		label: "Hand off",
+		exposure: "deferred",
+		namespace: { name: "handoff", description: "Open a command only the user may run (sudo, a switch or a deploy, a secret, a login) in a pane that waits for their Return; you are woken with its exit code." },
 		description:
 			"Open a command only the user may run (sudo, a switch or a deploy, a secret, a login) in a floating pane that shows it and waits for their Return. Returns at once; you are woken with the exit code, or told that they closed it. Never for a command you may run yourself.",
 		promptSnippet: "Open a command the user must run in a pane that waits for their Return",

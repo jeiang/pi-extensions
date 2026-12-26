@@ -172,7 +172,7 @@ export default function (pi: ExtensionAPI) {
 		for (const key of texts) input[key] = revealFor(String(input[key]), before);
 	};
 
-	const override = <P extends TObject, D, S>(factory: (dir: string) => ToolDefinition<P, D, S>, options: { exposure?: "codemode" } = {}) => {
+	const override = <P extends TObject, D, S>(factory: (dir: string) => ToolDefinition<P, D, S>, options: { exposure?: "codemode" | "deferred" } = {}) => {
 		const template = factory(sessionCwd);
 		pi.registerTool({
 			...template,
@@ -202,7 +202,8 @@ export default function (pi: ExtensionAPI) {
 	const store = new EditStore();
 	const hashline = hashlineTools(store);
 	override(hashline.read);
-	override(hashline.edit);
+	// Not in the prompt: replace does the same and fails far less often. Scripts can call it.
+	override(hashline.edit, { exposure: "deferred" });
 	override(hashline.replace);
 	override(hashline.write);
 	override(structuredGrep);
@@ -587,6 +588,8 @@ const worktreeParams = Type.Object({
 		name: "project",
 		label: "Project",
 		executionMode: "sequential",
+		exposure: "deferred",
+		namespace: { name: "project", description: "Create a new project under ~/Projects, a git repository on main, and move this session into it." },
 		description:
 			"Create a new project: a directory, by default under ~/Projects, that is a git repository on main with one empty initial commit, then move this session into it. Refuses a path that already exists. A fresh repository has nothing to protect, so writes go to the checkout itself without a worktree.",
 		promptSnippet: "Create a new project directory and repository, and work in it",

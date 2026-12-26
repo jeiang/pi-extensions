@@ -79,10 +79,9 @@ the option or tool that replaces a habit the call fell into: use it from
 the next call on. In a script, `return await api("name")` gives a tool's
 whole documentation.
 
-Use `write` for new files or complete rewrites, `replace` for one exact
-passage, and `edit` for structural or line-based changes. For a repeated
-transformation across files, rewrite them in the script with `fs.text` and
-`fs.write`.
+Use `write` for new files or complete rewrites and `replace` for one exact
+passage. For several changes to a file, or the same change across files,
+rewrite them in the script with `fs.text` and `fs.write`.
 
 When a harness tool, guard, skill, or this file fails you, lacks a
 feature you expected, or misleads you, report it with `papercut` as it

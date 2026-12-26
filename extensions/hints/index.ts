@@ -49,7 +49,7 @@ export function retrievalHint(input: Record<string, unknown>, result: string, fa
 		if (tools.has("github") && (url.hostname === "raw.githubusercontent.com" || (url.hostname === "github.com" && /^\/[^/]+\/[^/]+\/(blob|raw)\//.test(url.pathname))))
 			return "For GitHub source use tools.github.repo_file({ repo, ref, path }) instead of extracting the page.";
 	}
-	if (js && interactive && tools.has("browser")) return "This page needs JavaScript. Use tools.browser.open({ url }) and a fresh snapshot.";
+	if (js && interactive && tools.has("browser")) return 'This page needs JavaScript. Use tools.browser({ op: "open", url }) and a fresh snapshot.';
 	if (input.mode !== "raw" && /extract|no (?:readable )?(?:text|content)|empty (?:page|body)|readability/i.test(result))
 		return 'Try fetch_content({ url, mode: "raw" }) for the response body before using a paid extractor.';
 	return undefined;
@@ -150,14 +150,9 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 		if (event.isError && (event.toolName === "edit" || event.toolName === "replace")) {
-			const tools = script?.tools ?? callable();
 			const error = text(event.content).split("\n", 1)[0] ?? "";
-			if (event.toolName === "edit" && /never displayed|not from this session|file changed between read and edit|unseen|not (?:yet )?read|stale|snapshot|tag mismatch/i.test(error))
-				notes.push("Verify the affected lines against the current tag and line numbers. Use read with ranges for any lines not shown.");
-			else if (event.toolName === "edit" && /patch|syntax|directive|PUT|CUT/.test(error) && tools.has("replace"))
-				notes.push("For one exact passage use tools.replace({ path, old_string, new_string }); keep edit for structural changes.");
-			else if (event.toolName === "replace" && /found \d+ occurrences|multiple matches|ambiguous match|more than once/i.test(error) && tools.has("edit"))
-				notes.push("Include unique surrounding text, or read the intended range and use edit for that occurrence.");
+			if (event.toolName === "edit") notes.push("tools.replace({ path, old_string, new_string }) changes one exact passage without tags or line numbers.");
+			else if (/found \d+ occurrences|multiple matches|ambiguous match|more than once/i.test(error)) notes.push("Include unique surrounding text in old_string, or pass replace_all: true.");
 		}
 
 		if (event.toolName === "run" && typeof input.command === "string") {
