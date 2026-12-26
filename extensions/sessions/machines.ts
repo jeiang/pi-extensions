@@ -79,7 +79,8 @@ function stepsOf(argv: string[], machine: string): Step[] {
 	return [here];
 }
 
-function steps(command: string, machine: string): Step[] {
+/** What `command` runs, and where. */
+export function steps(command: string, machine: string): Step[] {
 	if (!command.trim()) return [];
 	const commands = commandsOf(command, "/");
 	// What the shell may read differently still counts when it could take the machine down.
