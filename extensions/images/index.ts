@@ -7,8 +7,9 @@ import { sessionDir } from "../workspace/cwd.ts";
 
 const SVG_BLOCK = /^```svg\n([\s\S]*?)\n```/gm;
 // A title after the destination, as in ![alt](shot.png "caption"), is legal Markdown.
-const IMAGE_PATH = /!\[[^\]]*\]\(([^)\s]+\.(?:png|jpe?g|gif|webp))(?:\s+"[^"]*")?\)/gi;
-const MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+const IMAGE_PATH = /!\[[^\]]*\]\(([^)\s]+\.(?:png|jpe?g|gif|webp|svg))(?:\s+"[^"]*")?\)/gi;
+/** What a linked file is drawn as; an SVG is rasterized first. */
+const MIME: Record<string, string> = { ".svg": "image/png", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
 
 interface Picture {
 	data: string;
@@ -16,7 +17,7 @@ interface Picture {
 }
 
 /** Rasterizes SVG with the `resvg` CLI; undefined when it is missing or the SVG is invalid. */
-function rasterize(svg: string): Promise<string | undefined> {
+function rasterize(svg: string | Buffer): Promise<string | undefined> {
 	const { promise, resolve: done } = Promise.withResolvers<string | undefined>();
 	const child = execFile("resvg", ["--zoom", "2", "-", "-c"], { encoding: "buffer", maxBuffer: 32 * 1024 * 1024 }, (error, stdout) =>
 		done(error ? undefined : stdout.toString("base64")),
@@ -44,10 +45,12 @@ export default function (pi: ExtensionAPI) {
 		}
 		for (const match of text.matchAll(IMAGE_PATH)) {
 			const path = match[1] ?? "";
-			const mimeType = MIME[extname(path).toLowerCase()];
+			const type = extname(path).toLowerCase();
+			const mimeType = MIME[type];
 			if (!mimeType) continue;
-			const data = await readFile(isAbsolute(path) ? path : resolve(sessionDir(ctx), path)).catch(() => undefined);
-			if (data) pi.appendEntry<Picture>("image", { data: data.toString("base64"), mimeType });
+			const file = await readFile(isAbsolute(path) ? path : resolve(sessionDir(ctx), path)).catch(() => undefined);
+			const data = file && (type === ".svg" ? await rasterize(file) : file.toString("base64"));
+			if (data) pi.appendEntry<Picture>("image", { data, mimeType });
 		}
 	});
 }

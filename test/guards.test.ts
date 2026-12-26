@@ -282,7 +282,7 @@ test("a refusal inside a nested call aborts the run only when a user can be aske
 	const ctx = {
 		hasUI: true,
 		cwd: tmpdir(),
-		sessionManager: { getSessionId: () => "refusal", getSessionFile: () => undefined },
+		sessionManager: { getSessionId: () => "refusal", getSessionFile: () => undefined, getBranch: () => [] },
 		abort: () => aborted++,
 		ui: { select: async () => "Deny" },
 	};
