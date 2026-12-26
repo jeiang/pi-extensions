@@ -153,5 +153,11 @@ with `run(cmd, { host })`: it runs them under bash, though the login shell
 is fish, and shares one connection per host.
 Every host is configured by the flake in `~/Projects/cornn-flaek`. Before
 changing it or deploying from it, read its `AGENTS.md`.
+
+SSH keys come from Bitwarden: `Permission denied (publickey)` means that it is
+locked, and only the user can unlock it. artemis keeps only its persisted
+directories over a restart: `~/Projects` and `~/Documents` stay, `/tmp` and most
+of the home directory go. It has no Python; use `nix shell nixpkgs#python3`.
+
 Ad hoc tools come from `nix shell` or `nix run`; add a tool a repository
 reuses to its devshell.
