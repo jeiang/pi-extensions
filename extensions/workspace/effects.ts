@@ -31,6 +31,7 @@ const READ_ONLY = new Set([
 	"lsp",
 	"todo",
 	"questionnaire",
+	"triage",
 	"sleep",
 	"check",
 	"papercut",

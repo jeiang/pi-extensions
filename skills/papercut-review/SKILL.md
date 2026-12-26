@@ -58,7 +58,7 @@ Done when every cluster has a verdict backed by evidence you looked at.
 
 ## 4. Report and fix
 
-Show the user a table: cluster, sessions, projects, count, days, verdict, proposed fix and
+Show the user the clusters, more than six of them with `triage`, else in a table: cluster, sessions, projects, count, days, verdict, proposed fix and
 where it lands. Fixes land where the harness lives:
 
 - `pi-extensions`: tool code under `extensions/`, tool descriptions,
