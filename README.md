@@ -57,10 +57,8 @@ change in one commit: `prompts/AGENTS.md` (the global instructions),
 
 | Template | Does |
 |---|---|
-| `/ship` | Checks, reviews, opens the pull request, waits for its checks, merges with a merge commit, prunes the worktree, and fast-forwards `main`. |
 | `/review [section]...` | Does the `review` skill's sections: all, or those named. |
-| `/ship-bump` | `/ship`, then moves this repository's pin in cornn-flaek and ships that. |
-| `/ship-deploy <host>...` | `/ship-bump`, then deploys the named hosts by cornn-flaek's deploy runbook. |
+| `/ship-bump [note]` | Merges the current branch if that is still to do, moves this repository's pin in cornn-flaek and merges that, then opens the Mac switch in a pane when zakkart changed. `/ship-bump and deploy` also deploys the NixOS hosts that changed. |
 
 `evals/` measures what the harness is worth. `bun evals/run.ts run all --arm harness --arm bare --arm without:hints --runs 3`
 gives the tasks in `evals/tasks.json`, taken from merged pull requests, to this checkout's harness, to a bare pi, and to
