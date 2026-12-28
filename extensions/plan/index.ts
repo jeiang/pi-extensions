@@ -8,6 +8,7 @@ import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { askChecker, type Review } from "../check/review.ts";
 import { scratchDir } from "../scratch/index.ts";
+import { drawMermaid } from "../triage/mermaid.ts";
 import { answersOf, openSheet, type SheetPane, type SheetRequest, sheetOf, showSheet } from "../triage/pane.ts";
 import { answersText } from "../triage/sheet.ts";
 import { effectsOf } from "../workspace/effects.ts";
@@ -316,7 +317,7 @@ export default function (pi: ExtensionAPI) {
 			card.addChild(new Text(`${theme.fg("muted", "Shown in its own pane;")} ${keyHint("app.tools.expand", "to show it here")}`, outputPad, 0));
 			return card;
 		}
-		card.addChild(new Markdown(body, outputPad, 0, getMarkdownTheme()));
+		card.addChild(new Markdown(body, outputPad, 0, getMarkdownTheme(), undefined, { transform: drawMermaid(theme) }));
 		return card;
 	});
 

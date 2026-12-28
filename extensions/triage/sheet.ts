@@ -16,6 +16,7 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { drawMermaid } from "./mermaid.ts";
 
 /** One thing to decide on, or one part of a document to read. */
 export interface Item {
@@ -151,7 +152,7 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 		show([...sheet.items.slice(at + 1), ...sheet.items.slice(0, at + 1)].find(matches)?.id);
 	};
 
-	const markdown = (text: string, width: number) => new Markdown(text, 0, 0, getMarkdownTheme()).render(Math.max(1, width)).map((line) => line.trimEnd());
+	const markdown = (text: string, width: number) => new Markdown(text, 0, 0, getMarkdownTheme(), undefined, { transform: drawMermaid(theme) }).render(Math.max(1, width)).map((line) => line.trimEnd());
 	const wrapped = (text: string, width: number) => wrapTextWithAnsi(text, Math.max(1, width));
 	const pad = (line: string, width: number) => `${truncateToWidth(line, width)}${" ".repeat(Math.max(0, width - visibleWidth(line)))}`;
 	const noteLines = (note: string, width: number) => wrapped(theme.fg("warning", `✎ ${note}`), width);
