@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { type Dir, existsSync, lstatSync, opendirSync } from "node:fs";
 import { glob, lstat, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 
@@ -10,22 +10,58 @@ const NAME = "scratch";
 const DAY_MS = 24 * 60 * 60_000;
 /** How long a session's scratch directory and its commands' logs outlive its last use. */
 const KEPT_MS = { [NAME]: 7 * DAY_MS, logs: 30 * DAY_MS };
+/** Limits on the resume note: a scratch directory can hold thousands of files and gigabytes of output. */
+const MAX_FILES = 100;
+const MAX_LIST_CHARS = 8 * 1024;
+const MAX_ENTRIES = 2_000;
 
 /** The session's scratch directory: a folder beside its session file, or in the temp directory when the session is not saved. */
 export function scratchDir(file: string | undefined, sessionId: string): string {
 	return file ? join(file.replace(/\.jsonl$/, ""), NAME) : join(tmpdir(), `pi-${NAME}`, sessionId);
 }
 
-/** Every file under `dir` with its size, by relative path; empty when the directory does not exist yet. */
-export function scratchFiles(dir: string): { path: string; bytes: number }[] {
-	if (!existsSync(dir)) return [];
-	return readdirSync(dir, { recursive: true, withFileTypes: true })
-		.filter((entry) => entry.isFile())
-		.map((entry) => {
-			const full = join(entry.parentPath, entry.name);
-			return { path: relative(dir, full), bytes: statSync(full).size };
-		})
-		.sort((a, b) => a.path.localeCompare(b.path));
+/** Up to `MAX_FILES` files under `dir` with their sizes, shallow first, and whether more were left out; stops reading after `MAX_ENTRIES` entries. */
+export function scratchFiles(dir: string): { files: { path: string; bytes: number }[]; more: boolean } {
+	const files: { path: string; bytes: number }[] = [];
+	if (!existsSync(dir)) return { files, more: false };
+	const dirs = [""];
+	let read = 0;
+	let more = false;
+	outer: for (let next = 0; next < dirs.length; next++) {
+		const rel = dirs[next] ?? "";
+		let handle: Dir;
+		try {
+			handle = opendirSync(join(dir, rel));
+		} catch {
+			continue;
+		}
+		try {
+			for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
+				if (++read > MAX_ENTRIES) {
+					more = true;
+					break outer;
+				}
+				const path = rel ? join(rel, entry.name) : entry.name;
+				if (entry.isDirectory()) {
+					dirs.push(path);
+				} else if (entry.isFile()) {
+					if (files.length >= MAX_FILES) {
+						more = true;
+						break outer;
+					}
+					try {
+						files.push({ path, bytes: lstatSync(join(dir, path)).size });
+					} catch {
+						// Removed while the directory was being read.
+					}
+				}
+			}
+		} finally {
+			handle.closeSync();
+		}
+	}
+	files.sort((a, b) => a.path.localeCompare(b.path));
+	return { files, more };
 }
 
 /** Whether `path` or anything under it changed after `since`. A recursive readdir would follow links out of the directory. */
@@ -66,7 +102,17 @@ export async function clearScratch(sessions: string): Promise<void> {
 	}
 }
 
-const listed = (files: { path: string; bytes: number }[]) => files.map((file) => `- ${file.path} (${file.bytes} B)`).join("\n");
+function listed(files: { path: string; bytes: number }[], more: boolean): { text: string; more: boolean } {
+	const lines: string[] = [];
+	let chars = 0;
+	for (const file of files) {
+		const line = `- ${file.path} (${file.bytes} B)`;
+		if (lines.length > 0 && chars + line.length + 1 > MAX_LIST_CHARS) return { text: lines.join("\n"), more: true };
+		lines.push(line);
+		chars += line.length + 1;
+	}
+	return { text: lines.join("\n"), more };
+}
 
 /** Reminds a resumed session of the notes it left in its scratch directory, which codemode gives scripts as SCRATCH, and clears those and the command logs of sessions long unused. */
 export default function (pi: ExtensionAPI) {
@@ -82,9 +128,11 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (event, ctx) => {
 		if (event.reason !== "resume") return;
 		const dir = scratchDir(ctx.sessionManager.getSessionFile(), ctx.sessionManager.getSessionId());
-		const files = scratchFiles(dir);
+		const { files, more } = scratchFiles(dir);
 		if (files.length === 0) return;
-		const content = `[scratch] ${dir} holds notes from earlier in this session:\n${listed(files)}\nRead what you need before repeating work they record.`;
+		const listing = listed(files, more);
+		const rest = listing.more ? `\n... and more; list ${dir} for the rest.` : "";
+		const content = `[scratch] ${dir} holds notes from earlier in this session:\n${listing.text}${rest}\nRead what you need before repeating work they record.`;
 		pi.sendMessage({ customType: NAME, content, display: true }, {});
 	});
 }
