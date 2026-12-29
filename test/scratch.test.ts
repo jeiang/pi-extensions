@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { clearScratch, scratchFiles } from "../extensions/scratch/index.ts";
+import { clearScratch, scratchHasFiles } from "../extensions/scratch/index.ts";
 
 const DAY = 24 * 60 * 60;
 const now = Date.now() / 1000;
@@ -53,24 +53,14 @@ test("clearing removes only scratch directories a week out of use, and nothing t
 	await clearScratch(join(root, "missing"));
 });
 
-test("the scratch listing stays bounded on a large directory", () => {
+test("scratchHasFiles finds files in subdirectories and ignores empty or missing directories", () => {
 	const dir = mkdtempSync(join(tmpdir(), "scratch-test-"));
 	try {
 		mkdirSync(join(dir, "deep"), { recursive: true });
-		writeFileSync(join(dir, "top.txt"), "x");
-		writeFileSync(join(dir, "deep", "note.md"), "x");
-		assert.deepEqual(scratchFiles(dir), {
-			files: [
-				{ path: "deep/note.md", bytes: 1 },
-				{ path: "top.txt", bytes: 1 },
-			],
-			more: false,
-		});
-		for (let i = 0; i < 150; i++) writeFileSync(join(dir, `f-${i}.txt`), "x");
-		const listing = scratchFiles(dir);
-		assert.equal(listing.more, true);
-		assert.ok(listing.files.length <= 100);
-		assert.ok(listing.files.every((file) => file.bytes === 1));
+		assert.equal(scratchHasFiles(dir), false);
+		assert.equal(scratchHasFiles(join(dir, "missing")), false);
+		writeFileSync(join(dir, "deep", "note.md"), "note");
+		assert.equal(scratchHasFiles(dir), true);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
