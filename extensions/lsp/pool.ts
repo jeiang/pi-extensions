@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { LspClient } from "./client.ts";
 import type { ServerDef, Timeouts } from "./config.ts";
-import { processTreeRssKb } from "./memory.ts";
+import { processTreeRssKb, type RssReader } from "./memory.ts";
 
 /** Waits after the nth consecutive failed start or crash before trying again. */
 const BACKOFF_MS = [0, 5_000, 30_000, 120_000, 600_000];
@@ -33,7 +33,7 @@ const fingerprint = (def: ServerDef) =>
 		.slice(0, 8);
 
 /** The running client for a server in a root, started on first use; it stops after `idleMinutes` unused or before a request when its process tree exceeds `maxMemoryMb`. */
-export async function clientFor(def: ServerDef, root: string, timeouts: Timeouts, idleMinutes: number, maxMemoryMb?: number): Promise<LspClient> {
+export async function clientFor(def: ServerDef, root: string, timeouts: Timeouts, idleMinutes: number, maxMemoryMb?: number, readRss: RssReader = processTreeRssKb): Promise<LspClient> {
 	const key = `${def.id}\0${root}\0${fingerprint(def)}`;
 	let instance = instances.get(key);
 	if (!instance) {
@@ -48,12 +48,12 @@ export async function clientFor(def: ServerDef, root: string, timeouts: Timeouts
 		const client = entry.client;
 		if (maxMemoryMb === undefined || client.busy || Date.now() - (entry.memoryCheckedAt ?? 0) < MEMORY_CHECK_MS) return client;
 		entry.memoryCheckedAt = Date.now();
-		const rssKb = await processTreeRssKb(client.pid);
-		if (entry.client !== client || !client.alive) return clientFor(def, root, timeouts, idleMinutes, maxMemoryMb);
+		const rssKb = await readRss(client.pid);
+		if (entry.client !== client || !client.alive) return clientFor(def, root, timeouts, idleMinutes, maxMemoryMb, readRss);
 		if (client.busy) return client;
 		if (rssKb !== undefined && rssKb > maxMemoryMb * 1024) {
 			await stopInstance(key);
-			return clientFor(def, root, timeouts, idleMinutes, maxMemoryMb);
+			return clientFor(def, root, timeouts, idleMinutes, maxMemoryMb, readRss);
 		}
 		return client;
 	}

@@ -48,6 +48,8 @@ export function treeRssKb(rows: readonly ProcessRow[], rootPid: number): number 
 	return total;
 }
 
+export type RssReader = (pid: number | undefined) => Promise<number | undefined>;
+
 /** Resident memory of a process tree in KiB, or undefined when it cannot be read. */
 export async function processTreeRssKb(rootPid: number | undefined): Promise<number | undefined> {
 	if (rootPid === undefined) return undefined;

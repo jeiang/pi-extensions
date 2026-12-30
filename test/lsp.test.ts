@@ -132,13 +132,14 @@ test("a language server over maxMemoryMb restarts before its next request", asyn
 	};
 	const timeouts: Timeouts = { diagnosticsMs: 8000, initializeMs: 45000, requestMs: 8000, shutdownMs: 5000, workspaceRequestMs: 15000 };
 	try {
-		const first = await clientFor(server, root, timeouts, 10, 1);
+		const readRss = async () => 2 * 1024;
+		const first = await clientFor(server, root, timeouts, 10, 1, readRss);
 		const firstPid = first.pid;
 		assert.ok(firstPid);
 		const entry = [...instances.values()].find((instance) => instance.def.id === "memory-fake" && instance.root === root);
 		assert.ok(entry);
 		entry.memoryCheckedAt = 0;
-		const second = await clientFor(server, root, timeouts, 10, 1);
+		const second = await clientFor(server, root, timeouts, 10, 1, readRss);
 		assert.ok(second.pid);
 		assert.notEqual(second.pid, firstPid);
 	} finally {
