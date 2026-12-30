@@ -20,8 +20,9 @@ user sort it. Nothing changes before they have.
 When [`verdict.md`](verdict.md) is due, do it in the same review.
 
 Do the sections the user named, or all of them. The scripts run under
-`bun`, and their paths are relative to this skill's directory. `SCRATCH` is
-the session's scratch directory; its parent is named `<time>_<session id>`.
+`bun`, and their paths are relative to this skill's directory. `TMP` is
+the session's temp directory for artifacts; its parent is named
+`<time>_<session id>`.
 
 A script's count or a reader's line is a **lead**: it says where to look. A
 **finding** is a lead you followed into a transcript with `sessions.read`
@@ -34,7 +35,7 @@ due, and an `until` that step 5 needs. Then reduce the transcripts to a
 **corpus**, one line per session, from the earliest of those dates on:
 
 ```
-bun scripts/extract.ts <SCRATCH>/corpus.jsonl --since <date> --exclude <session id>
+bun scripts/extract.ts <TMP>/corpus.jsonl --since <date> --exclude <session id>
 ```
 
 `--exclude` keeps this session out of its own review. `leftovers` alone

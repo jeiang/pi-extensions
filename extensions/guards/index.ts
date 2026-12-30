@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type ToolCallEvent, type ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { split } from "../hints/rules.ts";
-import { scratchDir } from "../scratch/index.ts";
+import { scratchDir, tmpDir } from "../scratch/index.ts";
 import { effectsOf } from "../workspace/effects.ts";
 import { sessionPatch } from "../workspace/hashline.ts";
 import { CHILD_ENV } from "../workspace/link.ts";
@@ -322,7 +322,7 @@ export function guardsPrompt(): string {
 	return [
 		`These calls stop and wait for the user's approval; unattended, they are denied after ${WAIT_SECONDS} seconds, or ${NEAR_WAIT_SECONDS / 60} minutes when the user has just written. The user can allow one call, or grant that rule for 10 minutes, 60 minutes, or the session. Avoid them, or ask the user first:`,
 		"- Permanent installs (brew or port install, npm -g, cargo or go install, pip --user, pipx, uv tool, nix profile, nix-env). Use nix shell, nix run, or the devshell.",
-		"- History rewrites: git commit --amend, rebase, reset --hard/--soft/--keep/--merge or to HEAD~, force pushes. Free: an amend of a commit this session made and no remote has, and all but pushes in a repository under SCRATCH.",
+		"- History rewrites: git commit --amend, rebase, reset --hard/--soft/--keep/--merge or to HEAD~, force pushes. Free: an amend of a commit this session made and no remote has, and all but pushes in a repository under SCRATCH or TMP.",
 		"- Switching the main checkout off its branch, or checking out the default branch anywhere else. Other branch switches in a worktree are fine; fast-forward the default branch with worktree ff_main.",
 		"- Commits with signing off in a repository that has a remote: -c commit.gpgsign=false, --no-gpg-sign, git config commit.gpgsign false.",
 		"- Decrypting secrets: sops -d, decrypt, exec-env, exec-file.",
@@ -412,11 +412,12 @@ export default function (pi: ExtensionAPI) {
 		ctx.ui.setStatus(GRANT_STATUS, `${live.length} grant${live.length === 1 ? "" : "s"}${left}`);
 	};
 	const save = () => pi.appendEntry(STATE, { enabled, grants: savedGrants(grants), commits: [...made].slice(-KEPT_COMMITS) });
-	/** Whether a git call touches only what this session made: a repository in its scratch directory, or its own commit, amended before any remote has it. */
-	const inScratch = (ctx: ExtensionContext, dir: string) => repoWithin(dir, scratchDir(ctx.sessionManager.getSessionFile(), ctx.sessionManager.getSessionId()));
+	/** Whether a git call touches only what this session made: a repository in its scratch or temp directory, or its own commit, amended before any remote has it. */
+	const inOwnDir = (ctx: ExtensionContext, dir: string) =>
+		repoWithin(dir, scratchDir(ctx.sessionManager.getSessionFile(), ctx.sessionManager.getSessionId())) || repoWithin(dir, tmpDir(ctx.sessionManager.getSessionFile(), ctx.sessionManager.getSessionId()));
 	const ownWork = (ctx: ExtensionContext) => (call: GitCall): boolean => {
 		if (!call.dir || call.sub === "push") return false;
-		if (inScratch(ctx, call.dir)) return true;
+		if (inOwnDir(ctx, call.dir)) return true;
 		const head = amends(call) ? inRepo(call.dir, "rev-parse", "HEAD") : undefined;
 		return Boolean(head && made.has(head) && inRepo(call.dir, "branch", "--remotes", "--contains", head) === "");
 	};
@@ -564,7 +565,7 @@ export default function (pi: ExtensionAPI) {
 			// A command on another host runs elsewhere, so a path in it is not a local folder.
 			if (!local) return;
 			const switching = switchViolation(command, dir);
-			if (switching && !inScratch(ctx, dir)) {
+			if (switching && !inOwnDir(ctx, dir)) {
 				const verdict = await review(ctx, SWITCH_GUARD, shown);
 				if (!verdict.allowed) return refused(event, ctx, verdict, switching);
 			}

@@ -65,7 +65,7 @@ function transcripts(dir: string): string[] {
 		for (const entry of entries) {
 			const path = join(d, entry.name);
 			if (entry.isDirectory()) {
-				if (entry.name === "scratch" || path.slice(dir.length).includes("/scratch")) continue;
+				if (entry.name === "scratch" || entry.name === "tmp" || path.slice(dir.length).includes("/scratch") || path.slice(dir.length).includes("/tmp")) continue;
 				walk(path);
 			} else if (entry.isFile() && /^(\d{4}-\d\d-\d\dT[\d-]+Z_.+|session)\.jsonl$/.test(entry.name)) found.push(path);
 		}

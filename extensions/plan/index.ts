@@ -7,7 +7,7 @@ import { type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext,
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { askChecker, type Review } from "../check/review.ts";
-import { scratchDir } from "../scratch/index.ts";
+import { scratchDir, tmpDir } from "../scratch/index.ts";
 import { drawMermaid } from "../triage/mermaid.ts";
 import { answersOf, openSheet, type SheetPane, type SheetRequest, sheetOf, showSheet } from "../triage/pane.ts";
 import { answersText } from "../triage/sheet.ts";
@@ -48,15 +48,16 @@ function planDir(ctx: ExtensionContext): string {
 	return file ? `${file.replace(/\.jsonl$/, "")}/plans` : join(tmpdir(), "pi-plans", ctx.sessionManager.getSessionId());
 }
 
-/** The session's scratch directory, which plan mode allows too: notes are not a change the user reviews. */
+/** The session's scratch and temp directories, which plan mode allows too: notes and artifacts are not a change the user reviews. */
 const scratchOf = (ctx: ExtensionContext): string => scratchDir(ctx.sessionManager.getSessionFile(), ctx.sessionManager.getSessionId());
+const tmpOf = (ctx: ExtensionContext): string => tmpDir(ctx.sessionManager.getSessionFile(), ctx.sessionManager.getSessionId());
 
 function insideDir(path: string, dir: string, cwd: string): boolean {
 	const rel = relative(dir, resolve(cwd, path.replace(/^@/, "")));
 	return rel !== "" && !rel.startsWith("..") && !rel.startsWith("/");
 }
 
-/** Why a tool call would change something outside the plan and scratch directories, or undefined when it may run. */
+/** Why a tool call would change something outside the plan, scratch, and temp directories, or undefined when it may run. */
 export function planViolation(tool: string, input: Record<string, unknown>, dir: string, cwd: string, also: string[] = []): string | undefined {
 	const allowed = [dir, ...also];
 	const outside = `Plan mode: only files in ${allowed.join(" and ")} may change until the user approves the plan.`;
@@ -74,11 +75,11 @@ export function planViolation(tool: string, input: Record<string, unknown>, dir:
 	return effect.paths.every((path) => allowed.some((root) => insideDir(path, root, cwd))) ? undefined : outside;
 }
 
-function planningPrompt(dir: string, scratch: string): string {
+function planningPrompt(dir: string, scratch: string, tmp: string): string {
 	return `[PLAN MODE]
 You are planning. The user reviews your plan before anything changes.
 
-- Read-only: never create, edit, delete, or rename files outside ${dir} and the session's scratch directory ${scratch}, and run no command that changes state (commits, installs, worktree creation, migrations, deploys, remote changes). Edit tools are blocked outside those directories.
+- Read-only: never create, edit, delete, or rename files outside ${dir}, the session's scratch directory ${scratch}, and its temp directory ${tmp}, and run no command that changes state (commits, installs, worktree creation, migrations, deploys, remote changes). Edit tools are blocked outside those directories.
 - Find facts in the code and tools instead of asking. Ask the user, with the questionnaire tool, only about preferences or trade-offs that change the plan.
 - Write the plan to ${dir}/<slug>.md, where <slug> is short kebab-case. It must stand alone: someone without this conversation executes it. Include the goal and context, the ordered concrete changes with file paths and symbols, how to verify each, and assumptions with what to do if one is wrong. End with a \`## Steps\` checklist: one \`- [ ] step\` line per change, and a step written indented under another groups into it, so a change with several parts the user watches separately is one step with its own done count. It becomes the progress list the user watches. Leave no design choice open, and do not refer to this conversation.
 - When the plan is complete, call ${PROPOSE}({ title: "<slug>" }). Never ask for approval in prose. After feedback, update the same file and call ${PROPOSE} again.`;
@@ -358,13 +359,13 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("tool_call", (event, ctx) => {
 		if (!state.enabled) return;
-		const reason = planViolation(event.toolName, event.input as Record<string, unknown>, planDir(ctx), ctx.cwd, [scratchOf(ctx)]);
+		const reason = planViolation(event.toolName, event.input as Record<string, unknown>, planDir(ctx), ctx.cwd, [scratchOf(ctx), tmpOf(ctx)]);
 		if (reason) return { block: true, reason };
 	});
 
 	pi.on("before_agent_start", (event, ctx) => {
 		if (!state.enabled || event.messageType !== "user") return;
-		return { message: { customType: CONTEXT, content: planningPrompt(planDir(ctx), scratchOf(ctx)), display: false } };
+		return { message: { customType: CONTEXT, content: planningPrompt(planDir(ctx), scratchOf(ctx), tmpOf(ctx)), display: false } };
 	});
 
 	// The proposal card is for the user; old planning instructions would mislead the agent once it executes.

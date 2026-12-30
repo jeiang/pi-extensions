@@ -190,7 +190,7 @@ test("only a repository that lies in the folder with its history is within it", 
 });
 
 /** Runs each command in its own script in a session at `cwd` with nobody to ask, and returns whether it ran. */
-async function attempt(cwd: string, commands: (string | ((scratch: string) => string))[]): Promise<boolean[]> {
+async function attempt(cwd: string, commands: (string | ((scratch: string, tmp: string) => string))[]): Promise<boolean[]> {
 	const { session } = await createTestSession({
 		cwd,
 		model: ["p1", "m"],
@@ -199,7 +199,8 @@ async function attempt(cwd: string, commands: (string | ((scratch: string) => st
 			scriptedProviders((_m, _c, i): Reply => {
 				const command = commands[i];
 				if (!command) return { text: "done" };
-				const text = typeof command === "string" ? command : command(join(tmpdir(), "pi-scratch", session.sessionManager.getSessionId()));
+				const id = session.sessionManager.getSessionId();
+				const text = typeof command === "string" ? command : command(join(tmpdir(), "pi-scratch", id), join(tmpdir(), "pi-tmp", id));
 				return { tool: "codemode", args: { code: `return await tools.run({ command: ${JSON.stringify(text)} }).then((r) => "ran " + r.exit_code, (e) => e.message)` } };
 			}, []),
 			guards,
@@ -212,7 +213,7 @@ async function attempt(cwd: string, commands: (string | ((scratch: string) => st
 	return session.messages.flatMap((m) => (m.role === "toolResult" ? [/ran 0/.test(JSON.stringify(m.content))] : []));
 }
 
-test("a session amends its own commit until a remote has it, and rewrites repositories in its scratch directory", async () => {
+test("a session amends its own commit until a remote has it, and rewrites repositories in its scratch and temp directories", async () => {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "guards-own-")));
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
 	git("init", "-q", "--bare", "-b", "main", "origin.git");
@@ -226,9 +227,11 @@ test("a session amends its own commit until a remote has it, and rewrites reposi
 	const rewrite = (scratch: string) => `git -C ${scratch}/clone reset --hard HEAD`;
 	const chained = (scratch: string) => `cd ${scratch}/clone && git reset --hard HEAD`;
 	const unsure = (scratch: string) => `cd ${scratch}/clone; git reset --hard HEAD`;
+	const tempClone = (_scratch: string, tmp: string) => `mkdir -p ${tmp} && git clone -q ${repo} ${tmp}/clone`;
+	const tempRewrite = (_scratch: string, tmp: string) => `git -C ${tmp}/clone reset --hard HEAD`;
 	assert.deepEqual(
-		await attempt(repo, [amend, "git commit -q --allow-empty -m own", amend, amend, "git push -q origin main", amend, clone, rewrite, chained, unsure]),
-		[false, true, true, true, true, false, true, true, true, false],
+		await attempt(repo, [amend, "git commit -q --allow-empty -m own", amend, amend, "git push -q origin main", amend, clone, rewrite, chained, unsure, tempClone, tempRewrite]),
+		[false, true, true, true, true, false, true, true, true, false, true, true],
 	);
 });
 

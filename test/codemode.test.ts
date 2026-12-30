@@ -74,6 +74,15 @@ test("the wrapped codemode lists the helpers and runs them after an options line
 	assert.match(shadowed.result, /Script completed[\s\S]*\n1\b/);
 });
 
+test("scripts get TMP, a session temp directory created on use", async () => {
+	const ok = await script(`await fs.write(TMP + "/artifact.txt", "x");
+const text = await fs.text(TMP + "/artifact.txt");
+const fallback = TMP.includes("/pi-tmp/");
+await run("rm -rf " + JSON.stringify(TMP));
+return [fallback, text];`);
+	assert.match(ok.result, /\[true,\s*"x"\]/);
+});
+
 test("settle distinguishes a rejected call from ordinary text and a failed command", async () => {
 	const ok = await script(`const [value, bad, status] = await settle([
 		Promise.resolve("Error: literal"), run("exit 1", {check:true}), run("exit 3")
