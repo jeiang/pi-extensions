@@ -25,7 +25,10 @@ of it from the command's log.
   tool was active, and `context_percent` whether the context was nearly full.
   Reproduce a `broken` report where you can.
 - **Judge** each cluster: *real*, with file and line; *misuse*, with the
-  wording that misled the agent, which is then the fix; or *noise*.
+  wording that misled the agent, which is then the fix; or *noise*. Write its
+  card for someone who has not read the code: the symptom and cost under
+  **Issue**, the verified cause and evidence under **Cause**, and the concrete
+  change or disposition under **Fix**.
 
 Done when every open report is in one cluster with a verdict you saw proof
 for.

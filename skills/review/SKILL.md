@@ -48,9 +48,23 @@ and time, or none.
 ## 3. Sort
 
 Put all findings into one `triage` list, a `group` per section, the
-strongest first. A card holds what happened, with session and time; what it
-cost; and the change you propose, with the file it lands in. Drop a finding
-you would not act on yourself. End your turn; the answers wake you.
+strongest first. Give each card a plain `title`, a short `meta` line
+(sessions, reports, days), and three `sections`:
+
+- **Issue** — what the agent or user hit and what it cost, in words
+  someone who did not read the code understands, with session and time.
+- **Cause** — what in the transcript, code, prompt, or config made it
+  happen. Report ids and `file:line` belong here as evidence.
+- **Fix** — what changes, where it lands, and what the user gets. For a
+  card that only resolves reports or needs no change, say the disposition
+  and why.
+
+Set `intro` when yes, maybe, and no mean something specific here (for
+example yes = fix now, maybe = later, no = drop), `verdicts` to relabel
+them, and `noteHint` to say what a note should contain. Give an item
+`options` when the fix has named choices, as `leftovers.md` does. Drop a
+finding you would not act on yourself. End your turn; the answers wake
+you.
 
 ## 4. Act
 
