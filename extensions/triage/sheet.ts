@@ -18,12 +18,23 @@ import {
 } from "@earendil-works/pi-tui";
 import { drawMermaid } from "./mermaid.ts";
 
+/** A labeled block of a card, in the order its item lists them. */
+export interface Section {
+	label: string;
+	/** Markdown under the label. */
+	text: string;
+}
+
 /** One thing to decide on, or one part of a document to read. */
 export interface Item {
 	id: string;
 	title: string;
 	/** Markdown under the title. */
 	body?: string;
+	/** Labeled Markdown blocks under the title, such as Issue, Cause, and Fix. */
+	sections?: Section[];
+	/** Short muted line above the title, such as report, session, and day counts. */
+	meta?: string;
 	/** Items with the same group stand together under it. */
 	group?: string;
 	/** Ways to say yes, of which the user picks one. */
@@ -35,6 +46,12 @@ export interface Item {
 export interface Sheet {
 	title: string;
 	items: Item[];
+	/** Markdown under the title: what the verdicts mean here, or how to use the list. */
+	intro?: string;
+	/** Display names for the verdicts and the open count; answers keep yes, maybe, and no. */
+	verdicts?: Partial<Record<Verdict | "open", string>>;
+	/** What a note should say; shown in the note editor. */
+	noteHint?: string;
 	/** The items are the parts of one text, in order: shown as that text, with notes and no verdicts. */
 	document?: boolean;
 }
@@ -109,7 +126,8 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 	const editor = new Editor(tui, { borderColor: (s) => theme.fg("accent", s), selectList: { selectedPrefix: String, selectedText: String, description: String, scrollInfo: String, noMatch: String } });
 	const search = new Input();
 
-	const matches = (item: Item) => `${item.title}\n${item.body ?? ""}\n${item.group ?? ""}`.toLowerCase().includes(query.toLowerCase());
+	const matches = (item: Item) =>
+		[item.title, item.meta ?? "", item.body ?? "", ...(item.sections ?? []).flatMap(({ label, text }) => [label, text]), item.group ?? ""].join("\n").toLowerCase().includes(query.toLowerCase());
 	/** The items in view: a search narrows a list, and only moves through a document. */
 	const shown = () => (query && !sheet.document ? sheet.items.filter(matches) : sheet.items);
 	let current = (sheet.document ? undefined : sheet.items.find((item) => !answers[item.id]?.verdict))?.id ?? sheet.items[0]?.id;
@@ -156,6 +174,15 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 	const wrapped = (text: string, width: number) => wrapTextWithAnsi(text, Math.max(1, width));
 	const pad = (line: string, width: number) => `${truncateToWidth(line, width)}${" ".repeat(Math.max(0, width - visibleWidth(line)))}`;
 	const noteLines = (note: string, width: number) => wrapped(theme.fg("warning", `✎ ${note}`), width);
+	const verdictLabel = (verdict: Verdict | "open") => sheet.verdicts?.[verdict] ?? verdict;
+	const heading = (label: string, width: number) => {
+		const title = theme.fg("accent", theme.bold(label));
+		const room = width - visibleWidth(label) - 2;
+		return room > 1 ? `${title} ${theme.fg("dim", "─".repeat(room))}` : title;
+	};
+	type Hint = [keys: string, what: string, tone?: "accent" | "warning"];
+	const hint = ([keys, what, tone = "accent"]: Hint) => `${theme.fg(tone, keys)} ${theme.fg("muted", what)}`;
+	const hints = (parts: Hint[], width: number) => wrapped(parts.map(hint).join(theme.fg("dim", " · ")), width);
 	const clampScroll = (total: number, rows: number) => {
 		scroll = Math.min(Math.max(0, scroll), Math.max(0, total - rows));
 	};
@@ -174,7 +201,9 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 			const start = lines.length;
 			for (const line of markdown(body, width - 2 - indent)) lines.push(gutter + line);
 			const { note } = answers[id] ?? {};
-			if (note && !(mode === "note" && id === noting)) for (const line of noteLines(note, width - 4 - indent)) lines.push(`${gutter}  ${line}`);
+			const editing = mode === "note" && id === noting;
+			if (note && !editing) for (const line of noteLines(note, width - 4 - indent)) lines.push(`${gutter}  ${line}`);
+			else if (active && !editing) lines.push(`${gutter}  ${theme.fg("warning", "✎ e")} ${theme.fg("dim", "to add a note")}`);
 			for (let row = start; row < lines.length; row++) owners[row] = id;
 			if (active) [from, to] = [start, lines.length - 1];
 		}
@@ -185,7 +214,12 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 		}
 		clampScroll(lines.length, rows);
 		targets = owners.slice(scroll, scroll + rows);
-		return lines.slice(scroll, scroll + rows);
+		const visible = lines.slice(scroll, scroll + rows);
+		if (rows > 0 && scroll + rows < lines.length) {
+			const remaining = lines.length - scroll - rows + 1;
+			visible[visible.length - 1] = theme.fg("dim", `↓ ${remaining} more line${remaining === 1 ? "" : "s"} · space`);
+		}
+		return visible;
 	};
 
 	const listLines = (width: number, rows: number) => {
@@ -193,18 +227,24 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 		const owners: (string | undefined)[] = [];
 		let at = 0;
 		let group: string | undefined;
-		for (const entry of shown()) {
+		const entries = shown();
+		for (const entry of entries) {
 			if (entry.group && entry.group !== group) {
 				if (lines.length > 0) lines.push("");
-				lines.push(theme.fg("muted", theme.bold(truncateToWidth(entry.group, width))));
+				const count = entries.filter((other) => other.group === entry.group).length;
+				lines.push(theme.fg("muted", theme.bold(truncateToWidth(`${entry.group} · ${count}`, width))));
 			}
 			group = entry.group;
 			const { verdict, note } = answers[entry.id] ?? {};
+			const selected = entry.id === current;
 			const mark = verdict ? theme.fg(COLOR[verdict], MARK[verdict]) : theme.fg("dim", "·");
-			const row = `${mark} ${verdict === "no" ? theme.fg("muted", entry.title) : entry.title}${note ? theme.fg("warning", " ✎") : ""}`;
-			if (entry.id === current) at = lines.length;
+			const prefix = `${selected ? theme.fg("accent", "▌") : " "}${mark} `;
+			const title = verdict === "no" ? theme.fg("muted", entry.title) : selected ? theme.bold(entry.title) : entry.title;
+			const noteMark = note ? ` ${theme.fg("warning", "✎")}` : "";
+			const row = `${prefix}${truncateToWidth(title, Math.max(1, width - visibleWidth(prefix) - visibleWidth(noteMark)))}${noteMark}`;
+			if (selected) at = lines.length;
 			owners[lines.length] = entry.id;
-			lines.push(entry.id === current ? theme.bg("selectedBg", pad(row, width)) : truncateToWidth(row, width));
+			lines.push(selected ? theme.bg("selectedBg", pad(row, width)) : truncateToWidth(row, width));
 		}
 		const start = Math.min(Math.max(0, at - Math.floor(rows / 2)), Math.max(0, lines.length - rows));
 		targets = owners.slice(start, start + rows);
@@ -215,13 +255,40 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 		const entry = item();
 		if (!entry) return [theme.fg("muted", "Nothing matches.")];
 		const { verdict, option, note } = answers[entry.id] ?? {};
-		const lines = [...wrapped(theme.fg("accent", theme.bold(entry.title)), width), verdict ? theme.fg(COLOR[verdict], `${MARK[verdict]} ${verdict}`) : theme.fg("dim", "open"), ""];
-		if (entry.body) lines.push(...markdown(entry.body, width), "");
-		entry.options?.forEach((text, i) => lines.push(...wrapped(`${theme.fg("accent", String(i + 1))} ${option === text ? theme.fg("success", `◉ ${text}`) : `○ ${text}`}`, width)));
-		if (note && mode !== "note") lines.push("", ...noteLines(note, width));
+		const editing = mode === "note" && noting === entry.id;
+		const lines: string[] = [];
+		const meta = [entry.group, `${position() + 1} of ${shown().length}`, entry.meta].filter(Boolean).join(" · ");
+		if (meta) lines.push(...wrapped(theme.fg("dim", meta), width), "");
+		for (const line of wrapped(theme.fg("accent", theme.bold(entry.title)), Math.max(1, width - 2))) lines.push(`${theme.fg("accent", "▌ ")}${line}`);
+		const status = verdict ? theme.fg(COLOR[verdict], `${MARK[verdict]} ${verdictLabel(verdict)}`) : theme.fg("dim", verdictLabel("open"));
+		const noteState = note ? theme.fg("warning", "✎ note") : `${theme.fg("warning", "✎ e")} ${theme.fg("dim", "to add a note")}`;
+		lines.push(...wrapped(`${status} ${theme.fg("dim", "·")} ${noteState}`, width));
+		if (entry.body) lines.push("", ...markdown(entry.body, width));
+		for (const section of entry.sections ?? []) {
+			if (lines.at(-1) !== "") lines.push("");
+			lines.push(...wrapped(heading(section.label, width), width));
+			if (section.text) lines.push(...markdown(section.text, width));
+		}
+		if (entry.options?.length) {
+			if (lines.at(-1) !== "") lines.push("");
+			lines.push(`${theme.fg("accent", theme.bold("Options"))} ${theme.fg("dim", "1-9 picks one")}`);
+			entry.options.forEach((text, i) => {
+				const chosen = option === text;
+				const marker = chosen ? theme.fg("success", "◉") : theme.fg("dim", "○");
+				const label = chosen ? theme.fg("success", text) : text;
+				lines.push(...wrapped(`${theme.fg("accent", String(i + 1))} ${marker} ${label}`, width));
+			});
+		}
+		if (lines.at(-1) !== "") lines.push("");
+		lines.push(...wrapped(`${theme.fg("warning", "✎ Note")} ${theme.fg("dim", editing ? "editing below" : note ? "e edits it" : "e to add one")}`, width));
+		if (note && !editing) lines.push(...wrapped(theme.fg("warning", note), width));
+		else if (!note && sheet.noteHint) lines.push(...wrapped(theme.fg("dim", sheet.noteHint), width));
 		clampScroll(lines.length, rows);
 		const visible = lines.slice(scroll, scroll + rows);
-		if (rows > 0 && scroll + rows < lines.length) visible[visible.length - 1] = theme.fg("dim", `… ${lines.length - scroll - rows + 1} more lines (space)`);
+		if (rows > 0 && scroll + rows < lines.length) {
+			const remaining = lines.length - scroll - rows + 1;
+			visible[visible.length - 1] = theme.fg("dim", `↓ ${remaining} more line${remaining === 1 ? "" : "s"} · space`);
+		}
 		return visible;
 	};
 
@@ -232,20 +299,44 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 		const rule = theme.fg("dim", "─".repeat(width));
 		const inset = (lines: string[]) => lines.map((line) => ` ${line}`);
 
-		const counts = sheet.document ? `${noted()} note${noted() === 1 ? "" : "s"}` : `${VERDICTS.map((verdict) => theme.fg(COLOR[verdict], `${count(verdict)} ${verdict}`)).join("  ")}  ${count()} open`;
+		const counts = sheet.document
+			? `${noted()} note${noted() === 1 ? "" : "s"}`
+			: `${VERDICTS.map((verdict) => theme.fg(COLOR[verdict], `${count(verdict)} ${verdictLabel(verdict)}`)).join(theme.fg("dim", " · "))}${theme.fg("dim", " · ")}${theme.fg(count() === 0 ? "success" : "accent", `${count()} ${verdictLabel("open")}`)}`;
 		const head = [` ${pad(theme.bold(sheet.title), Math.max(1, inner - visibleWidth(counts) - 1))} ${counts}`, rule];
+		if (sheet.intro) head.push(...inset(markdown(sheet.intro, inner)), "");
 
 		editor.focused = view.focused && mode === "note";
 		search.focused = view.focused && mode === "search";
+		const noteHint: Hint = ["✎ e", "note", "warning"];
 		const keys = sheet.document
-			? "j/k move · [ ] heading · e note · x clear · / search · s send the notes · q close"
-			: `j/k move · y/m/n yes, maybe, no · x clear · ${item()?.options ? "1-9 pick · " : ""}e note · / search${query ? ` (${query}, Esc shows all)` : ""} · s send · q close`;
+			? hints([
+					["j/k", "move"],
+					["[ ]", "heading"],
+					noteHint,
+					["x", "clear"],
+					["/", "search"],
+					["s", "send notes"],
+					["q", "close"],
+				], inner)
+			: hints([
+					["j/k", "move"],
+					["y/m/n", `${verdictLabel("yes")}/${verdictLabel("maybe")}/${verdictLabel("no")}`],
+					...(item()?.options ? [["1-9", "pick"]] as Hint[] : []),
+					noteHint,
+					["x", "clear"],
+					["/", query ? `search (${query}, Esc shows all)` : "search"],
+					["s", "send"],
+					["q", "close"],
+				], inner);
 		const foot =
 			mode === "note"
-				? inset([theme.fg("accent", "Your note (Enter or Esc leaves it)"), ...editor.render(inner)])
+				? inset([
+						...wrapped(`${theme.fg("warning", theme.bold("✎ Note"))}${sheet.noteHint ? ` ${theme.fg("muted", sheet.noteHint)}` : ""} ${theme.fg("dim", "· Enter or Esc finishes, saved as you type")}`, inner),
+						...editor.render(inner),
+					])
 				: mode === "search"
 					? [rule, ...inset([theme.fg("accent", "Search (Enter or Esc leaves it)"), ...search.render(inner)])]
-					: [rule, ...inset(wrapped(asked ? theme.fg("warning", `${count()} still open: s sends them that way, any other key goes on`) : theme.fg("dim", keys), inner))];
+					: [rule, ...inset(asked ? wrapped(theme.fg("warning", `${count()} still open: s sends them that way, any other key goes on`), inner) : keys)];
 
 		const body = Math.max(0, rows - head.length - foot.length);
 		let middle: string[];
