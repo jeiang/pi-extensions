@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createGrepToolDefinition, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
@@ -61,18 +61,26 @@ function errorText(text: string): string {
 	return rows.length > ERROR_LINES ? `${rows.slice(0, ERROR_LINES).join("\n")}\n[${rows.length - ERROR_LINES} more error lines; narrow path or glob]` : rows.join("\n");
 }
 
+/** Matches a ripgrep glob against a path; a glob without a slash also matches the basename. */
+const globMatcher = (glob: string) => {
+	const pattern = glob.replace(/^(?:\.\/)+/, "");
+	return (path: string) => matchesGlob(path, pattern) || (!pattern.includes("/") && matchesGlob(basename(path), pattern));
+};
+
 /**
- * A multiline search with ripgrep, in the builtin's text format (`path:N: text`, `path-N- text`),
- * paths relative to the searched directory. The builtin grep has no multiline mode.
+ * A search with ripgrep, in the builtin's text format (`path:N: text`, `path-N- text`),
+ * paths relative to the searched directory. The builtin has no multiline or positive-glob filtering.
  */
-async function multilineGrep(target: string, input: GrepInput, signal?: AbortSignal): Promise<string> {
+async function ownGrep(target: string, input: GrepInput, signal: AbortSignal | undefined, multiline: boolean, excludeGit: boolean, globForRg: string | undefined, filter: ((path: string) => boolean) | undefined): Promise<string> {
 	const isDirectory = statSync(target).isDirectory();
 	// Separators no path or line holds, so a path with `-12-` or `:3:` in it parses.
-	const args = ["--no-config", "--line-number", "--no-heading", "--with-filename", "--color=never", "--multiline", "--multiline-dotall", "--hidden"];
+	const args = ["--no-config", "--line-number", "--no-heading", "--with-filename", "--color=never", "--hidden"];
+	if (multiline) args.push("--multiline", "--multiline-dotall");
 	args.push("--field-match-separator", "\x1e", "--field-context-separator", "\x1f");
 	if (input.ignoreCase) args.push("--ignore-case");
 	if (input.literal) args.push("--fixed-strings");
-	if (input.glob) args.push("--glob", input.glob.replace(/^(!?)(?:\.\/)+/, "$1"));
+	if (globForRg) args.push("--glob", globForRg.replace(/^(!?)(?:\.\/)+/, "$1"));
+	if (excludeGit) args.push("--glob", "!.git");
 	if (input.context) args.push("--context", String(input.context));
 	args.push("--", input.pattern, isDirectory ? "." : basename(target));
 	const out = await exec(rgPath(), args, { cwd: isDirectory ? target : dirname(target), maxBuffer: 64 * 1024 * 1024, signal }).then(
@@ -85,16 +93,35 @@ async function multilineGrep(target: string, input: GrepInput, signal?: AbortSig
 	const limit = input.limit ?? DEFAULT_LIMIT;
 	const rows: string[] = [];
 	let matches = 0;
+	let bytes = 0;
+	let capped = false;
+	let linesTruncated = false;
 	for (const row of out.split("\n")) {
 		const match = /^([^\x1e\x1f]*)\x1e(\d+)\x1e(.*)$/.exec(row);
 		const context = match ? undefined : /^([^\x1e\x1f]*)\x1f(\d+)\x1f(.*)$/.exec(row);
 		const hit = match ?? context;
 		if (!hit) continue;
+		const path = hit[1]?.replace(/^\.\//, "") ?? "";
+		if (filter && !filter(path)) continue;
 		if (match && ++matches > limit) break;
-		rows.push(`${hit[1]?.replace(/^\.\//, "")}${match ? ":" : "-"}${hit[2]}${match ? ": " : "- "}${hit[3]}`);
+		let text = hit[3]?.replace(/\r$/, "") ?? "";
+		if (text.length > 500) {
+			text = `${text.slice(0, 500)}... [truncated]`;
+			linesTruncated = true;
+		}
+		const line = `${path}${match ? ":" : "-"}${hit[2]}${match ? ": " : "- "}${text}`;
+		const size = Buffer.byteLength(line, "utf8");
+		if (!capped && bytes + size + (rows.length > 0 ? 1 : 0) <= 50 * 1024) {
+			rows.push(line);
+			bytes += size + (rows.length > 1 ? 1 : 0);
+		} else capped = true;
 	}
-	if (rows.length === 0) return "No matches found";
-	return matches > limit ? `${rows.join("\n")}\n\n[${limit} matches limit reached. Use limit=${limit * 2} for more, or refine pattern]` : rows.join("\n");
+	if (rows.length === 0) return matches > 0 ? "[50.0KB limit reached]" : "No matches found";
+	const notices: string[] = [];
+	if (matches > limit) notices.push(`${limit} matches limit reached. Use limit=${limit * 2} for more, or refine pattern`);
+	if (capped) notices.push("50.0KB limit reached");
+	if (linesTruncated) notices.push("Some lines truncated to 500 chars. Use read tool to see full lines");
+	return `${rows.join("\n")}${notices.length > 0 ? `\n\n[${notices.join(". ")}]` : ""}`;
 }
 
 /** pi's grep, plus `structuredContent` whose paths resolve against the working directory, and a multiline mode. */
@@ -111,13 +138,16 @@ export function structuredGrep(dir: string): ReturnType<typeof createGrepToolDef
 		outputSchema,
 		async execute(id, input, signal, onUpdate, ctx) {
 			const target = resolve(dir, typeof input.path === "string" ? input.path.replace(/^@/, "") : ".");
-			// pi's grep searches hidden files, so .git's refs and logs crowd out real matches unless the path is inside it.
-			const glob = input.glob ?? (/(^|\/)\.git(\/|$)/.test(target) ? undefined : "!.git");
-			const options = { ...(input as GrepInput), glob };
+			const insideGit = /(^|\/)\.git(\/|$)/.test(target);
+			const glob = typeof input.glob === "string" && input.glob ? input.glob : undefined;
+			const positive = glob && !glob.startsWith("!") ? glob : undefined;
+			const excludeGit = !insideGit;
+			const options = { ...(input as GrepInput), glob: positive ? undefined : glob };
 			if (options.multiline && !existsSync(target)) throw new Error(`Path not found: ${target}`);
-			const result = await (options.multiline
-				? multilineGrep(target, options, signal).then((text) => ({ content: [{ type: "text" as const, text }], details: undefined }))
-				: builtin.execute(id, { ...input, glob }, signal, onUpdate, ctx)
+			const own = Boolean(options.multiline || glob);
+			const result = await (own
+				? ownGrep(target, options, signal, Boolean(options.multiline), excludeGit, positive ? undefined : glob, positive ? globMatcher(positive) : undefined).then((text) => ({ content: [{ type: "text" as const, text }], details: undefined }))
+				: builtin.execute(id, { ...input, glob: excludeGit ? "!.git" : undefined }, signal, onUpdate, ctx)
 			).catch((error: Error) => {
 				throw new Error(errorText(error.message));
 			});

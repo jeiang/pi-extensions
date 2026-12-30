@@ -1,7 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { uptime } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { agentDir } from "../workspace/agent.ts";
 
 /** What a running session tells the others about itself. */
@@ -107,6 +108,42 @@ export function sessions(): Live[] {
 		if (session && !alive(session)) leave(id);
 		return session && alive(session) ? [session] : [];
 	});
+}
+
+/** Running pi processes without a live card, as from a pi that predates live cards or failed to announce. */
+export function strayPiProcesses(): { pid: number; cwd?: string }[] {
+	let listing = "";
+	try {
+		listing = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" });
+	} catch {
+		return [];
+	}
+	const known = new Set(sessions().map((session) => session.pid));
+	const stray: { pid: number; cwd?: string }[] = [];
+	for (const row of listing.split("\n")) {
+		const match = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(row);
+		if (!match) continue;
+		const pid = Number(match[1]);
+		const parent = Number(match[2]);
+		const command = match[3]!;
+		const args = command.split(/\s+/);
+		const exe = args[0] ?? "";
+		const options = args.slice(0, args.includes("--") ? args.indexOf("--") : args.length);
+		const subagent = options.includes("-ne") && (options.includes("--tools") || options.includes("--exclude-tools"));
+		if (pid === process.pid || known.has(pid) || known.has(parent) || subagent || basename(exe) !== "pi") continue;
+		let cwd: string | undefined;
+		try {
+			if (process.platform === "linux") cwd = readlinkSync(`/proc/${pid}/cwd`);
+			else {
+				const found = execFileSync("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], { encoding: "utf8", timeout: 1500 });
+				cwd = found.split("\n").find((line) => line.startsWith("n"))?.slice(1);
+			}
+		} catch {
+			// The cwd is optional; the pid still names the process.
+		}
+		stray.push({ pid, ...(cwd ? { cwd } : {}) });
+	}
+	return stray;
 }
 
 export function post(to: string, mail: Mail) {

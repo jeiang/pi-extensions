@@ -5,7 +5,7 @@ import { CHILD_ENV } from "../workspace/link.ts";
 import { clip, summaryOf } from "../workspace/subagent.ts";
 
 /** A script that only waited this long hands the turn back, as run does with a command. */
-const HAND_BACK_MS = 120_000;
+const HAND_BACK_MS = 30_000;
 /** A call that runs longer than this is work, not a check between two sleeps; a shorter one stays out of the footer. */
 const WORK_MS = 10_000;
 const TICK_MS = 5_000;
@@ -75,7 +75,7 @@ export function trackScripts(pi: ExtensionAPI) {
 			void work.then(done, done);
 			return script;
 		},
-		/** Shows in the footer what a foreground `script` waits on, and calls `handBack`, if given, once it has only waited for two minutes. Returns the function that stops. */
+		/** Shows in the footer what a foreground `script` waits on, and calls `handBack`, if given, once it has only waited for 30 seconds. Returns the function that stops. */
 		watch(id: string, script: Script, ctx: ExtensionContext, handBack?: () => void): () => void {
 			if (!ctx.hasUI) return () => undefined;
 			const status = (text: string | undefined) => ctx.ui.setStatus(`script:${id}`, text);

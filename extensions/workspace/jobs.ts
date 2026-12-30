@@ -19,7 +19,7 @@ export interface JobState {
 
 export interface Task extends JobState {
 	kind: "script" | "subagent" | "github watch" | "handoff" | "triage" | "session";
-	status: "running" | "done" | "failed" | "killed";
+	status: "running" | "done" | "failed" | "killed" | "lost";
 	question?: string;
 	attention?: PromiseWithResolvers<void>;
 	result?: string;

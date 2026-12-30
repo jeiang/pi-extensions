@@ -78,8 +78,9 @@ If what you were given is insufficient to review, return `BLOCKED` naming
 the missing input. After the findings, state what you inspected and what you
 could not verify.
 
-When you are told your budget is used, stop inspecting and give the verdict
-from what you have, naming what you did not reach.
+When you are told your budget is used, stop inspecting. If you have not read every
+file or run every check the goal names, return `BLOCKED` (never `PASS` or
+`CHANGES_REQUIRED`) naming what you did not reach.
 
 ## VERIFY mode
 

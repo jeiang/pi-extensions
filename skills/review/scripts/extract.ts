@@ -58,10 +58,20 @@ const root = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "age
 
 /** pi's transcripts, by the start time in their names; a scratch directory can hold those of trials. */
 function transcripts(dir: string): string[] {
-	return readdirSync(dir, { recursive: true, withFileTypes: true })
-		.filter((entry) => entry.isFile() && !entry.parentPath.slice(dir.length).includes("/scratch") && /^(\d{4}-\d\d-\d\dT[\d-]+Z_.+|session)\.jsonl$/.test(entry.name))
-		.sort((a, b) => a.name.localeCompare(b.name))
-		.map((entry) => join(entry.parentPath, entry.name));
+	const found: string[] = [];
+	const walk = (d: string) => {
+		let entries;
+		try { entries = readdirSync(d, { withFileTypes: true }); } catch { return; }
+		for (const entry of entries) {
+			const path = join(d, entry.name);
+			if (entry.isDirectory()) {
+				if (entry.name === "scratch" || path.slice(dir.length).includes("/scratch")) continue;
+				walk(path);
+			} else if (entry.isFile() && /^(\d{4}-\d\d-\d\dT[\d-]+Z_.+|session)\.jsonl$/.test(entry.name)) found.push(path);
+		}
+	};
+	walk(dir);
+	return found.sort((a, b) => a.localeCompare(b));
 }
 
 const clip = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit)}…[${text.length}]` : text);

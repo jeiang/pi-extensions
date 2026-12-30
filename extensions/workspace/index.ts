@@ -25,7 +25,7 @@ import { trackedJob, trackedJobs } from "./jobs.ts";
 import { readTextTool, structuredFind, structuredLs } from "./listing.ts";
 import { createProject } from "./project.ts";
 import { duration, lastLines, registerShell } from "./shell.ts";
-import { registerSsh } from "./ssh.ts";
+import { NIX_SSHOPTS, registerSsh } from "./ssh.ts";
 import { ASK_ENV, CHILD_ENV, LINK_ENV, registerChildLink } from "./link.ts";
 import { trackedLike } from "./similar.ts";
 import { clip, registerSubagent, summaryOf } from "./subagent.ts";
@@ -108,6 +108,10 @@ export default function (pi: ExtensionAPI) {
 	/** Tools that only read; a mapped path falls back to the main checkout when the worktree has no such file. */
 	const READ_ONLY = new Set(["read", "grep", "find", "ls", "read_text"]);
 	const remapRead = (name: string, path: unknown) => {
+		if (READ_ONLY.has(name) && typeof path === "string") {
+			const raw = path.replace(/^@/, "");
+			if (isAbsolute(raw)) return withNarrowSpaces(resolve(raw)) ?? path;
+		}
 		const mapped = remap(path);
 		if (!READ_ONLY.has(name)) return mapped;
 		const found = mapped === path || !worktree || existsSync(String(mapped)) ? mapped : path;
@@ -150,7 +154,8 @@ export default function (pi: ExtensionAPI) {
 	};
 	const env = async (dir: string, name?: string): Promise<NodeJS.ProcessEnv> => {
 		// A command a subagent runs is not the subagent: a pi it starts must not join the link or take the limits.
-		const { [LINK_ENV]: _link, [ASK_ENV]: _ask, [CHILD_ENV]: _child, ...own } = process.env;
+		const { [LINK_ENV]: _link, [ASK_ENV]: _ask, [CHILD_ENV]: _child, ...rest } = process.env;
+		const own: NodeJS.ProcessEnv = { ...rest, NIX_SSHOPTS: rest.NIX_SSHOPTS ?? NIX_SSHOPTS };
 		const devshell = name === "none" ? undefined : await devshellOf(dir, name);
 		// The directory whose .envrc pi started under keeps what that sets; any other, and none, get the environment without it.
 		const home = own.DIRENV_DIR?.replace(/^-/, "");

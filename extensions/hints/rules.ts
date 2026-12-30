@@ -159,6 +159,8 @@ export interface Hint {
 export interface Context {
 	/** The command runs on this host, where the local file tools do not reach. */
 	host?: string;
+	/** The run() devshell option, so hints stay quiet when the caller passed `none`. */
+	devshell?: string;
 	/** The tools the caller can reach; a rule stays silent when its replacement is not among them. */
 	tools: ReadonlySet<string>;
 }
@@ -337,7 +339,7 @@ export function commandHints(command: string, context: Context): Hint[] {
 	for (const part of segments) {
 		const { prog, args, bare } = part;
 		const [group = "", verb = ""] = args.filter((arg) => !arg.startsWith("-"));
-		if (prog === "nix" && group === "develop" && !host && /(^|\s)(-c|--command)(\s|$)/.test(bare))
+		if (prog === "nix" && group === "develop" && !host && context.devshell !== "none" && /(^|\s)(-c|--command)(\s|$)/.test(bare))
 			covered.add("run() is already inside the directory's devshell, so drop `nix develop -c`; a named shell is run(cmd, { devshell: name })");
 		else if (prog === "nix" && tools.has("nix") && !host && !NIX_ONLY.test(bare) && !(group === "build" && /--impure/.test(bare))) {
 			const action = NIX[`${group} ${verb}`] ?? NIX[group];
