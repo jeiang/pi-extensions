@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import { LspClient } from "./client.ts";
 import type { ServerDef, Timeouts } from "./config.ts";
+import { processTreeRssKb } from "./memory.ts";
 
 /** Waits after the nth consecutive failed start or crash before trying again. */
 const BACKOFF_MS = [0, 5_000, 30_000, 120_000, 600_000];
+/** How often a reused server's process tree is measured against `maxMemoryMb`. */
+const MEMORY_CHECK_MS = 30_000;
 
 export interface Instance {
 	def: ServerDef;
@@ -14,6 +17,7 @@ export interface Instance {
 	retryAt: number;
 	lastError?: string;
 	idle?: NodeJS.Timeout;
+	memoryCheckedAt?: number;
 	warmed?: Promise<void>;
 }
 
@@ -28,8 +32,8 @@ const fingerprint = (def: ServerDef) =>
 		.digest("hex")
 		.slice(0, 8);
 
-/** The running client for a server in a root, started on first use; it stops after `idleMinutes` unused. */
-export async function clientFor(def: ServerDef, root: string, timeouts: Timeouts, idleMinutes: number): Promise<LspClient> {
+/** The running client for a server in a root, started on first use; it stops after `idleMinutes` unused or before a request when its process tree exceeds `maxMemoryMb`. */
+export async function clientFor(def: ServerDef, root: string, timeouts: Timeouts, idleMinutes: number, maxMemoryMb?: number): Promise<LspClient> {
 	const key = `${def.id}\0${root}\0${fingerprint(def)}`;
 	let instance = instances.get(key);
 	if (!instance) {
@@ -40,7 +44,19 @@ export async function clientFor(def: ServerDef, root: string, timeouts: Timeouts
 	if (entry.idle) clearTimeout(entry.idle);
 	entry.idle = setTimeout(() => void stopInstance(key), idleMinutes * 60_000);
 	entry.idle.unref();
-	if (entry.client?.alive) return entry.client;
+	if (entry.client?.alive) {
+		const client = entry.client;
+		if (maxMemoryMb === undefined || client.busy || Date.now() - (entry.memoryCheckedAt ?? 0) < MEMORY_CHECK_MS) return client;
+		entry.memoryCheckedAt = Date.now();
+		const rssKb = await processTreeRssKb(client.pid);
+		if (entry.client !== client || !client.alive) return clientFor(def, root, timeouts, idleMinutes, maxMemoryMb);
+		if (client.busy) return client;
+		if (rssKb !== undefined && rssKb > maxMemoryMb * 1024) {
+			await stopInstance(key);
+			return clientFor(def, root, timeouts, idleMinutes, maxMemoryMb);
+		}
+		return client;
+	}
 	if (entry.starting) return entry.starting;
 	if (Date.now() < entry.retryAt)
 		throw new Error(`${def.id} is unavailable (${entry.lastError ?? "failed"}); retrying in ${Math.ceil((entry.retryAt - Date.now()) / 1000)}s, or /lsp restart`);
@@ -58,6 +74,7 @@ export async function clientFor(def: ServerDef, root: string, timeouts: Timeouts
 		(client) => {
 			entry.client = client;
 			entry.starting = undefined;
+			entry.memoryCheckedAt = Date.now();
 			entry.failures = 0;
 			entry.lastError = undefined;
 			return client;

@@ -38,6 +38,8 @@ export interface LspSettings {
 	enablement: Map<string, boolean>;
 	includeHintDiagnostics: boolean;
 	idleMinutes: number;
+	/** Stop a server before its next use when its process tree exceeds this RSS. */
+	maxMemoryMb: number;
 	/** ast-grep rule files scanned on edited files, reported with the diagnostics. */
 	astGrep?: { command: string; rules: string[] };
 	warnings: string[];
@@ -57,7 +59,7 @@ const SERVER_FIELDS = new Set([
 	"settings",
 	"workspaceRootMarkers",
 ]);
-const TOP_FIELDS = new Set(["servers", "timeouts", "enablement", "includeHintDiagnostics", "idleMinutes", "astGrep"]);
+const TOP_FIELDS = new Set(["servers", "timeouts", "enablement", "includeHintDiagnostics", "idleMinutes", "maxMemoryMb", "astGrep"]);
 
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -126,7 +128,8 @@ export function parseSettings(layers: { scope: string; lsp: unknown }[]): LspSet
 		timeouts: { ...DEFAULT_TIMEOUTS },
 		enablement: new Map(),
 		includeHintDiagnostics: false,
-		idleMinutes: 10,
+		idleMinutes: 5,
+		maxMemoryMb: 1536,
 		warnings: [],
 	};
 	const warn = (message: string) => result.warnings.push(message);
@@ -161,6 +164,10 @@ export function parseSettings(layers: { scope: string; lsp: unknown }[]): LspSet
 		if (lsp.idleMinutes !== undefined) {
 			if (positive(lsp.idleMinutes)) result.idleMinutes = lsp.idleMinutes;
 			else warn(`${scope} lsp.idleMinutes: expected a positive integer`);
+		}
+		if (lsp.maxMemoryMb !== undefined) {
+			if (positive(lsp.maxMemoryMb)) result.maxMemoryMb = lsp.maxMemoryMb;
+			else warn(`${scope} lsp.maxMemoryMb: expected a positive integer`);
 		}
 		if (lsp.astGrep !== undefined) {
 			const raw = lsp.astGrep;

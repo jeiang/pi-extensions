@@ -3,10 +3,11 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { routesFor, type ServerDef } from "../extensions/lsp/config.ts";
+import { parseSettings, routesFor, type ServerDef, type Timeouts } from "../extensions/lsp/config.ts";
+import { parseProcessTable, treeRssKb } from "../extensions/lsp/memory.ts";
 import lsp from "../extensions/lsp/index.ts";
 import { type FileReport, newFindings } from "../extensions/lsp/diagnostics.ts";
-import { stopInstances } from "../extensions/lsp/pool.ts";
+import { clientFor, instances, stopInstances } from "../extensions/lsp/pool.ts";
 import workspace from "../extensions/workspace/index.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
@@ -94,4 +95,53 @@ test("a server gets no route for a file outside its root", () => {
 	assert.equal(routesFor([server], join(project, "pkg", "a.py"), project).length, 1);
 	// A session-scratch file is nobody's project; starting a server for it answered with a timeout.
 	assert.deepEqual(routesFor([server], join(temp(), "smoke.py"), project), []);
+});
+
+test("a process tree's RSS includes descendants and ignores other processes", () => {
+	const table = parseProcessTable(" 1 0 10\n 100 1 100\n 200 100 50\n 300 200 250\n 400 1 999\n");
+	assert.equal(treeRssKb(table, 100), 400);
+	assert.equal(treeRssKb(table, 999), undefined);
+});
+
+test("lsp settings parse maxMemoryMb and idleMinutes", () => {
+	const defaults = parseSettings([]);
+	assert.equal(defaults.maxMemoryMb, 1536);
+	assert.equal(defaults.idleMinutes, 5);
+	const parsed = parseSettings([{ scope: "global", lsp: { maxMemoryMb: 2048, idleMinutes: 2 } }]);
+	assert.equal(parsed.maxMemoryMb, 2048);
+	assert.equal(parsed.idleMinutes, 2);
+	assert.deepEqual(parsed.warnings, []);
+	const bad = parseSettings([{ scope: "global", lsp: { maxMemoryMb: 0 } }]);
+	assert.equal(bad.maxMemoryMb, 1536);
+	assert.ok(bad.warnings[0]?.includes("maxMemoryMb"));
+});
+
+test("a language server over maxMemoryMb restarts before its next request", async () => {
+	const root = temp();
+	const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+	const server: ServerDef = {
+		id: "memory-fake",
+		command: process.execPath,
+		args: [join(import.meta.dirname, "fixtures", "fake-lsp.ts")],
+		env,
+		languages: [{ languageId: "fake", extensions: [".fake"], fileNames: [] }],
+		rootMarkers: [],
+		workspaceRootMarkers: [],
+		requireRootMarker: false,
+		maxConcurrentDiagnostics: 1,
+	};
+	const timeouts: Timeouts = { diagnosticsMs: 8000, initializeMs: 45000, requestMs: 8000, shutdownMs: 5000, workspaceRequestMs: 15000 };
+	try {
+		const first = await clientFor(server, root, timeouts, 10, 1);
+		const firstPid = first.pid;
+		assert.ok(firstPid);
+		const entry = [...instances.values()].find((instance) => instance.def.id === "memory-fake" && instance.root === root);
+		assert.ok(entry);
+		entry.memoryCheckedAt = 0;
+		const second = await clientFor(server, root, timeouts, 10, 1);
+		assert.ok(second.pid);
+		assert.notEqual(second.pid, firstPid);
+	} finally {
+		await stopInstances("memory-fake");
+	}
 });
