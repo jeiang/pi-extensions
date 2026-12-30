@@ -6,7 +6,7 @@ up their leads.
 ## 1. Batches
 
 ```
-bun scripts/leads.ts <SCRATCH>/corpus.jsonl <SCRATCH>/batches
+bun scripts/leads.ts <TMP>/corpus.jsonl <TMP>/batches
 ```
 
 A batch file names the digests of some sessions, and under each what its

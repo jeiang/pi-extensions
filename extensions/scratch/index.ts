@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { type Dir, existsSync, opendirSync } from "node:fs";
+import { type Dir, existsSync, mkdirSync, opendirSync } from "node:fs";
 import { glob, lstat, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,15 +7,21 @@ import { promisify } from "node:util";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const NAME = "scratch";
+const TMP = "tmp";
 const DAY_MS = 24 * 60 * 60_000;
-/** How long a session's scratch directory and its commands' logs outlive its last use. */
-const KEPT_MS = { [NAME]: 7 * DAY_MS, logs: 30 * DAY_MS };
+/** How long a session's scratch and temp directories and its commands' logs outlive its last use. */
+const KEPT_MS = { [NAME]: 7 * DAY_MS, [TMP]: DAY_MS, logs: 30 * DAY_MS };
 /** Directory entries checked for a file before giving up on a huge scratch directory. */
 const MAX_ENTRIES = 2_000;
 
 /** The session's scratch directory: a folder beside its session file, or in the temp directory when the session is not saved. */
 export function scratchDir(file: string | undefined, sessionId: string): string {
 	return file ? join(file.replace(/\.jsonl$/, ""), NAME) : join(tmpdir(), `pi-${NAME}`, sessionId);
+}
+
+/** The session's temp directory for artifacts: a folder beside its session file, or in the temp directory when the session is not saved. */
+export function tmpDir(file: string | undefined, sessionId: string): string {
+	return file ? join(file.replace(/\.jsonl$/, ""), TMP) : join(tmpdir(), `pi-${TMP}`, sessionId);
 }
 
 /** Whether `dir` holds a file, directly or in a subdirectory; stops after `MAX_ENTRIES` entries. */
@@ -61,7 +67,7 @@ async function remove(dir: string): Promise<void> {
 	});
 }
 
-/** Removes the scratch directories and command logs under `sessions` whose session was last used longer ago than they are kept. Its transcript and plans stay. */
+/** Removes the scratch and temp directories and command logs under `sessions` whose session was last used longer ago than they are kept. Its transcript and plans stay. */
 export async function clearScratch(sessions: string): Promise<void> {
 	const places: { place: string; since: number }[] = [];
 	for (const [name, kept] of Object.entries(KEPT_MS))
@@ -81,7 +87,7 @@ export async function clearScratch(sessions: string): Promise<void> {
 	}
 }
 
-/** Reminds a resumed session of the notes it left in its scratch directory, which codemode gives scripts as SCRATCH, and clears those and the command logs of sessions long unused. */
+/** Reminds a resumed session of the notes it left in its scratch directory, gives scripts SCRATCH and TMP, and clears those and the command logs of sessions long unused. */
 export default function (pi: ExtensionAPI) {
 	let cleared = false;
 	// Not at the start: a session taken up again after a week has used its own by the end of a run.
@@ -93,8 +99,11 @@ export default function (pi: ExtensionAPI) {
 
 	// A resumed run cannot remember what it wrote there; name the files once so it reads them instead of repeating the work.
 	pi.on("session_start", (event, ctx) => {
+		const file = ctx.sessionManager.getSessionFile();
+		const id = ctx.sessionManager.getSessionId();
+		mkdirSync(tmpDir(file, id), { recursive: true });
 		if (event.reason !== "resume") return;
-		const dir = scratchDir(ctx.sessionManager.getSessionFile(), ctx.sessionManager.getSessionId());
+		const dir = scratchDir(file, id);
 		if (!scratchHasFiles(dir)) return;
 		pi.sendMessage(
 			{ customType: NAME, content: `[scratch] ${dir} holds files from earlier in this session; list it before repeating work.`, display: true },

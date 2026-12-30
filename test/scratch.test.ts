@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { clearScratch, scratchHasFiles } from "../extensions/scratch/index.ts";
+import { clearScratch, scratchHasFiles, tmpDir } from "../extensions/scratch/index.ts";
 
 const DAY = 24 * 60 * 60;
 const now = Date.now() / 1000;
@@ -51,6 +51,27 @@ test("clearing removes only scratch directories a week out of use, and nothing t
 	assert.deepEqual(readdirSync(dirname(unused)), ["logs"]);
 	assert.ok(existsSync(`${dirname(unused)}.jsonl`));
 	await clearScratch(join(root, "missing"));
+});
+
+test("clearing removes temp directories a day out of use, tied to the session", async () => {
+	const root = mkdtempSync(join(tmpdir(), "scratch-test-"));
+	const old = join(root, "p", "old");
+	const recent = join(root, "p", "recent");
+	const used = join(root, "p", "used");
+	for (const [path, dirDays, transcriptDays] of [[old, 2, 2], [recent, 0.4, 0.4], [used, 2, 0.1]] as const) {
+		const dir = join(path, "tmp", "deep");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "artifact.bin"), "data");
+		writeFileSync(`${path}.jsonl`, "{}");
+		for (const file of [join(dir, "artifact.bin"), dir, join(path, "tmp")]) age(file, dirDays);
+		age(`${path}.jsonl`, transcriptDays);
+	}
+	await clearScratch(root);
+	assert.equal(existsSync(join(old, "tmp")), false);
+	assert.equal(existsSync(join(recent, "tmp", "deep", "artifact.bin")), true);
+	assert.equal(existsSync(join(used, "tmp", "deep", "artifact.bin")), true);
+	assert.equal(tmpDir("/s/abc.jsonl", "id"), "/s/abc/tmp");
+	assert.equal(tmpDir(undefined, "id"), join(tmpdir(), "pi-tmp", "id"));
 });
 
 test("scratchHasFiles finds files in subdirectories and ignores empty or missing directories", () => {

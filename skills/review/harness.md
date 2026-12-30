@@ -42,7 +42,7 @@ pin moved, the earliest day a host could run it. A digest's `Harness` line
 says which commit a session ran.
 
 ```
-bun scripts/report.ts <SCRATCH>/corpus.jsonl --split <deploy date>
+bun scripts/report.ts <TMP>/corpus.jsonl --split <deploy date>
 ```
 
 Run it once per change you want to judge, and read the whole output from the
