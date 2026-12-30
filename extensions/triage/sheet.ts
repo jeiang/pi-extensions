@@ -216,7 +216,7 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 		targets = owners.slice(scroll, scroll + rows);
 		const visible = lines.slice(scroll, scroll + rows);
 		if (rows > 0 && scroll + rows < lines.length) {
-			const remaining = lines.length - scroll - rows;
+			const remaining = lines.length - scroll - rows + 1;
 			visible[visible.length - 1] = theme.fg("dim", `↓ ${remaining} more line${remaining === 1 ? "" : "s"} · space`);
 		}
 		return visible;
@@ -286,7 +286,7 @@ export function sheetView(tui: TUI, theme: Theme, sheet: Sheet, answers: Answers
 		clampScroll(lines.length, rows);
 		const visible = lines.slice(scroll, scroll + rows);
 		if (rows > 0 && scroll + rows < lines.length) {
-			const remaining = lines.length - scroll - rows;
+			const remaining = lines.length - scroll - rows + 1;
 			visible[visible.length - 1] = theme.fg("dim", `↓ ${remaining} more line${remaining === 1 ? "" : "s"} · space`);
 		}
 		return visible;
