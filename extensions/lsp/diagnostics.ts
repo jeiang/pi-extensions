@@ -67,7 +67,7 @@ export function makeService(settings: LspSettings, cwd: string, enabled: (id: st
 		settings,
 		cwd,
 		routes: (path) => routes(path).filter((route) => enabled(route.server.id)),
-		client: (route) => clientFor(route.server, route.root, settings.timeouts, settings.idleMinutes),
+		client: (route) => clientFor(route.server, route.root, settings.timeouts, settings.idleMinutes, settings.maxMemoryMb),
 	};
 }
 

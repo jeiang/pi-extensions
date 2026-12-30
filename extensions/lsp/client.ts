@@ -62,6 +62,7 @@ export class LspClient {
 	private revision = 0;
 	private syncing = new Map<string, Promise<OpenDoc>>();
 	private running = 0;
+	private pending = 0;
 	private queue: (() => void)[] = [];
 	private failed: Promise<never>;
 	private fail!: (error: LspError) => void;
@@ -105,6 +106,14 @@ export class LspClient {
 
 	get alive(): boolean {
 		return !this.failure && !this.closing;
+	}
+
+	get pid(): number | undefined {
+		return this.child.pid;
+	}
+
+	get busy(): boolean {
+		return this.running > 0 || this.pending > 0 || this.syncing.size > 0;
 	}
 
 	private bind() {
@@ -196,6 +205,7 @@ export class LspClient {
 		let timer: NodeJS.Timeout | undefined;
 		const onAbort = () => cancel();
 		options.signal?.addEventListener("abort", onAbort, { once: true });
+		this.pending++;
 		try {
 			return await Promise.race([
 				this.connection.sendRequest<T>(method, params, source.token),
@@ -209,6 +219,7 @@ export class LspClient {
 				this.failed,
 			]);
 		} finally {
+			this.pending--;
 			clearTimeout(timer);
 			options.signal?.removeEventListener("abort", onAbort);
 			source.dispose();
