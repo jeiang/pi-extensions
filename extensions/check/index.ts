@@ -295,6 +295,7 @@ export function createCheck(config: CheckConfig, instructions: string, levels: {
 						`Mode: ${input.findings ? "VERIFY" : "CHANGE"}.`,
 						input.goal && `Goal and constraints:\n${input.goal}`,
 						`Baseline: ${input.base ?? "the merge base of HEAD with the default branch"}. The change is every commit since, plus uncommitted work.`,
+						!input.findings && "Read every file and run every check the goal names; if you cannot reach one, return BLOCKED naming it.",
 						input.evidence && `Validation evidence from the agent:\n${input.evidence}`,
 						input.findings && `Original findings:\n${input.findings}`,
 					]

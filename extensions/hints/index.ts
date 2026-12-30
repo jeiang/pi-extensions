@@ -176,7 +176,7 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		if (event.toolName === "run" && typeof input.command === "string") {
-			if (!UNMOVED.has(ctx.model?.id ?? "")) hints.push(...commandHints(input.command, { host: typeof input.host === "string" ? input.host : undefined, tools: script?.tools ?? callable() }));
+			if (!UNMOVED.has(ctx.model?.id ?? "")) hints.push(...commandHints(input.command, { host: typeof input.host === "string" ? input.host : undefined, devshell: typeof input.devshell === "string" ? input.devshell : undefined, tools: script?.tools ?? callable() }));
 			const result = (event.structuredContent ?? {}) as { exit_code?: number | null; stderr?: string };
 			const why = text(event.content);
 			const missing = missingProgram(result.exit_code ?? Number(/^exit (\d+):/.exec(why)?.[1]), result.stderr ?? why, Boolean(input.host));

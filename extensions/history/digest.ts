@@ -38,16 +38,23 @@ function message(content: Content): string {
 }
 
 interface Card {
-	questions?: { id: string; prompt: string }[];
+	questions?: { id: string; prompt: string; options?: { label: string; description?: string }[] }[];
 	answers?: { id: string; selected?: { label: string }[]; custom?: string }[];
 	unanswered?: boolean;
 }
 
-/** A line per question of a card: the question and what the user picked, or what the agent went on with while they were away. */
+/** A line per question of a card: the full question, options and answer, or what the agent went on with while the user was away. */
 const picks = ({ questions = [], answers = [], unanswered }: Card): string[] =>
 	answers.map(({ id, selected = [], custom }) => {
+		const question = questions.find((candidate) => candidate.id === id);
+		const prompt = masked((question?.prompt ?? id).replace(/\*\*/g, ""));
+		const options = (question?.options ?? []).map(({ label, description }) => masked(`${label}${description ? ` — ${description}` : ""}`));
 		const answer = [...selected.map(({ label }) => label), ...(custom ? [custom] : [])].join("; ");
-		return `**${unanswered ? "Went on without you" : "You picked"}** ${clip(masked((questions.find((question) => question.id === id)?.prompt ?? id).replace(/\*\*/g, "")), 200)} → ${clip(masked(answer || "nothing"), 300)}`;
+		return [
+			`**${unanswered ? "Went on without you" : "You picked"}** ${prompt}`,
+			...(options.length > 0 ? [`Options: ${options.join(" | ")}`] : []),
+			`Answer: ${masked(answer || "nothing")}`,
+		].join("\n  ");
 	});
 
 const CHILDREN = new Map<string, { bytes: number; line: { at: string; text: string } }>();
@@ -93,7 +100,7 @@ export function digestOf({ id, timestamp, cwd, parentSession }: SessionHeader, a
 	const costs = new Map<string, Map<string, number>>();
 	const harness: string[] = [];
 	const branches = new Set<string>();
-	let [name, last] = ["", ""];
+	let [name, last, lastReplyAt, lastChange] = ["", "", "", ""];
 	for (const entry of entries) {
 		const at = entry.timestamp;
 		const spent = attribute(entry);
@@ -110,7 +117,11 @@ export function digestOf({ id, timestamp, cwd, parentSession }: SessionHeader, a
 		else if (entry.type === "custom" && entry.customType === NOTE) {
 			const note = entry.data as Note;
 			if (note.kind === "Harness") harness.push(note.text);
-			else lines.push({ at, text: noted(note) });
+			else {
+				const text = noted(note);
+				lines.push({ at, text });
+				lastChange = text;
+			}
 		} else if (entry.type === "custom_message" && entry.customType === "plan-proposal") {
 			const title = /^#+ (.+)$/m.exec(textOf(entry.content))?.[1] ?? "untitled";
 			lines.push({ at, text: `**Plan** [${masked(title)}](${(entry.details as { file?: string } | undefined)?.file ?? ""})` });
@@ -122,7 +133,11 @@ export function digestOf({ id, timestamp, cwd, parentSession }: SessionHeader, a
 			const text = masked(textOf(entry.message.content));
 			if (!text) continue;
 			if (entry.message.content.some((part) => part.type === "toolCall")) lines.push({ at, text: clip(text, 300) });
-			else lines.push({ at, text: (last = text), heading: "Reply" });
+			else {
+				last = text;
+				lastReplyAt = at;
+				lines.push({ at, text, heading: "Reply" });
+			}
 		} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "questionnaire") lines.push(...picks((entry.message.details ?? {}) as Card).map((text) => ({ at, text })));
 	}
 	const first = lines.find(({ heading }) => heading === "You");
@@ -133,10 +148,16 @@ export function digestOf({ id, timestamp, cwd, parentSession }: SessionHeader, a
 	const [from, to] = [lines[0]!.at, lines.at(-1)!.at];
 	const title = masked(name) || clip(first.text, 60);
 	const repository = repositoryOf(cwd);
+	const cutOff = lastReplyAt !== "" && lines.some(({ at }) => at > lastReplyAt);
+	const outcomeText = cutOff
+		? `Cut off before a final reply after ${time(lastReplyAt)}${lastChange ? `; last change: ${lastChange}` : ""}`
+		: last
+			? outcome(last)
+			: "";
 	const head: Head = {
 		Repository: `${repository}, ${cwd}`,
 		When: `${date(from)} ${time(from)} to ${date(to) === date(from) ? "" : `${date(to)} `}${time(to)}`,
-		...(last ? { Outcome: outcome(last) } : {}),
+		...(outcomeText ? { Outcome: outcomeText } : {}),
 		"Cost at list price": [...costs].map(([day, models]) => `${day} ${[...models].filter(([, cost]) => cost >= 0.005).sort(([, a], [, b]) => b - a).map(([model, cost]) => `${model} $${cost.toFixed(2)}`).join(", ") || "nothing"}`).join("; "),
 		...(harness.length > 0 ? { Harness: harness.join(", then ") } : {}),
 		...(branches.size > 0 ? { Branches: [...branches].join(", ") } : {}),

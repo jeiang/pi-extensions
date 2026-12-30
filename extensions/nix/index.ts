@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { type AgentToolResult, type ExtensionAPI, keyHint } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
@@ -10,6 +10,7 @@ import { sessionDir } from "../workspace/cwd.ts";
 import { nearest } from "../workspace/distance.ts";
 import { watchNix } from "../workspace/nixwatch.ts";
 import { readableJson } from "../workspace/readable.ts";
+import { NIX_SSHOPTS } from "../workspace/ssh.ts";
 
 const SEARCH_API = "https://search.nixos.org/backend";
 // The public credentials search.nixos.org's own frontend sends.
@@ -139,7 +140,7 @@ function nix(args: string[], cwd: string, signal: AbortSignal | undefined, env?:
 	return new Promise((done) => {
 		// pi may be started outside a nix shell, so a missing nix on PATH falls back to the usual install paths.
 		const attempt = (bin: string, retry: boolean) => {
-			execFile(bin, args, { cwd, env: { ...process.env, ...env }, maxBuffer: 256 * 1024 * 1024, signal }, (error, stdout, stderr) => {
+			execFile(bin, args, { cwd, env: { ...process.env, NIX_SSHOPTS: process.env.NIX_SSHOPTS ?? NIX_SSHOPTS, ...env }, maxBuffer: 256 * 1024 * 1024, signal }, (error, stdout, stderr) => {
 				if (retry && (error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
 					const found = NIX_PATHS.find((path) => existsSync(path));
 					if (found) return attempt(found, false);
@@ -225,9 +226,14 @@ async function heavyOf(drvs: string[], cwd: string, signal: AbortSignal | undefi
 	return [...heavy];
 }
 
-/** `alda` → its system toplevel; `.#x` and `nixpkgs#x` stay as they are; any other installable gets `<flake>#`. */
+/** `alda` → its system toplevel; `.#x` is anchored to `flake`, `nixpkgs#x` stays as it is; any other installable gets `<flake>#`. */
 async function installableOf(output: string, flake: string, cwd: string, signal: AbortSignal | undefined): Promise<string> {
 	if (!output.trim()) throw new Error("An empty output would mean the flake's default package; name the output.");
+	if (output.startsWith(".#")) return flake === "." ? output : `${flake}${output.slice(1)}`;
+	if (isAbsolute(output) && existsSync(output)) {
+		const real = realpathSync(output);
+		if (real.startsWith("/nix/store/")) return real;
+	}
 	if (output.includes("#") || output.startsWith("/nix/store/")) return output;
 	if (/^[\w-]+$/.test(output)) {
 		const kind = await kindOf(output, flake, cwd, signal);

@@ -708,19 +708,21 @@ test("an absolute cwd runs where it names, not in the worktree", async () => {
 	assert.ok((toolResults(s).at(-1) ?? "").split("\n").includes(dir));
 });
 
-test("a read-only path falls back to the main checkout only when the worktree lacks it", async () => {
+test("an absolute read names the main checkout while a relative read names the worktree", async () => {
 	const dir = repo();
 	writeFileSync(join(dir, "main-only.txt"), "main\n");
 	const { session: s } = await session(dir, [
 		{ tool: "worktree", args: { action: "create", name: "read-main" } },
 		{ tool: "write", args: { path: "README", content: "worktree\n" } },
+		{ tool: "read", args: { path: "README" } },
 		{ tool: "read", args: { path: join(dir, "README") } },
 		{ tool: "read", args: { path: join(dir, "main-only.txt") } },
 	]);
 	await s.prompt("read");
 	s.dispose();
-	const [mapped, fallback] = toolResults(s).slice(-2);
-	assert.match(mapped ?? "", /worktree/);
+	const [relative, absolute, fallback] = toolResults(s).slice(-3);
+	assert.match(relative ?? "", /worktree/);
+	assert.match(absolute ?? "", /hi/);
 	assert.match(fallback ?? "", /main/);
 });
 

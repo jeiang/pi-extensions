@@ -114,6 +114,8 @@ export default function (pi: ExtensionAPI) {
 		baselines.delete(event.toolCallId);
 		const baseline = await pending;
 		if (event.isError) return;
+		// A patch that left a syntax error already says so; diagnostics of intermediate patch states would mislead.
+		if (event.toolName === "edit" && event.content.some((part) => part.type === "text" && /This edit introduced a syntax error/.test(part.text))) return;
 		const service = serviceFor(ctx);
 		const deadline = Date.now() + BUDGET_MS;
 		const paths = [...baseline.texts.keys()].filter((path) => existsSync(path));

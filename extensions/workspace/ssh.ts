@@ -16,6 +16,8 @@ const REFUSED = new Set(["proxycommand", "localcommand", "permitlocalcommand", "
 const SESSIONS = 5;
 const HOST = /^[A-Za-z0-9_.@:[\]-]+$/;
 const OPTION = /^[A-Za-z][A-Za-z0-9]*$/;
+/** Keepalives for nix's own ssh connections, as for the shared masters. */
+export const NIX_SSHOPTS = "-o ServerAliveInterval=15 -o ServerAliveCountMax=3";
 
 type SshParams = { options?: Record<string, string | number | boolean>; identity?: string; port?: number; agent_forward?: boolean; fresh?: boolean };
 export const freshParam = Type.Optional(Type.Boolean({ description: "Replace the shared connection to the host with a new one first, as after its reboot." }));

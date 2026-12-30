@@ -141,3 +141,20 @@ test("grep's structured result follows pi's grep output", async () => {
 	});
 	assert.deepEqual(parseGrep("No matches found"), { lines: [], files: [] });
 });
+
+test("grep with a positive glob respects gitignore and caps long lines", async () => {
+	const dir = temp();
+	writeFileSync(join(dir, ".gitignore"), "ignored.ts\n");
+	mkdirSync(join(dir, ".git"));
+	writeFileSync(join(dir, ".git", "hidden.ts"), "needle\n");
+	writeFileSync(join(dir, "ignored.ts"), "needle\n");
+	writeFileSync(join(dir, "seen.ts"), `${"x".repeat(700)}needle\n`);
+	const tool = structuredGrep(dir);
+	const result = await tool.execute("id", { pattern: "needle", path: ".", glob: "*.ts" }, undefined, undefined, { cwd: dir } as never);
+	const text = (result.content as { type: string; text?: string }[]).map((part) => part.text ?? "").join("");
+	assert.match(text, /seen\.ts:1:/);
+	assert.ok(!text.includes("ignored.ts"));
+	assert.ok(!text.includes(".git/"));
+	assert.match(text, /\.\.\. \[truncated\]/);
+	assert.ok(text.length < 1000);
+});

@@ -14,7 +14,7 @@ import { duration } from "../workspace/shell.ts";
 import { clip } from "../workspace/subagent.ts";
 import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
 import { type Claim, claimOf, claims, heldBy, type Party, release, take, withdraw } from "./claims.ts";
-import { announce, collect, leave, type Live, type Mail, post, sessionOf, sessions } from "./live.ts";
+import { announce, collect, leave, type Live, type Mail, post, sessionOf, sessions, strayPiProcesses } from "./live.ts";
 import { HERE, machineOf, machinesOf, nextUpgrade, RECENT_MS, restartsOf, useOf, usersOf } from "./machines.ts";
 
 const NAME = "sessions";
@@ -431,7 +431,12 @@ export default function (pi: ExtensionAPI) {
 			switch (input.op) {
 				case "list": {
 					const others = sessions().filter((session) => session.id !== id);
-					return say(others.length > 0 ? others.map(line).join("\n\n") : "No other session is running.");
+					const stray = strayPiProcesses();
+					const parts = [
+						...(others.length > 0 ? [others.map(line).join("\n\n")] : []),
+						...(stray.length > 0 ? [`Pi processes without a live card (older pi or failed to announce; check them before removing worktrees):\n${stray.map(({ pid, cwd }) => `- pid ${pid}${cwd ? ` in ${cwd}` : ""}`).join("\n")}`] : []),
+					];
+					return say(parts.length > 0 ? parts.join("\n\n") : "No other session is running.");
 				}
 				case "send": {
 					const text = written("message", input.message);
@@ -472,7 +477,7 @@ export default function (pi: ExtensionAPI) {
 					const claim = take(wanted, party);
 					if (claim.holder.id === id) {
 						showClaims(ctx);
-						if (kind === "quiet") return say([`Other sessions' new commands on ${machine} wait for up to ${duration(QUIET_MS)}, or until you release this. What runs already goes on, so check the load first.`, usersNote].filter(Boolean).join("\n"));
+						if (kind === "quiet") return say([`Other sessions' new commands on ${machine} wait for up to ${duration(QUIET_MS)}, or until you release this. What runs already goes on, so check the load first; stop or pause your workload there before you reply, and release with the result when done.`, usersNote].filter(Boolean).join("\n"));
 						const others = claim.others.map((other) => `- ${title(other)}: ${other.change}`);
 						// Another session can have picked another name for the same thing.
 						const elsewhere = claims().filter(({ holder }) => holder.id !== id).map(({ name, holder }) => `${name} (${holder.name})`);

@@ -24,11 +24,17 @@ function remaining(ctx: ExtensionContext): string | undefined {
 		const [branch, ...changes] = gitSummary(dir).split("\n");
 		parts.push(`You work in the worktree ${dir}, on ${branch}${changes.length > 0 ? ` with ${changes.length} uncommitted change${changes.length === 1 ? "" : "s"}` : ""}.`);
 	}
-	const jobs = trackedJobs(id).filter((job) => job.background && job.status === "running");
-	if (jobs.length > 0)
-		parts.push(`Running in the background; you are woken when one ends:\n${jobs.map((job) => `- ${job.id} (${job.kind}, ${duration(Date.now() - job.started)}) ${clip(job.label, 160)}`).join("\n")}`);
+	const jobs = trackedJobs(id).filter((job) => job.background && (job.status === "running" || job.status === "lost"));
+	if (jobs.length > 0) {
+		const running = jobs.filter((job) => job.status === "running");
+		const lost = jobs.filter((job) => job.status === "lost");
+		if (running.length > 0)
+			parts.push(`Running in the background; you are woken when one ends:\n${running.map((job) => `- ${job.id} (${job.kind}, ${duration(Date.now() - job.started)}) ${clip(job.label, 160)}`).join("\n")}`);
+		if (lost.length > 0)
+			parts.push(`Lost when the previous pi process ended; they are not running and need checking by hand:\n${lost.map((job) => `- ${job.id} (${job.kind}) ${clip(job.label, 160)}`).join("\n")}`);
+	}
 	const held = [...heldBy(id).map(({ name }) => name), ...Object.keys(sessionOf(id)?.holds ?? {}).map((machine) => `use:${machine}`)];
-	if (held.length > 0) parts.push(`This session holds ${held.join(", ")}; sessions({ op: "release" }) ends that with the result.`);
+	if (held.length > 0) parts.push(`This session holds ${held.join(", ")}; sessions({ op: "release", claim: ${JSON.stringify(held[0])}, result: "…" }) ends that with the result.`);
 	const open = openSteps(todoFile(session.getBranch(), file, id));
 	if (open) parts.push(open);
 	const scratch = scratchDir(file, id);

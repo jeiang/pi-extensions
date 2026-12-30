@@ -25,6 +25,13 @@ Other sessions of the user may work on the same hosts. Before you deploy to
 one or restart it, claim it with `sessions` (`deploy:<host>`), and release
 the claim with the result. While work you started on one runs on after your
 command, hold the host (`use:<host>`), so that no other session restarts it.
+Do not build, deploy, or stage on a machine another session holds (`use:`,
+`quiet:`, or `deploy:`) until it releases it or the user names it. On a
+`quiet:<host>` claim, stop or pause your workload there before you reply.
+
+Name every file you create, rename, or delete outside the working tree,
+including host files, in your report, or clean it up and say so. Name any
+manually dispatched CI run or workflow used to verify a change.
 
 ## Smallest complete change
 
@@ -60,8 +67,15 @@ authentication, data loss or corruption, parsing of untrusted input, and
 public contracts. Everything else gets no new test; tests carry
 maintenance cost. Never test wiring, echoes, or defaults.
 
+When the same check or process poll fails the same way twice, stop rerunning
+it unchanged: change approach, or report the obstruction and what you found.
+An unanswered or refused guarded call is final for that request: do not retry
+it through another tool, shell, or route.
+
 Validate with the repository's checks. Report what passed, failed, or could
-not run; never call an untested result validated.
+not run; never call an untested result validated. An incomplete independent
+review (budget exhausted, named parts unread) is not a passed review: rerun it
+or ask the user instead of substituting your own tests.
 
 ## Commits
 

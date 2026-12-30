@@ -24,9 +24,9 @@ export default function (pi: ExtensionAPI) {
 		name: NAME,
 		label: "Mac apps",
 		exposure: "deferred",
-		namespace: { name: NAME, description: "See and operate the user's Mac apps by their buttons, menus, and fields, in the background, instead of scripting them with osascript. The user is asked before the first use in a session." },
+		namespace: { name: NAME, description: "See and operate the user's Mac apps by their buttons, menus, and fields, in the background, instead of scripting them with osascript. The user is asked before the first use in a session. cua-driver quirks: click a numbered row rather than by name (name matching can pick a longer label), and background Chromium/Helium address-bar entry does not work." },
 		description:
-			"Connect this session to cua-driver, which sees and operates the user's Mac apps in the background; the user is asked first. From the next script on there is tools.mcp__mac__apps, which lists, chooses, or launches an app, and tools.mcp__mac__computer, which shows its window with numbered controls and acts on them. Operate only the app the task is about, keep it in the background, stay out of password and payment windows, and tell the user what you changed in it.",
+			"Connect this session to cua-driver, which sees and operates the user's Mac apps in the background; the user is asked first. From the next script on there is tools.mcp__mac__apps, which lists, chooses, or launches an app, and tools.mcp__mac__computer, which shows its window with numbered controls and acts on them. Operate only the app the task is about, keep it in the background, stay out of password and payment windows, and tell the user what you changed in it. Prefer clicking the numbered row over matching a name, and expect background Chromium/Helium URL entry to fail.",
 		parameters: Type.Object({}),
 		async execute(_id, _input, signal) {
 			const command = driver();

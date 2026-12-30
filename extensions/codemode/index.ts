@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { readableArgs, readableJson } from "../workspace/readable.ts";
 import { inBackground, registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
 import { scratchDir } from "../scratch/index.ts";
 import { sessionDir } from "../workspace/cwd.ts";
-import { onCompletion, runScript, trackJob, workerStatus } from "../workspace/jobs.ts";
+import { onCompletion, registerJob, runScript, trackJob, trackedJobs, workerStatus, type Task } from "../workspace/jobs.ts";
 import { HELPER_NAMES } from "./names.ts";
 import { doing, type Script, trackScripts } from "./waiting.ts";
 import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
@@ -16,7 +17,7 @@ const DEFAULT_TIMEOUT_MS = 15 * 60_000;
 /** The deadline of a script that waits or runs in the background: past pr_watch's hour, so the wait's own timeout returns its result before the script dies. */
 const WAIT_TIMEOUT_MS = 65 * 60_000;
 /** pi's default of two workers lets background scripts that wait on long jobs starve the foreground. */
-const WORKERS = "4";
+const WORKERS = "5";
 /** A call that waits on CI, a job, or a child. */
 const WAITS = /\b(pr_watch|run_watch)\b|\bgithub\.ship\b|\bop:\s*["']ship["']|\.wait\(|["']wait["']|\btools\.subagent\b|\buntil:\s*["']exit["']/;
 
@@ -34,7 +35,7 @@ function prelude(spill: string, scratch: string): string {
 		"const sleep = (seconds) => tools.sleep({ seconds });",
 		"const poll = async (fn, { every = 15, timeout = 600 } = {}) => { const end = Date.now() + timeout * 1000; const expired = new Error(`poll timed out after ${timeout}s`); const token = `poll:${Date.now()}:${Math.random().toString(36).slice(2)}`; let stopped = false; const deadline = (async () => { while (!stopped && Date.now() < end) await tools.sleep({ seconds: Math.min(300, Math.ceil((end - Date.now()) / 1000)), token }); return expired; })(); try { for (;;) { const v = await Promise.race([fn(), deadline]); if (v === expired) throw expired; if (v) return v; if (Date.now() + every * 1000 > end) throw expired; await sleep(every); } } finally { stopped = true; await tools.sleep({ cancel: token }).catch(() => {}); await deadline.catch(() => {}); } };",
 		"const mapLimit = async (items, n, fn) => { const out = new Array(items.length); let next = 0; await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); } })); return out; };",
-		"const fs = { text: async (path) => (tools.read_text ? (await tools.read_text({ path })).text : String(await tools.read({ path }))), rows: async (path, from = 1, count = 200) => String(await tools.read({ path, ranges: [{ start: from, end: from + count - 1 }] })), write: \"write\" in tools ? async (path, content) => await tools.write({ path, content }) : async () => { throw new Error(\"This child is read-only: fs.write is unavailable.\"); }, outline: async (path) => String(await tools.read({ path, outline: true })), glob: async (pattern) => (await tools.find({ pattern })).paths, ls: async (path = '.') => (await tools.ls({ path })).entries };",
+		"const fs = { text: async (path) => (tools.read_text ? (await tools.read_text({ path })).text : String(await tools.read({ path }))), rows: async (path, from = 1, count = 200) => String(await tools.read({ path, ranges: [{ start: from, end: from + count - 1 }] })), write: \"write\" in tools ? async (path, content) => await tools.write({ path, content }) : async () => { throw new Error(\"This child is read-only: fs.write is unavailable.\"); }, outline: async (path) => String(await tools.read({ path, outline: true })), glob: async (pattern) => (await tools.find({ pattern })).paths, ls: async (path = '.') => { const r = await tools.ls({ path }); if (r && r.notice) throw new Error(\"fs.ls(\" + path + \") was cut: \" + r.notice + \". List a narrower directory or use tools.find({ path, pattern: '*' }).paths.\"); return r.entries; } };",
 		"const lines = (text) => String(text).replace(/\\n$/, '').split('\\n');",
 		"const page = (text, from = 1, count = 200) => { const rows = lines(text); const start = Math.max(0, from - 1); const shown = rows.slice(start, start + count).join('\\n'); return rows.length > start + count ? `${shown}\\n[${rows.length - start - count} more lines]` : shown; };",
 		"const count = (items, key = (x) => x) => { const m = new Map(); for (const x of items) { const k = key(x); m.set(k, (m.get(k) ?? 0) + 1); } return [...m].sort((a, b) => b[1] - a[1]); };",
@@ -49,7 +50,7 @@ function prelude(spill: string, scratch: string): string {
 		"if (!SPILL) throw new Error(`${key} is ${text.length} characters and this session is unsaved, so put() has nowhere to spill it. Keep it under 65536 characters or save the session.`);",
 		"if (!('write' in tools)) throw new Error(`${key} is ${text.length} characters and this child is read-only, so put() cannot spill it to a file. Keep it in variables or return only what you need.`);",
 		"const path = `${SPILL}/" + randomUUID() + "-${next++}.json`; await tools.write({ path, content: text });",
-		"try { store(key, { spill: path }); } catch (error) { if (!String(error?.message).startsWith('store is full')) throw error; throw new Error('No room for the spill reference. Free keys with await put(key, undefined), then retry.'); }",
+		"try { store(key, { spill: path }); } catch (error) { if (!String(error?.message).startsWith('store is full')) throw error; throw new Error('No room for the spill reference. The store holds at most 1048576 characters of JSON in all keys (262144 per value). Free keys with await put(key, undefined), then retry.'); }",
 		"return path; })(0);",
 		"const get = async (key) => { const v = load(key); return v && typeof v === 'object' && SPILL && typeof v.spill === 'string' && v.spill.startsWith(SPILL + '/') && Object.keys(v).length === 1 ? JSON.parse(await fs.text(v.spill)) : v; };",
 	].join(" ");
@@ -61,14 +62,14 @@ function helpers(callable: string[]): string {
 	return `Helpers defined in every script:
 - run(cmd, opts) → { output, stderr, exit_code, status, log, truncated, wall_time_seconds }, even on nonzero exit. check: true rejects on failure, and when the command still runs at the end of the wait. Chain .json(), .jsonErr(), .text() or .lines(). Options include cwd, host, timeout (seconds), tail and stdin. tools.run takes { command, ...opts }.
 - A command still running after wait_seconds (default 120), on a wait_on match, after idle_seconds without output, or at once with background: true returns a handle { job, status: "running", output }; until: "exit" waits for the end however long it takes. handle.wait({ wait_on, wait_seconds, idle_seconds, until }), read(), write(text) (start it with interactive: true), kill(). tools.job reaches the same jobs, background subagents, and scripts; you are woken when one exits. tools.transfer copies files to or from a host.
-- fs, each awaited: text(path) → raw file text; rows(path, from = 1, count = 200) → numbered window; outline(path) → a code file's declarations with their line numbers, bodies left out: start there with a long file, then rows() for the parts you need;${callable.includes("write") ? " write(path, content);" : ""} glob(pattern); ls(path) → names.
+- fs, each awaited: text(path) → raw file text; rows(path, from = 1, count = 200) → numbered window; outline(path) → a code file's declarations with their line numbers, bodies left out: start there with a long file, then rows() for the parts you need;${callable.includes("write") ? " write(path, content);" : ""} glob(pattern); ls(path) → names; throws if the listing was cut (use find or a narrower directory).
 - Text: lines(text) · page(text, from, count) · count(items, key?) → sorted [value, n] · unique · sum · median · p95.
-- Fresh scope each script. Use await put(key, value) / await get(key) for JSON across scripts. ${callable.includes("write") ? "Large values spill automatically in saved sessions." : "Large values over 64 KiB cannot spill in this read-only child; keep them in variables."} Failed scripts commit nothing to this store. await put(key, undefined) deletes a key.${callable.includes("write") ? "\n- SCRATCH: the path of this session's own directory, for notes and data that must outlive the context: facts from a large codebase, a corpus to analyze, work for a later agent. It is outside the working tree, so nothing in it reaches a commit, and it is deleted a week after the session's last use." : ""}
+- Fresh scope each script. Use await put(key, value) / await get(key) for JSON across scripts. ${callable.includes("write") ? "Large values spill automatically in saved sessions." : "Large values over 64 KiB cannot spill in this read-only child; keep them in variables."} Failed scripts commit nothing to this store. await put(key, undefined) deletes a key. The store holds at most 1048576 characters of JSON in all keys (262144 per value).${callable.includes("write") ? "\n- SCRATCH: the path of this session's own directory, for notes and data that must outlive the context: facts from a large codebase, a corpus to analyze, work for a later agent. It is outside the working tree, so nothing in it reaches a commit, and it is deleted a week after the session's last use." : ""}
 - tools.<tool>.<op>(args) calls a tool that takes an op or action: tools.github.pr_view({ pr: "12" }) is tools.github({ op: "pr_view", pr: "12" }).
 - settle(promises) → successful values unchanged; rejected calls become {ok:false, error}, whose output, text, and lines read as empty and stderr as the error. Check exit_code or status for operational failures. mapLimit(items, n, fn). sleep(s). poll(fn, { every = 15, timeout = 600 }).
 - The sandbox declares ${HELPER_NAMES.slice(0, -1).join(", ")}, and ${HELPER_NAMES.at(-1)}: never declare a variable with one of those names, or a destructuring like [data, tools] fails with "tools is not initialized".
-A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it runs in the background or calls github.ship, pr_watch, run_watch, a job wait, a run until exit, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`.
-A line \`// @background\` at the top, before or after the options, runs the whole script in the background: the call returns at once and you are woken with its output. A script without its own \`timeout_ms\` that has only waited for two minutes (sleep, job waits, a run until exit, CI watches, a subagent) moves there by itself. One of ${workerStatus().limit} workers is reserved for foreground work; excess background scripts are refused. For CI use the watch’s background: true instead.
+A script with no \`timeout_ms\` is killed at ${DEFAULT_TIMEOUT_MS / 60_000} minutes, or at ${WAIT_TIMEOUT_MS / 60_000} when it runs in the background or calls github.ship, pr_watch, run_watch, a job wait, a run until exit, or a subagent; set another on the first line with \`// @options: {"timeout_ms": N}\`. A deadline counts wall-clock time, including waiting for a worker and Mac sleep; Wall time counts active time.
+A line \`// @background\` at the top, before or after the options, runs the whole script in the background: the call returns at once and you are woken with its output. A script without its own \`timeout_ms\` that has only waited for 30 seconds (sleep, job waits, a run until exit, CI watches, a subagent) moves there by itself. One of ${workerStatus().limit} workers is reserved for foreground work; excess background scripts are refused. For CI use the watch’s background: true instead.
 
 The script is the program; a command runs one external program:
 - One program per run(). Independent commands go in separate calls under settle(), so each keeps its own exit code and output and one failure does not hide the rest.
@@ -158,6 +159,35 @@ function spillDir(ctx: { sessionManager: { getSessionFile(): string | undefined 
 	return file ? `${file.replace(/\.jsonl$/, "")}/spill` : "";
 }
 
+interface KeptScript {
+	id: string;
+	label: string;
+	cwd: string;
+	started: number;
+}
+
+const keptScriptsFile = (file: string | undefined) => (file ? `${file.replace(/\.jsonl$/, "")}/logs/background-scripts.json` : undefined);
+
+function readKeptScripts(file: string | undefined): KeptScript[] {
+	if (!file) return [];
+	try {
+		return JSON.parse(readFileSync(file, "utf8")) as KeptScript[];
+	} catch {
+		return [];
+	}
+}
+
+function writeKeptScripts(file: string | undefined, kept: KeptScript[]) {
+	if (!file) return;
+	try {
+		if (kept.length === 0 && !existsSync(file)) return;
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, JSON.stringify(kept));
+	} catch {
+		// Losing the marker only loses the notice after a restart.
+	}
+}
+
 /** Script output with each JSON item, between the `==> text N/M <==` headers, shown as a tree. */
 export function readableOutput(text: string): string {
 	return text
@@ -217,6 +247,14 @@ export default function (pi: ExtensionAPI) {
 		execute: async (id, params: { code: string }, signal, onUpdate, ctx) => {
 			const owner = ctx.sessionManager.getSessionId();
 			const { code, background, removed } = scriptHead(params.code);
+			const beforeJobs = new Set(trackedJobs(owner).filter((job) => job.status === "running").map((job) => job.id));
+			const noteLeft = (result: Awaited<ReturnType<typeof original.execute>>) => {
+				if (!result.isError) return result;
+				const left = trackedJobs(owner).filter((job) => job.id !== id && job.status === "running" && !beforeJobs.has(job.id));
+				if (left.length === 0) return result;
+				const names = left.map((job) => `${job.id} (${job.label})`).join(", ");
+				return { ...result, content: [...result.content, { type: "text" as const, text: `Still running after this failed script: ${names}. Use job.status or tools.job({ action: "kill", job: "${left[0]!.id}" }) to stop them.` }] };
+			};
 			// A script that returns a read image part would inline its base64 into the result; the note keeps the tokens for the work.
 			const shown = (result: Awaited<ReturnType<typeof original.execute>>) => result.content.map((part) => (part.type === "text" ? { ...part, text: elideImages(result.isError ? countCalls(ownLines(part.text, code, removed)) : part.text) } : part));
 			const outputOf = (result: Awaited<ReturnType<typeof original.execute>>) => shown(result).map((part) => (part.type === "text" ? part.text : "")).join("");
@@ -225,6 +263,13 @@ export default function (pi: ExtensionAPI) {
 				const job = trackJob(owner, id, "script", `script: ${doing(script)}`, cwd, running.then((result) => ({ text: outputOf(result), failed: Boolean(result.isError) })), kill);
 				job.started = script.started;
 				script.job = job;
+				const marker = keptScriptsFile(ctx.sessionManager.getSessionFile());
+				if (marker) {
+					writeKeptScripts(marker, [...readKeptScripts(marker).filter((entry) => entry.id !== id), { id, label: job.label, cwd, started: job.started }]);
+					void job.done.then(() => {
+						if (!shutdown.signal.aborted) writeKeptScripts(marker, readKeptScripts(marker).filter((entry) => entry.id !== id));
+					});
+				}
 				onCompletion(job, () => {
 					if (!shutdown.signal.aborted) sendWake(pi, "codemode-background", `Background script ${id} ${job.status === "done" ? "finished" : "failed"}:\n${job.result}`, { error: job.status !== "done" });
 				});
@@ -240,9 +285,9 @@ export default function (pi: ExtensionAPI) {
 				let unwatch: (() => void) | undefined;
 				let waited: string | undefined;
 				const outcome = await untilInterrupt(id, signal, (own, attached, detach) => {
-					const running = runScript(false, async () => original.execute(id, { code: withPrelude(code, spill, methods, scratch) }, AbortSignal.any([own, interrupted.signal, shutdown.signal]), (update) => {
+					const running = runScript(false, async () => noteLeft(await original.execute(id, { code: withPrelude(code, spill, methods, scratch) }, AbortSignal.any([own, interrupted.signal, shutdown.signal]), (update) => {
 						if (attached()) onUpdate?.(update);
-					}, ctx));
+					}, ctx)));
 					const tracked = scripts.track(id, running);
 					script = tracked;
 					// A script that sets its own deadline means to wait that long.
@@ -256,13 +301,13 @@ export default function (pi: ExtensionAPI) {
 				if ("value" in outcome) return { ...outcome.value, content: shown(outcome.value) };
 				report(outcome.background, script!, () => interrupted.abort());
 				const why = waited
-					? `Script ${id} has only waited for two minutes, now on ${waited}. It moved to the background and carries on; you are woken with its result. Do work that does not depend on it, or say what you are waiting for and end your turn. Do not poll it or start it again.`
+					? `Script ${id} has only waited for 30 seconds, now on ${waited}. It moved to the background and carries on; you are woken with its result. Do work that does not depend on it, or say what you are waiting for and end your turn. Do not poll it or start it again.`
 					: `The user interrupted; script ${id} moved to the background and you are woken with its result.`;
 				return { content: [{ type: "text", text: why }], details: undefined, structuredContent: { job: id, status: "running" } };
 			}
 			// A background script outlives its tool call, so only session shutdown or a job kill cancels it.
 			const own = new AbortController();
-			const script = runScript(true, async () => original.execute(id, { code: withPrelude(code, spill, methods, scratch, true) }, AbortSignal.any([own.signal, shutdown.signal]), undefined, ctx));
+			const script = runScript(true, async () => noteLeft(await original.execute(id, { code: withPrelude(code, spill, methods, scratch, true) }, AbortSignal.any([own.signal, shutdown.signal]), undefined, ctx)));
 			inBackground(id, script);
 			report(script, scripts.track(id, script), () => own.abort());
 			return { content: [{ type: "text", text: `Started script ${id} in the background; you are woken with its result, or job waits on it as ${id}.` }], details: undefined, structuredContent: { job: id, status: "running" } };
@@ -270,6 +315,18 @@ export default function (pi: ExtensionAPI) {
 	});
 	const shutdown = new AbortController();
 	pi.on("session_shutdown", () => shutdown.abort());
+	pi.on("session_start", (_event, ctx) => {
+		const owner = ctx.sessionManager.getSessionId();
+		const file = keptScriptsFile(ctx.sessionManager.getSessionFile());
+		if (!file || !existsSync(file)) return;
+		const kept = readKeptScripts(file);
+		writeKeptScripts(file, []);
+		for (const record of kept) {
+			if (trackedJobs(owner).some((job) => job.id === record.id)) continue;
+			const job: Task = { owner, id: record.id, kind: "script", label: record.label, cwd: record.cwd, started: record.started, ended: Date.now(), status: "lost", done: Promise.resolve(), background: true, claimed: true, result: "Lost when the previous pi process ended." };
+			registerJob(job);
+		}
+	});
 	// Anthropic's OAuth path shows past calls as Claude Code names (read as Read) but maps a reply back only onto declared tools, and "only" mode declares no direct tool.
 	pi.on("message_end", (event) => {
 		if (event.message.role !== "assistant") return;

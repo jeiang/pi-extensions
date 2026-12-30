@@ -21,6 +21,7 @@ import {
 	replay,
 } from "./protocol.ts";
 import { CHILD_ENV } from "../workspace/link.ts";
+import { scratchDir } from "../scratch/index.ts";
 
 /** An idle session with more context than this is compacted while its cache lives, so that coming back does not write all of it again. */
 const IDLE_TOKENS = 250_000;
@@ -60,10 +61,16 @@ function compactionModel(ctx: ExtensionContext, entries: SessionEntry[]): Model<
 	return model && nativeApi(model) ? model : undefined;
 }
 
-function fileLists(preparation: Preparation): { readFiles: string[]; modifiedFiles: string[] } {
+const FILE_LIMIT = 40;
+
+function fileLists(preparation: Preparation, scratch: string): { readFiles: string[]; modifiedFiles: string[] } {
 	const { read, edited, written } = preparation.fileOps;
 	const modified = new Set([...edited, ...written]);
-	return { readFiles: [...read].filter((file) => !modified.has(file)).sort(), modifiedFiles: [...modified].sort() };
+	const keep = (file: string) => file !== scratch && !file.startsWith(`${scratch}/`);
+	return {
+		readFiles: [...read].filter((file) => !modified.has(file) && keep(file)).slice(-FILE_LIMIT).sort(),
+		modifiedFiles: [...modified].filter(keep).slice(-FILE_LIMIT).sort(),
+	};
 }
 
 /** The session's last request as it went out, and the entry it ended with. */
@@ -132,7 +139,7 @@ export default function (pi: ExtensionAPI) {
 		const native = collect.result(model.id);
 		if ("error" in native) throw new Error(response.errorMessage ? `${native.error}: ${response.errorMessage}` : native.error);
 
-		const { readFiles, modifiedFiles } = fileLists(preparation);
+		const { readFiles, modifiedFiles } = fileLists(preparation, scratchDir(ctx.sessionManager.getSessionFile(), ctx.sessionManager.getSessionId()));
 		let checkpoint: Checkpoint = native.checkpoint;
 		let summary: string;
 		let usage = native.usage ?? response.usage;
