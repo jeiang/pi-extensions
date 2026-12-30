@@ -17,9 +17,15 @@ export interface SheetRequest {
 	source: Item[] | string;
 	/** The file that keeps the answers as they are given, so nothing is lost when the pane closes. */
 	answers: string;
+	intro?: string;
+	verdicts?: Sheet["verdicts"];
+	noteHint?: string;
 }
 
-export const sheetOf = ({ title, source }: SheetRequest): Sheet => (typeof source === "string" ? { title, items: partsOf(readFileSync(source, "utf8")), document: true } : { title, items: source });
+export const sheetOf = ({ title, source, intro, verdicts, noteHint }: SheetRequest): Sheet =>
+	typeof source === "string"
+		? { title, items: partsOf(readFileSync(source, "utf8")), document: true, intro, verdicts, noteHint }
+		: { title, items: source, intro, verdicts, noteHint };
 export const answersOf = ({ answers }: SheetRequest): Answers => (existsSync(answers) ? (JSON.parse(readFileSync(answers, "utf8")) as Answers) : {});
 
 /** Shows the sheet over the whole terminal; true once the user sent it. */
