@@ -3,7 +3,7 @@ import { constants, copyFileSync, existsSync, lstatSync, readFileSync, readlinkS
 import { appendFile, copyFile, mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { direnvAllowed } from "./devshell.ts";
+import { direnvAllowed } from "../base/devshell.ts";
 
 const run = promisify(execFile);
 

@@ -2,7 +2,7 @@
 // After it: bun period.ts done <until> [--here|--project <dir>] <section>...
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentDir } from "../../../extensions/workspace/agent.ts";
+import { agentDir } from "../../../extensions/base/agent.ts";
 import { scopeOf } from "./scope.ts";
 
 const SECTIONS = ["harness", "odd-behaviour", "decisions", "facts", "leftovers"];

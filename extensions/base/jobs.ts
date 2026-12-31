@@ -1,6 +1,6 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
-import type { Job as Command } from "./shell.ts";
+import type { Job as Command } from "../exec/shell.ts";
 
 export interface JobState {
 	owner: string;

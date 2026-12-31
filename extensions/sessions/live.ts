@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { uptime } from "node:os";
 import { basename, join } from "node:path";
-import { agentDir } from "../workspace/agent.ts";
+import { agentDir } from "../base/agent.ts";
 
 /** What a running session tells the others about itself. */
 export interface Live {

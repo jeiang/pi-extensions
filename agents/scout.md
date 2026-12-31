@@ -4,7 +4,7 @@ description: Fast read-only codebase exploration. Use when the files are unknown
 model: anthropic/claude-haiku-5-5:xhigh
 strong: anthropic/claude-sonnet-5-6:medium
 tools: read, grep, codemode, find, ls, read_text, run, job, sleep, nix, github, papercut
-extensions: ~/.pi/agent/extensions/workspace, ~/.pi/agent/extensions/guards, ~/.pi/agent/extensions/codemode, ~/.pi/agent/extensions/nix, ~/.pi/agent/extensions/github, ~/.pi/agent/extensions/lsp, ~/.pi/agent/extensions/papercuts, ~/.pi/agent/extensions/hints, ~/.pi/agent/extensions/retry
+extensions: ~/.pi/agent/extensions/base, ~/.pi/agent/extensions/files, ~/.pi/agent/extensions/exec, ~/.pi/agent/extensions/worktree, ~/.pi/agent/extensions/subagent, ~/.pi/agent/extensions/guards, ~/.pi/agent/extensions/codemode, ~/.pi/agent/extensions/nix, ~/.pi/agent/extensions/github, ~/.pi/agent/extensions/lsp, ~/.pi/agent/extensions/papercuts, ~/.pi/agent/extensions/hints, ~/.pi/agent/extensions/retry
 inheritProjectContext: true
 ---
 

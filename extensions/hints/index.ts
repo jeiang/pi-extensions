@@ -1,8 +1,8 @@
 import { extname } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { HELPER_NAMES } from "../codemode/names.ts";
-import { effectsOf } from "../workspace/effects.ts";
-import { OUTLINE_CHARS, PROSE } from "../workspace/hashline.ts";
+import { effectsOf } from "../base/effects.ts";
+import { OUTLINE_CHARS, PROSE } from "../base/hashline.ts";
 import { commandHints, type Hint, type Rule, SKILLS } from "./rules.ts";
 
 /** Results that carry a rule's advice before it stops: a model that ignored it three times is not moved by the next. */

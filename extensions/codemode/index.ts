@@ -3,14 +3,14 @@ import { dirname } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { readableArgs, readableJson } from "../workspace/readable.ts";
-import { inBackground, registerInterrupt, untilInterrupt } from "../workspace/interrupt.ts";
+import { readableArgs, readableJson } from "../base/readable.ts";
+import { inBackground, registerInterrupt, untilInterrupt } from "../base/interrupt.ts";
 import { scratchDir, tmpDir } from "../scratch/index.ts";
-import { sessionDir } from "../workspace/cwd.ts";
-import { onCompletion, registerJob, runScript, trackJob, trackedJobs, workerStatus, type Task } from "../workspace/jobs.ts";
+import { sessionDir } from "../base/cwd.ts";
+import { onCompletion, registerJob, runScript, trackJob, trackedJobs, workerStatus, type Task } from "../base/jobs.ts";
 import { HELPER_NAMES } from "./names.ts";
 import { doing, type Script, trackScripts } from "./waiting.ts";
-import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
+import { registerWakeRenderer, sendWake } from "../base/wake.ts";
 
 /** A script with no `timeout_ms` gets this deadline; the runner kills it, so a stuck script cannot hold a worker. */
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;

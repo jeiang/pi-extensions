@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Violation } from "agent-ste/src/host/lint.mjs";
-import { sessionDir, sessionRoot } from "../workspace/cwd.ts";
+import { sessionDir, sessionRoot } from "../base/cwd.ts";
 import { commitMessages, configProblem, fileFaults, textFaults } from "./prose.ts";
 
 interface Rule {

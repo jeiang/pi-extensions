@@ -7,13 +7,14 @@ import { isRetryableAssistantError, type Usage } from "@earendil-works/pi-ai";
 import { type AgentToolResult, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { readSteps, renderSteps, todoFile } from "../plan/todo.ts";
-import { addUsage } from "../footer/cost.ts";
-import { untilInterrupt } from "./interrupt.ts";
-import { onCompletion, trackedJob, trackJob } from "./jobs.ts";
-import { appendLine, ASK_ENV, CHILD_ENV, eventsFile, follow, inboxFile, LINK_ENV } from "./link.ts";
-import { agentModel, agentOff, allowedLevel, type Level, LEVELS, parseModelSpec, resetOverrides, restoreOverrides, setAgent, setLevel, THINKING_LEVELS } from "./overrides.ts";
-import { hostBlock, openPane, type Pane } from "./pane.ts";
-import { registerWakeRenderer, sendWake } from "./wake.ts";
+import { addUsage } from "../base/cost.ts";
+import { untilInterrupt } from "../base/interrupt.ts";
+import { onCompletion, trackedJob, trackJob } from "../base/jobs.ts";
+import { appendLine, CHILD_ENV, eventsFile, follow, inboxFile, LINK_ENV } from "../base/link.ts";
+import { clip, summaryOf } from "../base/text.ts";
+import { agentModel, agentOff, allowedLevel, type Level, LEVELS, parseModelSpec, resetOverrides, restoreOverrides, setAgent, setLevel, THINKING_LEVELS } from "../base/overrides.ts";
+import { hostBlock, openPane, type Pane } from "../base/pane.ts";
+import { registerWakeRenderer, sendWake } from "../base/wake.ts";
 
 const DEFAULT_MAX_CONCURRENT = 3;
 const DEFAULT_TIMEOUT_S = 30 * 60;
@@ -84,8 +85,6 @@ export function loadAgents(dir: string): Agent[] {
 export interface ChildMode {
 	/** Runs the child's own interface in a pane instead of printing a JSON stream; `trusted` answers the project-trust prompt it would show there. */
 	pane?: { trusted: boolean };
-	/** Gives the child `ask_parent`. */
-	ask?: boolean;
 	/** Starts the child from this session file, with the branch's whole thread as its history. */
 	fork?: string;
 	/** One more system prompt for this run, after the agent's own. */
@@ -98,7 +97,7 @@ export function childArgs(agent: Agent, task: string, sessionDir: string | undef
 		...(mode.pane ? [mode.pane.trusted ? "--approve" : "--no-approve"] : ["--mode", "json", "-p"]),
 		...(agent.model ? ["--model", agent.model] : []),
 		...(agent.thinking ? ["--thinking", agent.thinking] : []),
-		...(agent.tools ? ["--tools", mode.ask ? `${agent.tools},ask_parent` : agent.tools] : ["--exclude-tools", "subagent"]),
+		...(agent.tools ? ["--tools", agent.tools] : ["--exclude-tools", "subagent"]),
 		// Without -ne the child would discover every installed extension, check included.
 		"-ne",
 		...agent.extensions.flatMap((path) => ["-e", path]),
@@ -147,15 +146,6 @@ const pathsOf = (input: Record<string, unknown>): string[] => [
 	...(Array.isArray(input.paths) ? input.paths.filter((path): path is string => typeof path === "string") : []),
 	...(typeof input.input === "string" ? [...input.input.matchAll(/\[([^\]#\n]+)#/g)].map((match) => match[1] ?? "") : []),
 ];
-
-/** The argument that names what a tool call was about, for one line of a digest. */
-export const summaryOf = (input: Record<string, unknown>): string | undefined =>
-	[input.command, input.pattern, pathsOf(input)[0], input.op, input.action].find((value) => typeof value === "string");
-
-export const clip = (text: string, limit: number) => {
-	const flat = text.replace(/\s+/g, " ").trim();
-	return flat.length > limit ? `${flat.slice(0, limit)}…` : flat;
-};
 
 const elapsed = (ms: number) => (ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`);
 
@@ -337,10 +327,9 @@ export function registerSubagent(pi: ExtensionAPI, options: SubagentOptions) {
 				waiting.inbox = inboxFile(link);
 				for (const message of waiting.messages) appendLine(waiting.inbox, { text: message });
 			}
-			const ask = Boolean(link && hooks.onAsk);
 			const host = link && hooks.pane && panes ? hostBlock() : undefined;
-			const args = childArgs(agent, task, sessionDir, session, { pane: host ? hooks.pane : undefined, ask });
-			const env = { ...(await options.env(cwd)), [CHILD_ENV]: "1", ...(link ? { [LINK_ENV]: link } : {}), ...(ask ? { [ASK_ENV]: "1" } : {}) };
+			const args = childArgs(agent, task, sessionDir, session, { pane: host ? hooks.pane : undefined });
+			const env = { ...(await options.env(cwd)), [CHILD_ENV]: "1", ...(link ? { [LINK_ENV]: link } : {}) };
 
 			signal?.throwIfAborted();
 			let answer = "";

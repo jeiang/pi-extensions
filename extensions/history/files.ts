@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { agentDir } from "../workspace/agent.ts";
+import { agentDir } from "../base/agent.ts";
 
 export const historyDir = (...path: string[]) => join(agentDir(), "history", ...path);
 

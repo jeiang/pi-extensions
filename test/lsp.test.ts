@@ -8,7 +8,7 @@ import { parseProcessTable, treeRssKb } from "../extensions/lsp/memory.ts";
 import lsp from "../extensions/lsp/index.ts";
 import { type FileReport, newFindings } from "../extensions/lsp/diagnostics.ts";
 import { clientFor, instances, stopInstances } from "../extensions/lsp/pool.ts";
-import workspace from "../extensions/workspace/index.ts";
+import workspace from "./workspace.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
 const temp = () => realpathSync(mkdtempSync(join(tmpdir(), "lsp-")));

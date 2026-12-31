@@ -4,11 +4,11 @@ import type { Api, AssistantMessage, Message, Model, ModelThinkingLevel, Usage }
 import { buildSessionContext, convertToLlm, type ExtensionAPI, type ExtensionContext, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
-import { addUsage } from "../footer/cost.ts";
-import { effectsOf } from "../workspace/effects.ts";
-import { wakePending } from "../workspace/jobs.ts";
-import { agentModel, parseModelSpec, setAgent, THINKING_LEVELS } from "../workspace/overrides.ts";
-import { loadAgents } from "../workspace/subagent.ts";
+import { addUsage } from "../base/cost.ts";
+import { effectsOf } from "../base/effects.ts";
+import { wakePending } from "../base/jobs.ts";
+import { agentModel, parseModelSpec, setAgent, THINKING_LEVELS } from "../base/overrides.ts";
+import { loadAgents } from "../subagent/subagent.ts";
 import { setReviewer } from "./review.ts";
 
 export interface CheckConfig {

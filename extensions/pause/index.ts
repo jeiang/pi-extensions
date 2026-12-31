@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { TAKE_UP } from "../runlog/index.ts";
-import { wakePending } from "../workspace/jobs.ts";
+import { wakePending } from "../base/jobs.ts";
 
 const ENTRY = "pause";
 const RESUMED = `The session was paused, the run was stopped meanwhile, and the user has now resumed it. ${TAKE_UP}`;

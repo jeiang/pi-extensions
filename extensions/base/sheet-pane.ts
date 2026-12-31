@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { appendLine, eventsFile, follow } from "../workspace/link.ts";
-import { type Float, openFloat, writeLaunch } from "../workspace/pane.ts";
+import { appendLine, eventsFile, follow } from "../base/link.ts";
+import { type Float, openFloat, writeLaunch } from "../base/pane.ts";
 import { type Answers, type Item, partsOf, type Sheet, sheetView } from "./sheet.ts";
 
 /** Names the directory a sheet's pane and the session that opened it exchange files through. */

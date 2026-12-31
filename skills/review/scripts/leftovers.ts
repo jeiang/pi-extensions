@@ -6,7 +6,7 @@ import { basename, dirname } from "node:path";
 import { promisify } from "node:util";
 import { digests, headOf, repositoryOf } from "../../../extensions/history/files.ts";
 import { sessions } from "../../../extensions/sessions/live.ts";
-import { baseRef, deleteBranch, detectRepo, listWorktrees, mergedBranch, removeWorktree } from "../../../extensions/workspace/worktree.ts";
+import { baseRef, deleteBranch, detectRepo, listWorktrees, mergedBranch, removeWorktree } from "../../../extensions/worktree/worktree.ts";
 import { scopeOf } from "./scope.ts";
 
 const usage: () => never = () => {

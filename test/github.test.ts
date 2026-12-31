@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createTestSession, scriptedProviders } from "./harness.ts";
-import workspace from "../extensions/workspace/index.ts";
+import workspace from "./workspace.ts";
 import codemode from "../extensions/codemode/index.ts";
 import github, { missingChecks } from "../extensions/github/index.ts";
 import { GITHUB_OPS, GITHUB_READS } from "../extensions/github/ops.ts";

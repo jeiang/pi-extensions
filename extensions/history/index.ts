@@ -9,11 +9,11 @@ import { commandsOf, gitCall } from "../guards/commands.ts";
 import { harnessState } from "../papercuts/index.ts";
 import { sessions } from "../sessions/live.ts";
 import { deploys, restartsOf } from "../sessions/machines.ts";
-import { sessionDir, sessionPath, sessionRoot } from "../workspace/cwd.ts";
-import { trackedJob } from "../workspace/jobs.ts";
-import { CHILD_ENV } from "../workspace/link.ts";
-import type { Job } from "../workspace/shell.ts";
-import { clip } from "../workspace/subagent.ts";
+import { sessionDir, sessionPath, sessionRoot } from "../base/cwd.ts";
+import { trackedJob } from "../base/jobs.ts";
+import { CHILD_ENV } from "../base/link.ts";
+import type { Job } from "../exec/shell.ts";
+import { clip } from "../base/text.ts";
 import { digestOf, masked, NOTE, type Note, save } from "./digest.ts";
 import { digestFor, digests, headOf, historyDir, repositoryOf } from "./files.ts";
 

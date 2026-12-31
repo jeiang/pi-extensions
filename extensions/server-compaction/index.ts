@@ -20,7 +20,7 @@ import {
 	readDetails,
 	replay,
 } from "./protocol.ts";
-import { CHILD_ENV } from "../workspace/link.ts";
+import { CHILD_ENV } from "../base/link.ts";
 import { scratchDir } from "../scratch/index.ts";
 
 /** An idle session with more context than this is compacted while its cache lives, so that coming back does not write all of it again. */

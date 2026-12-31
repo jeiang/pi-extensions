@@ -5,8 +5,8 @@ import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-c
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { costsIn, digests, headOf } from "../history/files.ts";
 import { limits, usageLevel, usageShared } from "../usage/index.ts";
-import { sessionDir, sessionRoot } from "../workspace/cwd.ts";
-import { costBreakdown, SOURCES, type Totals } from "./cost.ts";
+import { sessionDir, sessionRoot } from "../base/cwd.ts";
+import { costBreakdown, SOURCES, type Totals } from "../base/cost.ts";
 
 const SEPARATOR = " \ue0b1 ";
 const THINKING: Record<string, string> = {

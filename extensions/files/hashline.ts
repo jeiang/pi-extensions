@@ -23,16 +23,12 @@ import {
 	summarizeCode,
 } from "@oh-my-pi/pi-natives";
 import { symbolLines } from "../lsp/bridge.ts";
-import { sessionPath } from "./cwd.ts";
-import { parsedArrays } from "./arguments.ts";
+import { parsedArrays } from "../base/arguments.ts";
+import { OUTLINE_CHARS, PROSE, patchTargets, sessionPatch } from "../base/hashline.ts";
 import { withFileLocks } from "./mutation.ts";
 import { type Static, Type } from "typebox";
 
 const IMAGE = /^\.(png|jpe?g|gif|webp|bmp|svg)$/i;
-/** Text a reader wants as it stands. */
-export const PROSE = /^\.(mdx?|txt|jsonl?|jsonc|ya?ml|toml|lock|html?|css|csv|xml|diff|patch|log)$/i;
-/** A whole read of a longer code file answers with its outline. */
-export const OUTLINE_CHARS = 16_000;
 /** An outline opens bodies, outermost first, until it has this many rows. */
 const OUTLINE_ROWS = 150;
 // pi exports no name for the write tool's schema.
@@ -49,10 +45,6 @@ const readParams = Type.Object({
 	),
 	symbol: Type.Optional(Type.String({ description: "A declaration's lines instead of offset/limit, found by the language server: foo, Class.method, or foo#2." })),
 	outline: Type.Optional(Type.Boolean({ description: "Only the declarations with their line numbers, bodies left out." })),
-});
-
-const editParams = Type.Object({
-	input: Type.String({ description: "Hashline patch, as described above." }),
 });
 
 const displayPath = (absolute: string, cwd: string) => {
@@ -206,6 +198,11 @@ async function writeRequest(request: EditWriteRequest): Promise<{ written: strin
 	return { written: content };
 }
 
+/** Internal hashline patches; the edit tool is not registered. */
+const editParams = Type.Object({
+	input: Type.String({ description: "Hashline patch, as described above." }),
+});
+
 const replaceParams = Type.Object({
 	path: Type.String({ description: "File path, relative to the working directory or absolute." }),
 	old_string: Type.String({ description: "Exact text to replace, whitespace included; it must occur once unless replace_all." }),
@@ -213,29 +210,6 @@ const replaceParams = Type.Object({
 	replace_all: Type.Optional(Type.Boolean({ description: "Replace every occurrence instead of requiring exactly one." })),
 });
 
-/** Only headers and move directives name files; a body row may itself contain a header. */
-function mapPatchPaths(patch: string, map: (path: string) => string): string {
-	return patch.replace(/^[ \t]*(?:\[([^\r\n]+)#([\da-fA-F]+)\]|MV[ \t]+(?:"([^"\r\n]+)"|([^\r\n]+?)))[ \t]*$/gm,
-		(_row, source, tag, quoted, bare) => {
-			const path = (source ?? quoted ?? bare).replace(/^@/, "");
-			const mapped = map(path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : path);
-			return source ? `[${mapped}#${tag}]` : `MV "${mapped}"`;
-		});
-}
-
-export function sessionPatch(ctx: ExtensionContext, patch: string): string {
-	return mapPatchPaths(patch, (path) => sessionPath(ctx, path));
-}
-
-export function patchTargets(cwd: string, mode: "hashline" | "replace", input: Record<string, unknown>): string[] {
-	if (mode === "replace") return [String(input.path ?? "")].filter(Boolean).map((path) => resolve(cwd, path.replace(/^@/, "")));
-	const paths: string[] = [];
-	mapPatchPaths(String(input.input ?? ""), (path) => {
-		paths.push(resolve(cwd, path));
-		return path;
-	});
-	return paths;
-}
 /** Runs one native edit session; matching is always exact. */
 async function applyEditNow(store: EditStore, cwd: string, mode: "hashline" | "replace", input: Record<string, unknown>, targets: string[]) {
 	const session = new EditSession(store, {
@@ -352,10 +326,10 @@ async function applyEdit(
 }
 
 export function hashlineTools(store: EditStore) {
-	const description = editDescription("hashline");
 	/** The tag of each file's last whole-file read, so a repeat read can answer with a digest. */
 	const fullReads = new Map<string, string>();
 	const copies: Copies = new Map();
+	const description = editDescription("hashline");
 	return {
 		read: (cwd: string): ToolDefinition<typeof readParams, ReadToolDetails | undefined> => {
 			const builtin = createReadToolDefinition(cwd);

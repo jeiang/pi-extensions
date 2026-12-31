@@ -4,7 +4,7 @@ description: For a question that needs web sources or judgment; locating code is
 model: opencode-go/deepseek-v4.1-flash:high
 strong: anthropic/claude-opus-5-6:high
 tools: read, grep, codemode, find, ls, read_text, run, job, sleep, nix, github, web_search, fetch_content, get_search_content, papercut
-extensions: ~/.pi/agent/extensions/workspace, ~/.pi/agent/extensions/guards, ~/.pi/agent/extensions/codemode, ~/.pi/agent/extensions/nix, ~/.pi/agent/extensions/github, ~/.pi/agent/extensions/lsp, ~/.pi/agent/extensions/pi-web-access, ~/.pi/agent/extensions/papercuts, ~/.pi/agent/extensions/hints, ~/.pi/agent/extensions/retry
+extensions: ~/.pi/agent/extensions/base, ~/.pi/agent/extensions/files, ~/.pi/agent/extensions/exec, ~/.pi/agent/extensions/worktree, ~/.pi/agent/extensions/subagent, ~/.pi/agent/extensions/guards, ~/.pi/agent/extensions/codemode, ~/.pi/agent/extensions/nix, ~/.pi/agent/extensions/github, ~/.pi/agent/extensions/lsp, ~/.pi/agent/extensions/pi-web-access, ~/.pi/agent/extensions/papercuts, ~/.pi/agent/extensions/hints, ~/.pi/agent/extensions/retry
 inheritProjectContext: true
 ---
 

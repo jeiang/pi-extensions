@@ -5,15 +5,16 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Type } from "typebox";
-import { fromNulEnv, intact, storePaths } from "../extensions/workspace/devshell.ts";
+import { fromNulEnv, intact, storePaths } from "../extensions/base/devshell.ts";
 import codemode from "../extensions/codemode/index.ts";
-import workspace from "../extensions/workspace/index.ts";
-import { HANDOFF_SCRIPT, handoffProblem } from "../extensions/workspace/handoff.ts";
-import { releaseJobs, trackedJob, trackJob } from "../extensions/workspace/jobs.ts";
-import { launchScript, writeLaunch } from "../extensions/workspace/pane.ts";
-import { brokenMux, closestId, jobCommand, lastLines, progressBar, ttyCommand, ttyOutput, waitBound } from "../extensions/workspace/shell.ts";
-import { childArgs, loadAgents, registerSubagent, sessionDigest, sessionExists, sessionTail } from "../extensions/workspace/subagent.ts";
-import { carryChanges, createWorktree, fastForwardBranch, pruneWorktrees, remapPath, removeWorktree } from "../extensions/workspace/worktree.ts";
+import workspace from "./workspace.ts";
+import { HANDOFF_SCRIPT, handoffProblem } from "../extensions/exec/handoff.ts";
+import { releaseJobs, trackedJob, trackJob } from "../extensions/base/jobs.ts";
+import { launchScript, writeLaunch } from "../extensions/base/pane.ts";
+import { lastLines } from "../extensions/base/text.ts";
+import { brokenMux, closestId, jobCommand, progressBar, ttyCommand, ttyOutput, waitBound } from "../extensions/exec/shell.ts";
+import { childArgs, loadAgents, registerSubagent, sessionDigest, sessionExists, sessionTail } from "../extensions/subagent/subagent.ts";
+import { carryChanges, createWorktree, fastForwardBranch, pruneWorktrees, remapPath, removeWorktree } from "../extensions/worktree/worktree.ts";
 import { type Call, createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
 test("a long watch stays readable when it finishes after a full history of short jobs", async () => {
@@ -398,28 +399,6 @@ test("prune accepts work merged into either base, and keeps a worktree a running
 	const gone = await pruneWorktrees(dir, ["origin/main", "main"]);
 	assert.equal(gone.removed.length, 1);
 	assert.equal(existsSync(merged.path), false);
-});
-
-test("a move maps both absolute paths without rewriting patch body text", async () => {
-	const dir = repo();
-	const body = `[${dir}/literal#FACE]`;
-	const { session: s } = await createTestSession({
-		cwd: dir, model: ["p1", "m"],
-		extensions: [scriptedProviders((_m, ctx, i): Reply => {
-			if (i === 0) return { tool: "worktree", args: { action: "create", name: "move" } };
-			if (i === 1) return { tool: "read", args: { path: "README" } };
-			const last = ctx.messages.at(-1);
-			if (i !== 2 || last?.role !== "toolResult" || last.content[0]?.type !== "text") return { text: "done" };
-			const tag = last.content[0].text.match(/#(\w+)\]/)?.[1];
-			return { tool: "edit", args: { input: `[${dir}/README#${tag}]\nPUT 1.=1:\n+${body}\nMV "${dir}/moved file"\n` } };
-		}, []), workspace],
-	});
-	await s.prompt("move");
-	s.dispose();
-	assert.equal(existsSync(join(dir, "moved file")), false);
-	assert.equal(readFileSync(join(dir, ".worktrees/move/moved file"), "utf8"), body + "\n");
-	assert.equal(existsSync(join(dir, ".worktrees/move/README")), false);
-	assert.equal(readFileSync(join(dir, "README"), "utf8"), "hi\n");
 });
 
 test("only a confirmed merge in the checkout's repository fast-forwards main", async () => {

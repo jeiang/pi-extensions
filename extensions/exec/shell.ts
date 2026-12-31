@@ -15,14 +15,14 @@ import {
 import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import { type Static, Type } from "typebox";
-import { editDistance } from "./distance.ts";
+import { editDistance } from "../base/distance.ts";
 import { hideSecrets, revealInShell, revealSecrets } from "../guards/secrets.ts";
-import { afterTurn, endTurn, type JobState, type Task, type TrackedJob, jobInfo, onCompletion, registerJob, releaseJobs, startTurn, trackedJob, trackedJobs, workerStatus } from "./jobs.ts";
+import { afterTurn, endTurn, type JobState, type Task, type TrackedJob, jobInfo, onCompletion, registerJob, releaseJobs, startTurn, trackedJob, trackedJobs, workerStatus } from "../base/jobs.ts";
 import { watchNix } from "./nixwatch.ts";
-import { plainGit } from "./devshell.ts";
+import { plainGit } from "../base/devshell.ts";
 import { freshParam } from "./ssh.ts";
-import { clip } from "./subagent.ts";
-import { registerWakeRenderer, sendWake } from "./wake.ts";
+import { clip, duration, lastLines } from "../base/text.ts";
+import { registerWakeRenderer, sendWake } from "../base/wake.ts";
 
 /** A wait with no bound of its own returns after this many seconds; the job keeps running. */
 const DEFAULT_WAIT_S = 120;
@@ -191,12 +191,6 @@ const jobParams = Type.Object({
 });
 type JobParams = Static<typeof jobParams>;
 
-/** The last `lines` lines of `output`, cut to `maxBytes` (pi's default when omitted), and whether that left anything out. */
-export function lastLines(output: string, lines: number, maxBytes?: number) {
-	const { content, truncated } = truncateTail(output.replace(/\n$/, ""), { maxLines: Math.max(1, Math.floor(lines)), ...(maxBytes ? { maxBytes } : {}) });
-	return { content, truncated };
-}
-
 /** The known id a mistyped one is closest to: one candidate alone within a slip's distance, else the one call id sharing its head before "|". */
 export function closestId(id: string, known: string[]): string | undefined {
 	let best: string | undefined;
@@ -275,7 +269,6 @@ const text = (value: string): AgentToolResult<undefined> & { structuredContent: 
 	structuredContent: { output: value },
 });
 
-export const duration = (ms: number) => (ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`);
 
 function tail(output: string, lines = TAIL_LINES): string {
 	return output.split("\n").slice(-lines).join("\n");

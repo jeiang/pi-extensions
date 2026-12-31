@@ -1,8 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { formatDuration } from "../turn-time/index.ts";
-import { trackedJob, type Task, workerStatus } from "../workspace/jobs.ts";
-import { CHILD_ENV } from "../workspace/link.ts";
-import { clip, summaryOf } from "../workspace/subagent.ts";
+import { trackedJob, type Task, workerStatus } from "../base/jobs.ts";
+import { CHILD_ENV } from "../base/link.ts";
+import { clip, summaryOf } from "../base/text.ts";
 
 /** A script that only waited this long hands the turn back, as run does with a command. */
 const HAND_BACK_MS = 30_000;

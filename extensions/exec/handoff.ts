@@ -5,11 +5,11 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { hasPlaceholder } from "../guards/secrets.ts";
-import { onCompletion, trackJob } from "./jobs.ts";
-import { CHILD_ENV, eventsFile, follow } from "./link.ts";
-import { type Float, hostBlock, openFloat, writeLaunch } from "./pane.ts";
-import { clip } from "./subagent.ts";
-import { registerWakeRenderer, sendWake } from "./wake.ts";
+import { onCompletion, trackJob } from "../base/jobs.ts";
+import { CHILD_ENV, eventsFile, follow } from "../base/link.ts";
+import { type Float, hostBlock, openFloat, writeLaunch } from "../base/pane.ts";
+import { clip } from "../base/text.ts";
+import { registerWakeRenderer, sendWake } from "../base/wake.ts";
 
 export const HANDOFF_SCRIPT = fileURLToPath(new URL("./handoff.sh", import.meta.url));
 /** Where the pane floats: over the conversation, clear of the editor. */

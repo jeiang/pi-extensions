@@ -5,10 +5,10 @@ import { join, resolve } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type ToolCallEvent, type ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { split } from "../hints/rules.ts";
 import { scratchDir, tmpDir } from "../scratch/index.ts";
-import { effectsOf } from "../workspace/effects.ts";
-import { sessionPatch } from "../workspace/hashline.ts";
-import { CHILD_ENV } from "../workspace/link.ts";
-import { sessionDir, sessionPath } from "../workspace/cwd.ts";
+import { effectsOf } from "../base/effects.ts";
+import { sessionPatch } from "../base/hashline.ts";
+import { CHILD_ENV } from "../base/link.ts";
+import { sessionDir, sessionPath } from "../base/cwd.ts";
 import { amends, commandsOf, type GitCall, gitCall, rewritesHistory, skipsSigning, switchOf } from "./commands.ts";
 import { hideIn, lastPlaceholder, openVault, revealInShell } from "./secrets.ts";
 

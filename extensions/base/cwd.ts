@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { remapPath } from "./worktree.ts";
+import { remapPath } from "../worktree/worktree.ts";
 
 // pi loads each extension separately, so a module-level map would not be shared between them.
 const KEY = Symbol.for("pi-extensions.workspace.dirs");

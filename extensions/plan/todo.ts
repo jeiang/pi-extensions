@@ -6,7 +6,7 @@ import { type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { parsedArrays } from "../workspace/arguments.ts";
+import { parsedArrays } from "../base/arguments.ts";
 
 /** The session entry naming the file the progress list lives in: an approved plan, or the session's todo.md. */
 export const LIST = "todo";

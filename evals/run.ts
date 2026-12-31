@@ -13,8 +13,8 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { costBreakdown, type Totals } from "../extensions/footer/cost.ts";
-import { applyEnv, resolveDevshell } from "../extensions/workspace/devshell.ts";
+import { costBreakdown, type Totals } from "../extensions/base/cost.ts";
+import { applyEnv, resolveDevshell } from "../extensions/base/devshell.ts";
 
 interface Task {
 	repo: string;

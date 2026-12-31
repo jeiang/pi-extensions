@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { follow } from "./link.ts";
-import { type Float, hostBlock, openFloat } from "./pane.ts";
+import { follow } from "../base/link.ts";
+import { type Float, hostBlock, openFloat } from "../base/pane.ts";
 
 /** Draws Nix's JSON log as a build graph; the package names its store path here. */
 const ROM = "rom";

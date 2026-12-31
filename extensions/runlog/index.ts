@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { effectsOf } from "../workspace/effects.ts";
-import { wakePending } from "../workspace/jobs.ts";
-import { CHILD_ENV } from "../workspace/link.ts";
+import { effectsOf } from "../base/effects.ts";
+import { wakePending } from "../base/jobs.ts";
+import { CHILD_ENV } from "../base/link.ts";
 
 const ENTRY = "runlog";
 /** The event that tells `goal` to go on with the run it belongs to. */

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { registerShell } from "../extensions/workspace/shell.ts";
+import { registerShell } from "../extensions/exec/shell.ts";
 import { createTestSession, scriptedProviders } from "./harness.ts";
-import { connectionFlags, quote, remoteCommand, sessionFlags, sshOptions } from "../extensions/workspace/ssh.ts";
+import { connectionFlags, quote, remoteCommand, sessionFlags, sshOptions } from "../extensions/exec/ssh.ts";
 
 const bash = (script: string) => execFileSync("bash", ["-c", script], { encoding: "utf8" });
 

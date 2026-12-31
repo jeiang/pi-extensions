@@ -4,13 +4,13 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 import { scratchDir } from "../scratch/index.ts";
-import { sessionDir, sessionPath } from "../workspace/cwd.ts";
-import { onCompletion, trackJob } from "../workspace/jobs.ts";
-import { CHILD_ENV } from "../workspace/link.ts";
-import { hostBlock } from "../workspace/pane.ts";
-import { registerWakeRenderer, sendWake } from "../workspace/wake.ts";
-import { answersOf, openSheet, type SheetPane, showSheet, type SheetRequest, sheetOf } from "./pane.ts";
-import { answersText, VERDICTS } from "./sheet.ts";
+import { sessionDir, sessionPath } from "../base/cwd.ts";
+import { onCompletion, trackJob } from "../base/jobs.ts";
+import { CHILD_ENV } from "../base/link.ts";
+import { hostBlock } from "../base/pane.ts";
+import { registerWakeRenderer, sendWake } from "../base/wake.ts";
+import { answersOf, openSheet, type SheetPane, showSheet, type SheetRequest, sheetOf } from "../base/sheet-pane.ts";
+import { answersText, VERDICTS } from "../base/sheet.ts";
 
 const NAME = "triage";
 /** Where the pane floats: over most of the window, since the user reads and decides there. */

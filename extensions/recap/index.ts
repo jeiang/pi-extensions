@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { openSteps, todoFile } from "../plan/todo.ts";
-import { trackedJobs } from "../workspace/jobs.ts";
-import { CHILD_ENV } from "../workspace/link.ts";
-import { clip } from "../workspace/subagent.ts";
+import { trackedJobs } from "../base/jobs.ts";
+import { CHILD_ENV } from "../base/link.ts";
+import { clip } from "../base/text.ts";
 
 const NAME = "recap";
 const MODEL = ["anthropic", "claude-haiku-5-5"] as const;

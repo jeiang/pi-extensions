@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { EditStore } from "@oh-my-pi/pi-natives";
-import workspace from "../extensions/workspace/index.ts";
-import { parseGrep, structuredGrep } from "../extensions/workspace/grep.ts";
-import { hashlineRead, hashlineTools, patchTargets } from "../extensions/workspace/hashline.ts";
-import { withFileLocks } from "../extensions/workspace/mutation.ts";
+import workspace from "./workspace.ts";
+import { parseGrep, structuredGrep } from "../extensions/files/grep.ts";
+import { hashlineRead, hashlineTools } from "../extensions/files/hashline.ts";
+import { patchTargets } from "../extensions/base/hashline.ts";
+import { withFileLocks } from "../extensions/files/mutation.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
 const temp = () => realpathSync(mkdtempSync(join(tmpdir(), "edit-tools-")));
@@ -64,10 +65,13 @@ test("a move refuses collisions without losing either file and preserves executa
 	const dir = temp();
 	writeFileSync(join(dir, "script"), "original\n", { mode: 0o755 });
 	writeFileSync(join(dir, "occupied"), "keep\n");
-	const move = (dest: string) => run(dir, (r): Reply | undefined => {
-		if (!r.length) return { tool: "read", args: { path: "script" } };
-		if (r.length === 1) return { tool: "edit", args: { input: `${r[0]?.split("\n")[0]}\nMV ${dest}\n` } };
-	});
+	const move = async (dest: string) => {
+		const store = new EditStore();
+		const tools = hashlineTools(store);
+		const read = await tools.read(dir).execute("id", { path: "script" }, undefined, undefined, { cwd: dir } as never);
+		const tag = /#([0-9A-F]{4})\]/.exec(read.content.map((part) => (part.type === "text" ? part.text : "")).join(""))?.[1];
+		await tools.edit(dir).execute("id", { input: `[script#${tag}]\nMV ${dest}\n` }, undefined, undefined, { cwd: dir } as never);
+	};
 	await move("occupied");
 	assert.equal(readFileSync(join(dir, "occupied"), "utf8"), "keep\n");
 	assert.equal(readFileSync(join(dir, "script"), "utf8"), "original\n");

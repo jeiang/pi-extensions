@@ -3,8 +3,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { type ExtensionAPI, truncateHead } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
-import { sessionDir } from "../workspace/cwd.ts";
-import { type Float, hostBlock, openFloat } from "../workspace/pane.ts";
+import { sessionDir } from "../base/cwd.ts";
+import { type Float, hostBlock, openFloat } from "../base/pane.ts";
 
 const exec = promisify(execFile);
 const BIN = "terminal-browser";

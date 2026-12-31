@@ -6,11 +6,11 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { type AgentToolResult, type ExtensionAPI, keyHint } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
-import { sessionDir } from "../workspace/cwd.ts";
-import { nearest } from "../workspace/distance.ts";
-import { watchNix } from "../workspace/nixwatch.ts";
-import { readableJson } from "../workspace/readable.ts";
-import { NIX_SSHOPTS } from "../workspace/ssh.ts";
+import { sessionDir } from "../base/cwd.ts";
+import { nearest } from "../base/distance.ts";
+import { watchNix } from "../exec/nixwatch.ts";
+import { readableJson } from "../base/readable.ts";
+import { NIX_SSHOPTS } from "../exec/ssh.ts";
 
 const SEARCH_API = "https://search.nixos.org/backend";
 // The public credentials search.nixos.org's own frontend sends.

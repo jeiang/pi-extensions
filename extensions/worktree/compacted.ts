@@ -6,10 +6,10 @@ import { scratchDir } from "../scratch/index.ts";
 import { digestFor } from "../history/files.ts";
 import { heldBy } from "../sessions/claims.ts";
 import { sessionOf } from "../sessions/live.ts";
-import { sessionDir, sessionRoot } from "./cwd.ts";
-import { trackedJobs } from "./jobs.ts";
-import { duration } from "./shell.ts";
-import { clip } from "./subagent.ts";
+import { sessionDir, sessionRoot } from "../base/cwd.ts";
+import { trackedJobs } from "../base/jobs.ts";
+import { duration } from "../base/text.ts";
+import { clip } from "../base/text.ts";
 
 /** How many scratch files the message names, the newest first. */
 const NAMED_FILES = 12;

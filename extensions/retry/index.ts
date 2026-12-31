@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { type AssistantMessage, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { limits, providerWindows, type UsageWindow } from "../usage/index.ts";
-import { CHILD_ENV } from "../workspace/link.ts";
-import { parseModelSpec } from "../workspace/overrides.ts";
+import { CHILD_ENV } from "../base/link.ts";
+import { parseModelSpec } from "../base/overrides.ts";
 
 const STATUS = "retry";
 const CONTINUATION = "retry-continuation";
