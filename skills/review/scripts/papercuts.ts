@@ -1,10 +1,11 @@
 // Lists the open papercut reports, or closes some:
-//   bun papercuts.ts
+//   bun papercuts.ts [--here | --project <dir>]
 //   bun papercuts.ts resolve <disposition> "<fix>" <report id prefix>... [--deployed <ISO date> --evidence "<session and call>"]
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { projectRoot } from "./scope.ts";
 
 interface Report {
 	id: string;
@@ -15,7 +16,7 @@ interface Report {
 	model?: string;
 	cwd: string;
 	session?: string;
-	state?: { session_id?: string };
+	state?: { session_id?: string; checkout?: { root?: string | null } | null };
 }
 interface Resolution {
 	resolved: string;
@@ -41,19 +42,38 @@ const fail = (message: string): never => {
 const reports = read<Report>(join(dir, "papercuts.jsonl"));
 // The latest record for a report wins.
 const resolutions = new Map(read<Resolution>(RESOLVED).map((record) => [record.resolved, record]));
-const { values, positionals } = parseArgs({ allowPositionals: true, options: { deployed: { type: "string" }, evidence: { type: "string" } } });
+const { values, positionals } = parseArgs({
+	allowPositionals: true,
+	options: {
+		deployed: { type: "string" },
+		evidence: { type: "string" },
+		here: { type: "boolean" },
+		project: { type: "string" },
+		all: { type: "boolean" },
+	},
+});
 const [command = "list", disposition = "", fix = "", ...prefixes] = positionals;
+const scope = values.all ? undefined : values.project ? projectRoot(values.project) : values.here ? projectRoot(process.cwd()) : undefined;
+const projectOf = (report: Report) => report.state?.checkout?.root || report.cwd || "";
 
 if (command === "list") {
 	const distinct = (own: Report[], of: (report: Report) => string | undefined) => new Set(own.map(of).filter(Boolean)).size;
-	const groups = [...Map.groupBy(reports.filter((report) => !resolutions.has(report.id)), (report) => `${report.tool ?? "?"} · ${report.kind}`)]
-		.map(([key, own]) => ({ key, own, sessions: distinct(own, (r) => r.state?.session_id ?? r.session), projects: distinct(own, (r) => r.cwd.replace(/\/\.worktrees\/.*/, "")), days: distinct(own, (r) => r.time.slice(0, 10)) }))
+	const own = reports.filter((report) => !resolutions.has(report.id) && (scope === undefined || (projectOf(report) !== "" && projectRoot(projectOf(report)) === scope)));
+	if (scope) console.log(`# Scoped to ${scope}\n`);
+	const groups = [...Map.groupBy(own, (report) => `${report.tool ?? "?"} · ${report.kind}`)]
+		.map(([key, own]) => ({ key, own, sessions: distinct(own, (r) => r.state?.session_id ?? r.session), projects: distinct(own, (r) => (projectOf(r) ? projectRoot(projectOf(r)) : "")), days: distinct(own, (r) => r.time.slice(0, 10)) }))
 		.sort((a, b) => b.sessions - a.sessions || b.projects - a.projects || b.own.length - a.own.length);
 	for (const { key, own, sessions, projects, days } of groups) {
 		console.log(`## ${key}: ${own.length} reports, ${sessions} sessions, ${projects} projects, ${days} days\n`);
 		for (const { id, time, model, session, text } of own) console.log(`${id.slice(0, 8)} ${time.slice(0, 16)} ${model ?? "?"} ${session ?? "(unsaved session)"}\n${text}\n`);
 	}
-	const followUp = [...resolutions.values()].filter((record) => record.disposition === "fixed" || record.disposition === "mitigated");
+	const reportById = new Map(reports.map((report) => [report.id, report]));
+	const inScope = (id: string) => {
+		const report = reportById.get(id);
+		const project = report && projectOf(report);
+		return !project || projectRoot(project) === scope;
+	};
+	const followUp = [...resolutions.values()].filter((record) => (record.disposition === "fixed" || record.disposition === "mitigated") && (scope === undefined || inScope(record.resolved)));
 	console.log(`## To verify in later sessions: ${followUp.length}\n`);
 	for (const record of followUp) console.log(`${record.resolved.slice(0, 8)} ${record.disposition}: ${record.fix ?? "?"}`);
 } else if (command === "resolve") {

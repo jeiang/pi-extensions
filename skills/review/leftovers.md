@@ -1,16 +1,18 @@
 # Leftovers
 
 ```
-bun scripts/leftovers.ts
+~/.pi/agent/skills/review/scripts/run.sh leftovers.ts --here
 ```
 
-It lists, by repository, the branches and worktrees that no running session
-uses and that did not move in the last day: first those whose work is in the default branch and whose worktree is
-clean, then the rest with their age, commits, uncommitted files, and the
-digest of the session that made them, and every stash.
+In a `here` review it covers only this project's repository; leave `--here`
+out for every repository. It lists, by repository, the branches and worktrees
+that no running session uses and that did not move in the last day: first
+those whose work is in the default branch and whose worktree is clean, then
+the rest with their age, commits, uncommitted files, and the digest of the
+session that made them, and every stash.
 
-1. `bun scripts/leftovers.ts --clean` deletes the first kind. That needs no
-   question. The report names them.
+1. `~/.pi/agent/skills/review/scripts/run.sh leftovers.ts --clean --here` deletes the first
+   kind. That needs no question. The report names them.
 2. For the rest, read the digest or the last commits, and say on the card
    what the work was, whether it is still of use, and why it stopped. One
    card per branch; one per repository, with a table, where more than six

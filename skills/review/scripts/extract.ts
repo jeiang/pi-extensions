@@ -1,8 +1,9 @@
-// Reduces pi session transcripts to one line per session: bun extract.ts <out.jsonl> [--since <ISO date | Nd>] [--exclude <text in a path>]...
-import { appendFileSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+// Reduces pi session transcripts to one line per session: bun extract.ts <out.jsonl> [--since <ISO date | Nd>] [--exclude <text in a path>]... [--here | --project <dir>]
+import { appendFileSync, closeSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Call, ModelUse, Session } from "./corpus.ts";
+import { projectRoot, scopeOf, sessionDirName } from "./scope.ts";
 
 interface Usage {
 	input?: number;
@@ -36,16 +37,19 @@ interface Entry {
 	type?: string;
 	id?: string;
 	timestamp?: string;
+	cwd?: string;
 	message?: Message;
 }
 
 const args = process.argv.slice(2);
 const out = args[0];
-if (!out || out.startsWith("--")) {
-	console.error("usage: bun extract.ts <out.jsonl> [--since <ISO date | Nd>] [--exclude <text in a path>]...");
+const usage: () => never = () => {
+	console.error("usage: bun extract.ts <out.jsonl> [--since <ISO date | Nd>] [--exclude <text in a path>]... [--here | --project <dir>]");
 	process.exit(2);
-}
-const valuesOf = (flag: string) => args.flatMap((arg, i) => (arg === flag && args[i + 1] ? [args[i + 1]!] : []));
+};
+if (!out || out.startsWith("--")) usage();
+const { root: scope, rest } = scopeOf(args.slice(1), usage);
+const valuesOf = (flag: string) => rest.flatMap((arg, i) => (arg === flag && rest[i + 1] ? [rest[i + 1]!] : []));
 const since = valuesOf("--since")[0] ?? "14d";
 const days = /^(\d+)d$/.exec(since)?.[1];
 const cutoff = days ? Date.now() - Number(days) * 86_400_000 : Date.parse(since);
@@ -80,15 +84,47 @@ const contextOf = (usage: Usage) => (usage.input ?? 0) + (usage.cacheRead ?? 0) 
 /** A tool result slower than this may outlast the five-minute prompt cache. */
 const LONG_MS = 240_000;
 
+/** The cwd in a transcript's session header, read from its first line. */
+function headerCwd(path: string): string {
+	const fd = openSync(path, "r");
+	try {
+		const buffer = Buffer.alloc(65_536);
+		const bytes = readSync(fd, buffer, 0, buffer.length, 0);
+		const line = buffer.subarray(0, bytes).toString("utf8").split("\n", 1)[0] ?? "";
+		try {
+			const entry = JSON.parse(line) as Entry;
+			return entry.type === "session" ? entry.cwd ?? "" : "";
+		} catch {
+			return "";
+		}
+	} finally {
+		closeSync(fd);
+	}
+}
+
 writeFileSync(out, "");
 let files = 0;
 /** Entries counted already: a forked session's transcript starts with a copy of its parent's. */
 const counted = new Set<string>();
 let copies = 0;
+/** The project each session directory belongs to, from its first transcript's header. */
+const projectRoots = new Map<string, string>();
 for (const path of transcripts(root)) {
 	if (statSync(path).mtimeMs < cutoff || excluded.some((text) => path.includes(text))) continue;
 	const file = path.slice(root.length + 1);
-	const session: Session = { file, kind: file.includes("/subagents/") ? "sub" : "main", project: file.split("/")[0] ?? "", start: "", end: "", models: {}, users: [], replies: [], calls: [], skills: [], edited: [], errors: [], rewrites: [] };
+	const project = file.split("/")[0] ?? "";
+	if (scope) {
+		let projectRootValue = projectRoots.get(project);
+		if (projectRootValue === undefined) {
+			const cwd = headerCwd(path);
+			projectRootValue = cwd ? projectRoot(cwd) : "";
+			projectRoots.set(project, projectRootValue);
+		}
+		if (projectRootValue ? projectRootValue !== scope : project !== sessionDirName(scope)) continue;
+	}
+	const text = readFileSync(path, "utf8");
+	const lines = text.split("\n");
+	const session: Session = { file, kind: file.includes("/subagents/") ? "sub" : "main", project, start: "", end: "", models: {}, users: [], replies: [], calls: [], skills: [], edited: [], errors: [], rewrites: [] };
 	const byId = new Map<string, Call>();
 	const inputs = new Map<Call, Record<string, unknown>>();
 	/** The skill a call that worked read where pi installs skills, or the files it changed. */
@@ -104,7 +140,7 @@ for (const path of transcripts(root)) {
 	let after = "first";
 	let longTool = "";
 	let changed = "";
-	for (const line of readFileSync(path, "utf8").split("\n")) {
+	for (const line of lines) {
 		if (!line) continue;
 		let entry: Entry;
 		try {
@@ -193,4 +229,4 @@ for (const path of transcripts(root)) {
 	appendFileSync(out, `${JSON.stringify(session)}\n`);
 	files++;
 }
-console.log(`${files} sessions, without ${copies} entries that forks copied, since ${new Date(cutoff).toISOString().slice(0, 10)} from ${root} → ${out} (${(statSync(out).size / 1e6).toFixed(1)} MB)`);
+console.log(`${files} sessions, without ${copies} entries that forks copied, since ${new Date(cutoff).toISOString().slice(0, 10)} from ${root} → ${out} (${(statSync(out).size / 1e6).toFixed(1)} MB)${scope ? ` scoped to ${scope}` : ""}`);

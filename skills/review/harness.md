@@ -6,12 +6,13 @@ Two sources: what the transcripts count, and what agents reported with the
 ## 1. Papercuts
 
 ```
-bun scripts/papercuts.ts
+~/.pi/agent/skills/review/scripts/run.sh papercuts.ts --here
 ```
 
-prints the open reports by tool and kind, each group with its sessions,
-projects, and days, then the fixes no later session has confirmed. Read all
-of it from the command's log.
+prints the open reports in scope by tool and kind, each group with its
+sessions, projects, and days, then the fixes no later session has confirmed.
+Pass `--here` for this project's reports, or leave it out for every project.
+Read all of it from the command's log.
 
 - **Cluster** by the underlying problem: the `tool` a report names is free
   text, so two names can mean one problem and one name two. Rank by affected
@@ -42,11 +43,11 @@ pin moved, the earliest day a host could run it. A digest's `Harness` line
 says which commit a session ran.
 
 ```
-bun scripts/report.ts <TMP>/corpus.jsonl --split <deploy date>
+~/.pi/agent/skills/review/scripts/run.sh report.ts <TMP>/corpus.jsonl --split <deploy date>
 ```
 
 Run it once per change you want to judge, and read the whole output from the
-command's log.
+command's log. The corpus is already scoped to this project or to all of them.
 
 | Section | What it counts |
 |---|---|
@@ -77,7 +78,7 @@ Done when every number you will report names the sessions you read for it.
 Close every report of a cluster, also of those that need no change:
 
 ```
-bun scripts/papercuts.ts resolve <disposition> "<commit, PR, or reason>" <report id>...
+~/.pi/agent/skills/review/scripts/run.sh papercuts.ts resolve <disposition> "<commit, PR, or reason>" <report id>...
 ```
 
 An id can be any prefix that names one report. The dispositions: `fixed`;
