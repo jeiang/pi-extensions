@@ -36,6 +36,19 @@ const QuestionnaireParams = Type.Object({
 	questions: Type.Array(QuestionSchema, { description: "Questions to ask the user" }),
 });
 
+const QuestionnaireOutput = Type.Object({
+	answers: Type.Array(
+		Type.Object({
+			id: Type.String(),
+			selected: Type.Array(Type.Object({ index: Type.Number(), value: Type.String(), label: Type.String() })),
+			custom: Type.Optional(Type.String()),
+		}),
+	),
+	cancelled: Type.Boolean(),
+	unanswered: Type.Optional(Type.Boolean()),
+});
+const structured = (r: QuestionnaireResult) => JSON.parse(JSON.stringify({ answers: r.answers, cancelled: r.cancelled, ...(r.unanswered ? { unanswered: true } : {}) }));
+
 type QuestionOption = Omit<Static<typeof QuestionOptionSchema>, "value"> & { value: string };
 type RenderOption = QuestionOption & { isOther?: boolean };
 
@@ -102,6 +115,7 @@ function errorResult(message: string, questions: Question[] = []) {
 	return {
 		content: [{ type: "text" as const, text: message }],
 		details: { questions, answers: [], cancelled: true } satisfies QuestionnaireResult,
+		structuredContent: structured({ questions, answers: [], cancelled: true }),
 	};
 }
 
@@ -509,6 +523,7 @@ export default function questionnaire(pi: ExtensionAPI) {
 		description:
 			"Ask the user one or more questions. Use for clarifying requirements, getting preferences, or confirming decisions. For single questions, shows a simple option list. For multiple questions, shows a tab-based interface. Prompts, labels, and descriptions render Markdown; set multiSelect to let the user pick several options. Each option takes a label; value defaults to the label. The run waits for the answer, unless every question has a default and says how to undo it: then it goes on with those after 5 minutes without one, and the user can reverse them later. Ask questions that can go on without the user in a call of their own.",
 		parameters: QuestionnaireParams,
+		outputSchema: QuestionnaireOutput,
 		// A script's deadline would cut the wait short; ask the user only from the session itself.
 		exposure: "model-only",
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
@@ -554,6 +569,7 @@ export default function questionnaire(pi: ExtensionAPI) {
 				return {
 					content: [{ type: "text", text: "User cancelled the questionnaire" }],
 					details: result,
+					structuredContent: structured(result),
 				};
 			}
 
@@ -572,6 +588,7 @@ export default function questionnaire(pi: ExtensionAPI) {
 			return {
 				content: [{ type: "text", text: answerLines.join("\n") }],
 				details: result,
+				structuredContent: structured(result),
 			};
 		},
 

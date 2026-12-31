@@ -1,7 +1,7 @@
 ---
 description: Review how agents worked since the last review, and sort the findings together
-argument-hint: "[here|all] [harness|odd-behaviour|decisions|facts|leftovers]..."
+argument-hint: "[here|all] [harness|odd-behaviour|decisions|facts|leftovers|models|instructions|sessions]... [since|7d|30d]"
 ---
-Scope and sections: ${@:-none named (ask for the scope and do every section)}
+Request: ${@:-none named}
 
-Read `~/.pi/agent/skills/review/SKILL.md` and do every step of it for the scope and sections named. Ask for a scope the request does not name.
+Read `~/.pi/agent/skills/review/SKILL.md` and do every step of it for this request. Always open the prefilled questionnaire; do not replace it with a scope or domain guess.

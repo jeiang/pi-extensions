@@ -2,8 +2,8 @@
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { commandHints, type Rule, SKILLS } from "../../../extensions/hints/rules.ts";
-import { type Call, loadCorpus, modelLabel, type Nested, type Session, weekOf } from "./corpus.ts";
+import { commandHints, type Rule, SKILLS } from "../../../../../extensions/hints/rules.ts";
+import { type Call, loadCorpus, modelLabel, type Nested, type Session, weekOf } from "../../../scripts/corpus.ts";
 
 const args = process.argv.slice(2);
 const file = args[0];

@@ -4,7 +4,9 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 script=${1:?usage: run.sh <script> [args...]}
 shift
+resolved="$here/$script"
+[ -f "$resolved" ] || resolved="$here/../$script"
 if command -v bun >/dev/null 2>&1; then
-  exec bun "$here/$script" "$@"
+  exec bun "$resolved" "$@"
 fi
-exec nix shell nixpkgs#bun -c bun "$here/$script" "$@"
+exec nix shell nixpkgs#bun -c bun "$resolved" "$@"

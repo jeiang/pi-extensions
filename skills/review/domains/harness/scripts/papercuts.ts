@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { projectRoot } from "./scope.ts";
+import { projectRoot } from "../../../scripts/scope.ts";
 
 interface Report {
 	id: string;

@@ -6,10 +6,10 @@ Two sources: what the transcripts count, and what agents reported with the
 ## 1. Papercuts
 
 ```
-~/.pi/agent/skills/review/scripts/run.sh papercuts.ts --here
+~/.pi/agent/skills/review/scripts/run.sh domains/harness/scripts/papercuts.ts --here
 ```
 
-prints the open reports in scope by tool and kind, each group with its
+It prints the open reports in scope by tool and kind, each group with its
 sessions, projects, and days, then the fixes no later session has confirmed.
 Pass `--here` for this project's reports, or leave it out for every project.
 Read all of it from the command's log.
@@ -43,7 +43,7 @@ pin moved, the earliest day a host could run it. A digest's `Harness` line
 says which commit a session ran.
 
 ```
-~/.pi/agent/skills/review/scripts/run.sh report.ts <TMP>/corpus.jsonl --split <deploy date>
+~/.pi/agent/skills/review/scripts/run.sh domains/harness/scripts/report.ts <TMP>/corpus.jsonl --split <deploy date>
 ```
 
 Run it once per change you want to judge, and read the whole output from the
@@ -71,14 +71,26 @@ absolute path (`loadCorpus`, `weekOf`, `modelLabel`), and run it with
 on a corpus. In a raw transcript, a tool result's `nestedCalls.calls[]` holds
 each nested call's whole arguments.
 
+## 3. Automatic LSP diagnostics
+
+```
+~/.pi/agent/skills/review/scripts/run.sh domains/harness/scripts/lsp.ts
+```
+
+The `lsp` extension logs each automatic post-edit diagnostics run to
+`~/.pi/agent/lsp-usage.jsonl`. The script summarizes counts, findings,
+timeouts, unavailable servers, and the files that triggered them since a date
+(`--since <ISO date>`). Counts here are separate from `lsp` tool calls in the
+corpus.
+
 Done when every number you will report names the sessions you read for it.
 
-## 3. After the user's answers
+## 4. After the user's answers
 
 Close every report of a cluster, also of those that need no change:
 
 ```
-~/.pi/agent/skills/review/scripts/run.sh papercuts.ts resolve <disposition> "<commit, PR, or reason>" <report id>...
+~/.pi/agent/skills/review/scripts/run.sh domains/harness/scripts/papercuts.ts resolve <disposition> "<commit, PR, or reason>" <report id>...
 ```
 
 An id can be any prefix that names one report. The dispositions: `fixed`;
