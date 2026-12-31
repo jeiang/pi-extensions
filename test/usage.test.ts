@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { attemptFailed, chartLines, dueFor, parseAnthropic, parseCodex, reportsOf } from "../extensions/usage/index.ts";
+import { attemptFailed, chartLines, dueFor, parseAnthropic, parseCodex, parseOpencodeGo, reportsOf } from "../extensions/usage/index.ts";
 
 test("parses Anthropic limits, marking model-scoped ones", () => {
 	const windows = parseAnthropic({
@@ -33,10 +33,26 @@ test("parses Codex primary and secondary windows", () => {
 	]);
 });
 
+test("parses OpenCode Go rolling, weekly, and monthly windows", () => {
+	const windows = parseOpencodeGo({
+		usage: {
+			rolling: { status: "ok", percent: 10, resetsAt: "2026-12-31T21:28:46.000Z" },
+			weekly: { status: "ok", percent: 57, resetsAt: "2027-01-04T00:00:00.000Z" },
+			monthly: { status: "ok", percent: 32, resetsAt: "bad" },
+		},
+	});
+	assert.deepEqual(windows, [
+		{ label: "5h", percent: 10, resetsAt: Date.parse("2026-12-31T21:28:46.000Z") },
+		{ label: "7d", percent: 57, resetsAt: Date.parse("2027-01-04T00:00:00.000Z") },
+		{ label: "30d", percent: 32 },
+	]);
+});
+
 test("ignores malformed payloads", () => {
-	for (const payload of [null, "x", [], { limits: "x" }, { rate_limit: [] }]) {
+	for (const payload of [null, "x", [], { limits: "x" }, { rate_limit: [] }, { usage: "x" }]) {
 		assert.deepEqual(parseAnthropic(payload), []);
 		assert.deepEqual(parseCodex(payload), []);
+		assert.deepEqual(parseOpencodeGo(payload), []);
 	}
 });
 

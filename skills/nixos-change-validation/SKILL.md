@@ -25,7 +25,6 @@ Use the `nix` tool before writing an option or package name from memory:
 - Keep evaluation pure where the repository expects it and avoid unnecessary input or lock-file churn.
 - Preserve bootability, remote access, persistent state, secret delivery, and rollback capability for host-affecting changes.
 - Prefer standard NixOS options and small module composition over custom abstractions.
-- Add tests only when they provide useful evidence for changed behavior, using existing conventions. Avoid new helpers, generalized modules, or comments that do not explain a relevant invariant.
 
 ## Validate
 

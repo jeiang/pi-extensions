@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { sessionDir, sessionPath } from "../workspace/cwd.ts";
@@ -153,6 +154,16 @@ export default function (pi: ExtensionAPI) {
 			: fresh
 				? `LSP: no new errors or warnings${unchanged ? `; ${unchanged} unchanged` : ""}.`
 				: "LSP: no server answered in time; this change is unchecked.";
+		const outcomes = [...after.values()].flatMap((report) => report.outcomes);
+		const servers = [...new Set(outcomes.map((outcome) => outcome.server))];
+		try {
+			appendFileSync(
+				join(getAgentDir(), "lsp-usage.jsonl"),
+				`${JSON.stringify({ at: Date.now(), session: ctx.sessionManager.getSessionId(), cwd: service.cwd, trigger: event.toolName, files: paths.length, covered, findings: rows.length, unchanged, dependents: dependents.length, timeouts: outcomes.filter((outcome) => outcome.status === "timeout").length, unavailable: outcomes.filter((outcome) => outcome.status === "unavailable").length, servers })}\n`,
+			);
+		} catch {
+			// Usage logging must never break the edit result.
+		}
 		const section = [head, ...rows, ...(dependents.length ? ["New errors in dependent files:", ...dependents] : []), ...notes].join("\n");
 		const structured = event.structuredContent;
 		return {

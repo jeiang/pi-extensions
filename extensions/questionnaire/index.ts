@@ -25,6 +25,11 @@ const QuestionSchema = Type.Object({
 		}),
 	),
 	undo: Type.Optional(Type.String({ description: "With default: how you would undo it later, and what that would cost." })),
+	prefill: Type.Optional(
+		Type.Array(Type.String(), {
+			description: "Values to select when the form opens (several with multiSelect). Must be option values; no countdown and no decision record.",
+		}),
+	),
 });
 
 const QuestionnaireParams = Type.Object({
@@ -43,6 +48,7 @@ interface Question {
 	allowOther: boolean;
 	default?: string[];
 	undo?: string;
+	prefill?: string[];
 }
 
 interface Choice {
@@ -89,7 +95,8 @@ function choose(q: Question, selected: number[], custom?: string): Answer {
 	return { id: q.id, selected: choices, custom };
 }
 
-const defaultsOf = (q: Question) => (q.default ?? []).map((value) => q.options.findIndex((option) => option.value === value));
+const valuesOf = (q: Question, values: string[] | undefined) => (values ?? []).map((value) => q.options.findIndex((option) => option.value === value));
+const defaultsOf = (q: Question) => valuesOf(q, q.default);
 
 function errorResult(message: string, questions: Question[] = []) {
 	return {
@@ -121,6 +128,11 @@ function askUser(ctx: ExtensionContext, questions: Question[], signal?: AbortSig
 			let inputMode = false;
 			let cachedLines: string[] | undefined;
 			const answers = new Map(taken.map((answer) => [answer.id, answer]));
+			for (const q of questions) {
+				if (answers.has(q.id) || q.prefill === undefined || q.prefill.length === 0) continue;
+				const indexes = valuesOf(q, q.prefill).filter((index) => index >= 0);
+				if (indexes.length > 0) answers.set(q.id, choose(q, q.multiSelect ? indexes : indexes.slice(0, 1)));
+			}
 			// Options toggled on the multi-select question in view, by 0-based index.
 			let checked = new Set<number>();
 			const mdTheme = getMarkdownTheme();
@@ -521,6 +533,9 @@ export default function questionnaire(pi: ExtensionAPI) {
 				ids.add(q.id);
 				if (q.options.length === 0 && !q.allowOther) {
 					return errorResult(`Error: Question "${q.id}" has no options and allowOther is false`, questions);
+				}
+				if (q.prefill !== undefined && (q.prefill.length === 0 || (q.prefill.length > 1 && !q.multiSelect) || valuesOf(q, q.prefill).includes(-1))) {
+					return errorResult(`Error: The prefill of question "${q.id}" has to be the value of one of its options`, questions);
 				}
 				if (!q.default) continue;
 				if (q.default.length === 0 || (q.default.length > 1 && !q.multiSelect) || defaultsOf(q).includes(-1)) {
