@@ -1,6 +1,6 @@
 ---
 name: review
-description: Review how agents worked since the last review, and let the user sort what to change.
+description: Review how agents worked since the last review, across all projects or only the current one, and let the user sort what to change.
 disable-model-invocation: true
 ---
 
@@ -17,29 +17,55 @@ user sort it. Nothing changes before they have.
 | `facts` | what three sessions of a repository confirm | [`readers.md`](readers.md) |
 | `leftovers` | branches, worktrees, and stashes whose session has ended | [`leftovers.md`](leftovers.md) |
 
-When [`verdict.md`](verdict.md) is due, do it in the same review.
+## 0. Scope and tools
 
-Do the sections the user named, or all of them. The scripts run under
-`bun`, and their paths are relative to this skill's directory. `TMP` is
-the session's temp directory for artifacts; its parent is named
-`<time>_<session id>`.
+The request names an optional scope, then the sections to do:
+
+- `here` — only the current project: sessions whose working directory is in
+  it (its worktrees included), its papercuts, and leftovers of its
+  repository.
+- `all` — every project, cross-repo.
+
+The other words are sections; none means all of them. When the request
+names no scope, ask with one `questionnaire` question offering `here` and
+`all`, with no default. In this harness's codemode-only session the tools
+are called in a script: `tools.questionnaire` for that question (give the
+script `// @options: {"timeout_ms": 3600000}`, since an answer can take
+longer than the default deadline), `tools.sessions.read` for a transcript,
+and `tools.triage` for the list in step 3.
+
+The scripts are in this skill's `scripts/` directory. Run them from the
+session's directory, so `--here` is the session's project, and through
+`run.sh`, which uses `bun` from the devshell or `nix shell nixpkgs#bun` when
+the devshell lacks it; do not set `cwd` to the skill's directory (pass
+`--project <session directory>` from another directory). The commands below
+use the skill's installed path:
+
+```
+~/.pi/agent/skills/review/scripts/run.sh period.ts --here [<section>...]
+```
+
+Pass `--here` to every script for a `here` review, `--project <directory>`
+for another project, and neither for an `all` review. `TMP` is the session's
+temp directory for artifacts; its parent is named `<time>_<session id>`.
+
+When [`verdict.md`](verdict.md) is due, do it in an `all` review.
 
 A script's count or a reader's line is a **lead**: it says where to look. A
-**finding** is a lead you followed into a transcript with `sessions.read`
-or `fs.text`, and saw.
+**finding** is a lead you followed into a transcript with
+`tools.sessions.read`, `transcript.ts`, or `fs.text`, and saw.
 
 ## 1. Period
 
-`bun scripts/period.ts [<section>...]` prints since when each section is
-due, and an `until` that step 5 needs. Then reduce the transcripts to a
-**corpus**, one line per session, from the earliest of those dates on:
+`~/.pi/agent/skills/review/scripts/run.sh period.ts [--here] [<section>...]` prints since when each section is due, and an `until` that step 5 needs. Then reduce the transcripts to a **corpus**, one line per session, from the earliest of those dates on:
 
 ```
-bun scripts/extract.ts <TMP>/corpus.jsonl --since <date> --exclude <session id>
+~/.pi/agent/skills/review/scripts/run.sh extract.ts <TMP>/corpus.jsonl --here --since <date> --exclude <session id>
 ```
 
-`--exclude` keeps this session out of its own review. `leftovers` alone
-needs no corpus.
+`--here` keeps only the sessions of this project; leave it out for an `all`
+review. `--exclude` keeps this session out of its own review. `leftovers`
+alone needs no corpus.
 
 ## 2. Sections
 
@@ -85,5 +111,6 @@ at fault.
 
 ## 5. Close
 
-`bun scripts/period.ts done <until> <section>...` records what this review
-covered. Report what changed, and what the user left for later.
+`~/.pi/agent/skills/review/scripts/run.sh period.ts done <until> --here <section>...` records
+what this review covered; leave out `--here` for an `all` review. Report
+what changed, and what the user left for later.

@@ -1,4 +1,4 @@
-// Branches and worktrees no running session uses, and stashes, by repository: bun leftovers.ts [--clean]
+// Branches and worktrees no running session uses, and stashes, by repository: bun leftovers.ts [--clean] [--here | --project <dir>]
 // --clean deletes those whose work is in the default branch and whose worktree is clean.
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -7,8 +7,16 @@ import { promisify } from "node:util";
 import { digests, headOf, repositoryOf } from "../../../extensions/history/files.ts";
 import { sessions } from "../../../extensions/sessions/live.ts";
 import { baseRef, deleteBranch, detectRepo, listWorktrees, mergedBranch, removeWorktree } from "../../../extensions/workspace/worktree.ts";
+import { scopeOf } from "./scope.ts";
 
-const clean = process.argv.includes("--clean");
+const usage: () => never = () => {
+	console.error("usage: bun leftovers.ts [--clean] [--here | --project <dir>]");
+	process.exit(2);
+};
+const args = process.argv.slice(2);
+const clean = args.includes("--clean");
+const { root: scope, rest } = scopeOf(args.filter((arg) => arg !== "--clean"), usage);
+if (rest.length > 0) usage();
 /** A branch that moved this lately may be in use: one without a commit of its own looks merged. */
 const LATELY_MS = 24 * 60 * 60_000;
 
@@ -63,8 +71,10 @@ async function survey(root: string): Promise<string> {
 }
 
 const roots = new Set<string>();
-for (const dir of new Set(written.flatMap(({ head }) => head.Repository?.replace(/^[^,]*, /, "") ?? []))) {
-	const repo = existsSync(dir) ? await detectRepo(dir) : undefined;
+const addRepo = async (dir: string | undefined) => {
+	const repo = dir && existsSync(dir) ? await detectRepo(dir) : undefined;
 	if (repo?.hasCommits) roots.add(repo.mainRoot);
-}
+};
+if (scope) await addRepo(scope);
+else for (const dir of new Set(written.flatMap(({ head }) => head.Repository?.replace(/^[^,]*, /, "") ?? []))) await addRepo(dir);
 for (const text of await Promise.all([...roots].sort().map(survey))) if (text) console.log(text);

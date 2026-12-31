@@ -1,8 +1,9 @@
 # Verdict on digests, holds, and messages
 
 Due once, two weeks after the first digest whose `Harness` line names a
-commit. Measure the same things over those two weeks, and put one card per
-part into the review's `triage` list: keep it, change it, or remove it.
+commit. Do it in an `all` review. Measure the same things over those two
+weeks, and put one card per part into the review's `triage` list: keep it,
+change it, or remove it.
 Propose removing what nobody used. Then delete this file and its line in
 `SKILL.md`.
 
