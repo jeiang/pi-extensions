@@ -4,7 +4,7 @@ import { delimiter, join } from "node:path";
 import { promisify } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { CHILD_ENV } from "../workspace/link.ts";
+import { CHILD_ENV } from "../base/link.ts";
 
 const NAME = "mac_apps";
 const BIN = "cua-driver";

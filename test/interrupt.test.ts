@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Type } from "typebox";
-import { registerInterrupt } from "../extensions/workspace/interrupt.ts";
+import { registerInterrupt } from "../extensions/base/interrupt.ts";
 import { createTestSession, scriptedProviders, type Call } from "./harness.ts";
 
 test("interactive follow-up cancels foreground work and starts exactly one new turn", async () => {

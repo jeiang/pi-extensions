@@ -6,7 +6,7 @@ import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import codemode from "../extensions/codemode/index.ts";
-import workspace from "../extensions/workspace/index.ts";
+import workspace from "./workspace.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
 /** A tool with an op that is registered but inactive, so scripts do not see it. */
@@ -262,7 +262,7 @@ test("a poll that answers early cancels its deadline sleep", async () => {
 });
 
 test("a command does not inherit the marks of the subagent that runs it", async () => {
-	const marks = { PI_SUBAGENT: "1", PI_SUBAGENT_ASK: "1", PI_SUBAGENT_LINK: join(tmpdir(), "no-such-link") };
+	const marks = { PI_SUBAGENT: "1", PI_SUBAGENT_LINK: join(tmpdir(), "no-such-link") };
 	Object.assign(process.env, marks);
 	try {
 		const ok = await script(`return (await run("env")).output.split("\\n").filter((line) => line.startsWith("PI_SUBAGENT")).length;`);

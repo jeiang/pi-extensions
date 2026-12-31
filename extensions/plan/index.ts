@@ -8,11 +8,11 @@ import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { askChecker, type Review } from "../check/review.ts";
 import { scratchDir, tmpDir } from "../scratch/index.ts";
-import { drawMermaid } from "../triage/mermaid.ts";
-import { answersOf, openSheet, type SheetPane, type SheetRequest, sheetOf, showSheet } from "../triage/pane.ts";
-import { answersText } from "../triage/sheet.ts";
-import { effectsOf } from "../workspace/effects.ts";
-import { hostBlock } from "../workspace/pane.ts";
+import { drawMermaid } from "../base/mermaid.ts";
+import { answersOf, openSheet, type SheetPane, type SheetRequest, sheetOf, showSheet } from "../base/sheet-pane.ts";
+import { answersText } from "../base/sheet.ts";
+import { effectsOf } from "../base/effects.ts";
+import { hostBlock } from "../base/pane.ts";
 import { LIST, registerTodo } from "./todo.ts";
 
 const ENTRY = "plan";

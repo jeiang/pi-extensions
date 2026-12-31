@@ -24,6 +24,8 @@ interface Source {
 	name: string;
 	url: string;
 	headers: Record<string, string>;
+	/** oauth sends only an OAuth token; api-key accepts the provider's stored API key too. */
+	credential: "oauth" | "api-key";
 	parse(payload: unknown): UsageWindow[];
 }
 
@@ -86,15 +88,37 @@ export function parseCodex(payload: unknown): UsageWindow[] {
 	});
 }
 
+/** OpenCode Go `GET /zen/go/v1/usage`: rolling (5h), weekly (7d), monthly (30d). */
+export function parseOpencodeGo(payload: unknown): UsageWindow[] {
+	if (!isRecord(payload) || !isRecord(payload.usage)) return [];
+	const usage = payload.usage;
+	const windows = [["rolling", "5h"], ["weekly", "7d"], ["monthly", "30d"]] as const;
+	return windows.flatMap(([key, label]): UsageWindow[] => {
+		const window = usage[key];
+		if (!isRecord(window) || typeof window.percent !== "number") return [];
+		const resetsAt = typeof window.resetsAt === "string" ? Date.parse(window.resetsAt) : Number.NaN;
+		return [{ label, percent: window.percent, ...(Number.isFinite(resetsAt) ? { resetsAt } : {}) }];
+	});
+}
+
 const SOURCES: Source[] = [
 	{
 		provider: "anthropic",
 		name: "claude",
 		url: "https://api.anthropic.com/api/oauth/usage",
 		headers: { "anthropic-beta": "oauth-2025-04-20" },
+		credential: "oauth",
 		parse: parseAnthropic,
 	},
-	{ provider: "openai-codex", name: "codex", url: "https://chatgpt.com/backend-api/wham/usage", headers: {}, parse: parseCodex },
+	{ provider: "openai-codex", name: "codex", url: "https://chatgpt.com/backend-api/wham/usage", headers: {}, credential: "oauth", parse: parseCodex },
+	{
+		provider: "opencode-go",
+		name: "opencode go",
+		url: "https://opencode.ai/zen/go/v1/usage",
+		headers: {},
+		credential: "api-key",
+		parse: parseOpencodeGo,
+	},
 ];
 
 /** What this host knows about one source: when it last asked, what it last read, and when it may ask again. */
@@ -189,10 +213,12 @@ async function locked<T>(work: () => Promise<T>): Promise<T | undefined> {
 	}
 }
 
-/** The provider's OAuth access token, the only credential the usage endpoints accept. */
-async function oauthToken(ctx: ExtensionContext, provider: string): Promise<string | undefined> {
-	const auth = await ctx.modelRegistry.getProviderAuth(provider).catch(() => undefined);
-	return auth?.source === "OAuth" && auth.auth.apiKey ? auth.auth.apiKey : undefined;
+/** The credential a usage source accepts: OAuth only for Anthropic/Codex, stored API key allowed for OpenCode Go. */
+async function tokenFor(ctx: ExtensionContext, source: Source): Promise<string | undefined> {
+	const auth = await ctx.modelRegistry.getProviderAuth(source.provider).catch(() => undefined);
+	const key = auth?.auth.apiKey;
+	if (!key) return undefined;
+	return source.credential === "oauth" ? (auth.source === "OAuth" ? key : undefined) : key;
 }
 
 async function fetchSource(source: Source, token: string, previous: Entry | undefined, now: number): Promise<Entry> {
@@ -240,7 +266,7 @@ async function collect(ctx: ExtensionContext): Promise<State> {
 		let changed = false;
 		for (const source of SOURCES) {
 			const entry = state[source.name];
-			const token = await oauthToken(ctx, source.provider);
+			const token = await tokenFor(ctx, source);
 			if (token === undefined) {
 				// Logging out takes the numbers with it at once, not at the next attempt: the footer draws what the state holds.
 				if (entry?.report === undefined) continue;
@@ -306,7 +332,7 @@ function formatSpan(ms: number): string {
 
 /** One bar per window: used, remaining, and the time to its reset. */
 export function chartLines(reports: Report[], now: number, color: (level: UsageLevel, text: string) => string = (_level, text) => text): string[] {
-	if (reports.length === 0) return ["No OAuth subscription logins for anthropic or openai-codex"];
+	if (reports.length === 0) return ["No subscription logins for anthropic, openai-codex, or opencode-go"];
 	return reports.flatMap((report) => {
 		if (!("windows" in report)) return [`${report.name}: ${report.error}`];
 		const lines = report.windows.map((window) => {
@@ -326,7 +352,7 @@ interface Snapshot {
 	at: number;
 }
 
-/** Subscription usage limits (Claude, ChatGPT Codex): published for the footer extension, and charted by `/usage`. */
+/** Subscription usage limits (Claude, ChatGPT Codex, OpenCode Go): published for the footer extension, and charted by `/usage`. */
 export default function (pi: ExtensionAPI) {
 	let pending: Promise<Report[]> | undefined;
 
@@ -370,7 +396,7 @@ export default function (pi: ExtensionAPI) {
 	);
 
 	pi.registerCommand("usage", {
-		description: "Chart subscription usage limits for Claude and ChatGPT Codex",
+		description: "Chart subscription usage limits for Claude, ChatGPT Codex, and OpenCode Go",
 		handler: async (_args, ctx) => {
 			const snapshot: Snapshot = { reports: await refresh(ctx), at: Date.now() };
 			// An entry is drawn in the transcript and never sent to the model.

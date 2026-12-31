@@ -1,9 +1,9 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { parseSessionEntries, type SessionEntry, type SessionHeader } from "@earendil-works/pi-coding-agent";
-import { attribute } from "../footer/cost.ts";
+import { attribute } from "../base/cost.ts";
 import { hideSecrets } from "../guards/secrets.ts";
-import { clip } from "../workspace/subagent.ts";
+import { clip } from "../base/text.ts";
 import { digestFor, type Head, historyDir, repositoryOf } from "./files.ts";
 
 export const NOTE = "history";

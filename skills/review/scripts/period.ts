@@ -2,10 +2,10 @@
 // After it: bun period.ts done <until> [--here|--project <dir>] <section>...
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentDir } from "../../../extensions/workspace/agent.ts";
+import { agentDir } from "../../../extensions/base/agent.ts";
 import { scopeOf } from "./scope.ts";
 
-const SECTIONS = ["harness", "odd-behaviour", "decisions", "facts", "leftovers"];
+const SECTIONS = ["harness", "odd-behaviour", "decisions", "facts", "leftovers", "models", "instructions", "sessions"];
 /** How far a section's first review looks back. */
 const FIRST_DAYS = 7;
 const file = join(agentDir(), "reviews.jsonl");
@@ -19,8 +19,7 @@ const done = args[0] === "done";
 const { root: scope, rest } = scopeOf(done ? args.slice(1) : args, usage);
 const until = done ? rest[0] : undefined;
 const named = rest.slice(done ? 1 : 0);
-const unknown = named.filter((name) => !SECTIONS.includes(name));
-if (unknown.length > 0 || (done && (Number.isNaN(Date.parse(until ?? "")) || named.length === 0))) usage();
+if (done && (Number.isNaN(Date.parse(until ?? "")) || named.length === 0)) usage();
 
 interface Review {
 	until: string;

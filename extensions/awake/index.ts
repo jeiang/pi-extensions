@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { trackedJobs } from "../workspace/jobs.ts";
+import { trackedJobs } from "../base/jobs.ts";
 
 /** How long the Mac stays awake after a run, for a command it left in the background: that one may also be a server that never ends. */
 const AFTER_MS = 10 * 60_000;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effectsOf } from "../extensions/workspace/effects.ts";
+import { effectsOf } from "../extensions/base/effects.ts";
 
 const cwd = "/w";
 const kind = (tool: string, input: Record<string, unknown> = {}) => effectsOf(tool, input, cwd).kind;

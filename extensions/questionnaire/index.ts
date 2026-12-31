@@ -25,11 +25,29 @@ const QuestionSchema = Type.Object({
 		}),
 	),
 	undo: Type.Optional(Type.String({ description: "With default: how you would undo it later, and what that would cost." })),
+	prefill: Type.Optional(
+		Type.Array(Type.String(), {
+			description: "Values to select when the form opens (several with multiSelect). Must be option values; no countdown and no decision record.",
+		}),
+	),
 });
 
 const QuestionnaireParams = Type.Object({
 	questions: Type.Array(QuestionSchema, { description: "Questions to ask the user" }),
 });
+
+const QuestionnaireOutput = Type.Object({
+	answers: Type.Array(
+		Type.Object({
+			id: Type.String(),
+			selected: Type.Array(Type.Object({ index: Type.Number(), value: Type.String(), label: Type.String() })),
+			custom: Type.Optional(Type.String()),
+		}),
+	),
+	cancelled: Type.Boolean(),
+	unanswered: Type.Optional(Type.Boolean()),
+});
+const structured = (r: QuestionnaireResult) => JSON.parse(JSON.stringify({ answers: r.answers, cancelled: r.cancelled, ...(r.unanswered ? { unanswered: true } : {}) }));
 
 type QuestionOption = Omit<Static<typeof QuestionOptionSchema>, "value"> & { value: string };
 type RenderOption = QuestionOption & { isOther?: boolean };
@@ -43,6 +61,7 @@ interface Question {
 	allowOther: boolean;
 	default?: string[];
 	undo?: string;
+	prefill?: string[];
 }
 
 interface Choice {
@@ -89,12 +108,14 @@ function choose(q: Question, selected: number[], custom?: string): Answer {
 	return { id: q.id, selected: choices, custom };
 }
 
-const defaultsOf = (q: Question) => (q.default ?? []).map((value) => q.options.findIndex((option) => option.value === value));
+const valuesOf = (q: Question, values: string[] | undefined) => (values ?? []).map((value) => q.options.findIndex((option) => option.value === value));
+const defaultsOf = (q: Question) => valuesOf(q, q.default);
 
 function errorResult(message: string, questions: Question[] = []) {
 	return {
 		content: [{ type: "text" as const, text: message }],
 		details: { questions, answers: [], cancelled: true } satisfies QuestionnaireResult,
+		structuredContent: structured({ questions, answers: [], cancelled: true }),
 	};
 }
 
@@ -121,6 +142,11 @@ function askUser(ctx: ExtensionContext, questions: Question[], signal?: AbortSig
 			let inputMode = false;
 			let cachedLines: string[] | undefined;
 			const answers = new Map(taken.map((answer) => [answer.id, answer]));
+			for (const q of questions) {
+				if (answers.has(q.id) || q.prefill === undefined || q.prefill.length === 0) continue;
+				const indexes = valuesOf(q, q.prefill).filter((index) => index >= 0);
+				if (indexes.length > 0) answers.set(q.id, choose(q, q.multiSelect ? indexes : indexes.slice(0, 1)));
+			}
 			// Options toggled on the multi-select question in view, by 0-based index.
 			let checked = new Set<number>();
 			const mdTheme = getMarkdownTheme();
@@ -497,6 +523,7 @@ export default function questionnaire(pi: ExtensionAPI) {
 		description:
 			"Ask the user one or more questions. Use for clarifying requirements, getting preferences, or confirming decisions. For single questions, shows a simple option list. For multiple questions, shows a tab-based interface. Prompts, labels, and descriptions render Markdown; set multiSelect to let the user pick several options. Each option takes a label; value defaults to the label. The run waits for the answer, unless every question has a default and says how to undo it: then it goes on with those after 5 minutes without one, and the user can reverse them later. Ask questions that can go on without the user in a call of their own.",
 		parameters: QuestionnaireParams,
+		outputSchema: QuestionnaireOutput,
 		// A script's deadline would cut the wait short; ask the user only from the session itself.
 		exposure: "model-only",
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
@@ -522,6 +549,9 @@ export default function questionnaire(pi: ExtensionAPI) {
 				if (q.options.length === 0 && !q.allowOther) {
 					return errorResult(`Error: Question "${q.id}" has no options and allowOther is false`, questions);
 				}
+				if (q.prefill !== undefined && (q.prefill.length === 0 || (q.prefill.length > 1 && !q.multiSelect) || valuesOf(q, q.prefill).includes(-1))) {
+					return errorResult(`Error: The prefill of question "${q.id}" has to be the value of one of its options`, questions);
+				}
 				if (!q.default) continue;
 				if (q.default.length === 0 || (q.default.length > 1 && !q.multiSelect) || defaultsOf(q).includes(-1)) {
 					return errorResult(`Error: The default of question "${q.id}" has to be the value of one of its options`, questions);
@@ -539,6 +569,7 @@ export default function questionnaire(pi: ExtensionAPI) {
 				return {
 					content: [{ type: "text", text: "User cancelled the questionnaire" }],
 					details: result,
+					structuredContent: structured(result),
 				};
 			}
 
@@ -557,6 +588,7 @@ export default function questionnaire(pi: ExtensionAPI) {
 			return {
 				content: [{ type: "text", text: answerLines.join("\n") }],
 				details: result,
+				structuredContent: structured(result),
 			};
 		},
 

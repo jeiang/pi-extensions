@@ -3,7 +3,7 @@
 import { globSync, readFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { maskSecrets } from "../../../extensions/guards/secrets.ts";
-import { agentDir } from "../../../extensions/workspace/agent.ts";
+import { agentDir } from "../../../extensions/base/agent.ts";
 
 interface Part {
 	type?: string;

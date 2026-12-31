@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { extname, isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Image } from "@earendil-works/pi-tui";
-import { sessionDir } from "../workspace/cwd.ts";
+import { sessionDir } from "../base/cwd.ts";
 
 const SVG_BLOCK = /^```svg\n([\s\S]*?)\n```/gm;
 // A title after the destination, as in ![alt](shot.png "caption"), is legal Markdown.

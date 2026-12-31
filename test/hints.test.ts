@@ -6,7 +6,7 @@ import { test } from "node:test";
 import codemode from "../extensions/codemode/index.ts";
 import hints, { failureHint, retrievalHint } from "../extensions/hints/index.ts";
 import { commandHints, type Rule, split } from "../extensions/hints/rules.ts";
-import workspace from "../extensions/workspace/index.ts";
+import workspace from "./workspace.ts";
 import { createTestSession, type Reply, scriptedProviders } from "./harness.ts";
 
 const TOOLS = new Set(["run", "sleep", "job", "read", "read_text", "grep", "find", "ls", "write", "replace", "github", "nix", "transfer", "browser"]);
