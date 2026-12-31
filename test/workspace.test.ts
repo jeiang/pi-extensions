@@ -59,6 +59,23 @@ async function session(cwd: string, replies: Reply[]) {
 const toolResults = (s: Awaited<ReturnType<typeof session>>["session"]) =>
 	s.messages.flatMap((m) => (m.role === "toolResult" ? [m.content.map((c) => (c.type === "text" ? c.text : "")).join("")] : []));
 
+test("extension copies share the workspace runtime state", async () => {
+	const a = await import(new URL("../extensions/base/runtime.ts?copy=a", import.meta.url).href);
+	const b = await import(new URL("../extensions/base/runtime.ts?copy=b", import.meta.url).href);
+	const cwd = a.getSessionCwd();
+	const guarded = a.getGuarded();
+	try {
+		a.setSessionCwd("/probe");
+		a.setGuarded(true);
+		assert.equal(b.getSessionCwd(), "/probe");
+		assert.equal(b.getGuarded(), true);
+		assert.equal(b.cwd(), "/probe");
+	} finally {
+		a.setSessionCwd(cwd);
+		a.setGuarded(guarded);
+	}
+});
+
 test("a repository with no commits at session start is guarded once a worktree was used", async () => {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "ws-fresh-")));
 	execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });

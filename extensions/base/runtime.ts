@@ -21,27 +21,48 @@ export const TAKE_TURNS_MS = 30_000;
 /** How long a project's setup command may take in a new worktree. */
 const SETUP_S = 600;
 
-let sessionCwd = process.cwd();
-let repo: Repo | undefined;
-let guarded = false;
-let worktree: Worktree | undefined;
-let request = "";
-let ponytailWarned = false;
+interface RuntimeState {
+	sessionCwd: string;
+	repo: Repo | undefined;
+	guarded: boolean;
+	worktree: Worktree | undefined;
+	request: string;
+	ponytailWarned: boolean;
+	devshells: Map<string, { stamp: string; pending: Promise<Devshell | undefined> }>;
+	devshellErrors: Map<string, string>;
+	/** The devshells to resolve again although nothing at their root changed. */
+	outdated: Set<string>;
+}
 
-export const getRepo = () => repo;
+// pi loads each extension separately, so module-level state would not be shared between them.
+const KEY = Symbol.for("pi-extensions.base.runtime.v1");
+const store = globalThis as typeof globalThis & { [KEY]?: RuntimeState };
+const state = (store[KEY] ??= {
+	sessionCwd: process.cwd(),
+	repo: undefined,
+	guarded: false,
+	worktree: undefined,
+	request: "",
+	ponytailWarned: false,
+	devshells: new Map(),
+	devshellErrors: new Map(),
+	outdated: new Set(),
+});
+
+export const getRepo = () => state.repo;
 export const setRepo = (next: Repo | undefined) => {
-	repo = next;
+	state.repo = next;
 };
-export const getWorktree = () => worktree;
-export const getSessionCwd = () => sessionCwd;
+export const getWorktree = () => state.worktree;
+export const getSessionCwd = () => state.sessionCwd;
 export const setSessionCwd = (next: string) => {
-	sessionCwd = next;
+	state.sessionCwd = next;
 };
-export const getGuarded = () => guarded;
+export const getGuarded = () => state.guarded;
 export const setGuarded = (next: boolean) => {
-	guarded = next;
+	state.guarded = next;
 };
-export const currentRequest = () => request;
+export const currentRequest = () => state.request;
 
 /** macOS names screenshots with a narrow no-break space before AM or PM; a typed path has a plain one. */
 export function withNarrowSpaces(absolute: string): string | undefined {
@@ -52,10 +73,10 @@ export function withNarrowSpaces(absolute: string): string | undefined {
 
 // The file tools read a relative .worktrees/<name> from the main checkout, so run's cwd does too.
 export const cwd = (dir?: string) => {
-	const base = worktree?.path ?? sessionCwd;
+	const base = state.worktree?.path ?? state.sessionCwd;
 	if (!dir) return base;
 	const raw = String(dir);
-	const mapped = repo && worktree && /^\.worktrees(\/|$)/.test(raw) ? join(repo.root, raw) : raw;
+	const mapped = state.repo && state.worktree && /^\.worktrees(\/|$)/.test(raw) ? join(state.repo.root, raw) : raw;
 	return resolve(base, mapped);
 };
 // Built-in tools resolve relative paths against ctx.cwd, which pi cannot change mid-session.
@@ -68,7 +89,7 @@ export const inCwd = <T extends ExtensionContext>(ctx: T, dir: string): T =>
 			return typeof value === "function" ? value.bind(ctx) : value;
 		},
 	});
-export const remap = (path: unknown) => (typeof path === "string" && repo && worktree ? remapPath(path, repo.root, worktree.path) : path);
+export const remap = (path: unknown) => (typeof path === "string" && state.repo && state.worktree ? remapPath(path, state.repo.root, state.worktree.path) : path);
 const READ_ONLY = new Set(["read", "grep", "find", "ls", "read_text"]);
 export const remapRead = (name: string, path: unknown) => {
 	if (READ_ONLY.has(name) && typeof path === "string") {
@@ -77,42 +98,38 @@ export const remapRead = (name: string, path: unknown) => {
 	}
 	const mapped = remap(path);
 	if (!READ_ONLY.has(name)) return mapped;
-	const found = mapped === path || !worktree || existsSync(String(mapped)) ? mapped : path;
+	const found = mapped === path || !state.worktree || existsSync(String(mapped)) ? mapped : path;
 	return typeof found === "string" ? withNarrowSpaces(resolve(cwd(), found)) ?? found : found;
 };
-export const needsWorktree = () => guarded && !worktree;
+export const needsWorktree = () => state.guarded && !state.worktree;
 /** The main checkout's copy of a path its worktree lacks, as for gitignored data that stays behind there. */
 export const mainCopy = (absolute: string) => {
-	const inside = repo && worktree && !existsSync(absolute) ? checkoutRelative(absolute, worktree.path) : undefined;
-	const twin = repo && inside !== undefined ? join(repo.root, inside) : undefined;
+	const inside = state.repo && state.worktree && !existsSync(absolute) ? checkoutRelative(absolute, state.worktree.path) : undefined;
+	const twin = state.repo && inside !== undefined ? join(state.repo.root, inside) : undefined;
 	return twin && existsSync(twin) ? twin : undefined;
 };
-export const inMainCheckout = (path: string) => Boolean(repo && checkoutRelative(resolve(sessionCwd, path.replace(/^@/, "")), repo.root) !== undefined);
+export const inMainCheckout = (path: string) => Boolean(state.repo && checkoutRelative(resolve(state.sessionCwd, path.replace(/^@/, "")), state.repo.root) !== undefined);
 
-const devshells = new Map<string, { stamp: string; pending: Promise<Devshell | undefined> }>();
-const devshellErrors = new Map<string, string>();
-/** The devshells to resolve again although nothing at their root changed. */
-const outdated = new Set<string>();
 export const devshellKey = (dir: string, name = "") => `${findRoot(dir) ?? dir}#${name}`;
 const devshellOf = async (dir: string, name?: string): Promise<Devshell | undefined> => {
 	// A flake created or edited mid-session changes the stamp, so the next command gets its devshell.
 	const stamp = devshellStamp(dir);
 	const key = devshellKey(dir, name);
-	const entry = devshells.get(key);
+	const entry = state.devshells.get(key);
 	if (entry?.stamp === stamp) {
 		const known = await entry.pending;
 		if (!known || intact(known.paths)) return known;
 		// Garbage collection took a part of it; the first call to see that resolves it again.
-		if (devshells.get(key) === entry) devshells.delete(key);
+		if (state.devshells.get(key) === entry) state.devshells.delete(key);
 		return devshellOf(dir, name);
 	}
-	devshellErrors.delete(key);
-	const pending = resolveDevshell(dir, name, outdated.delete(key)).catch((error: Error) => {
-		devshellErrors.set(key, error.message.split("\n").filter((line) => line.trim()).slice(0, 5).join("\n"));
-		devshells.delete(key);
+	state.devshellErrors.delete(key);
+	const pending = resolveDevshell(dir, name, state.outdated.delete(key)).catch((error: Error) => {
+		state.devshellErrors.set(key, error.message.split("\n").filter((line) => line.trim()).slice(0, 5).join("\n"));
+		state.devshells.delete(key);
 		return undefined;
 	});
-	devshells.set(key, { stamp, pending });
+	state.devshells.set(key, { stamp, pending });
 	return pending;
 };
 export const env = async (dir: string, name?: string): Promise<NodeJS.ProcessEnv> => {
@@ -124,27 +141,27 @@ export const env = async (dir: string, name?: string): Promise<NodeJS.ProcessEnv
 	const home = own.DIRENV_DIR?.replace(/^-/, "");
 	if (home && name !== "none" && (dir === home || dir.startsWith(`${home}/`))) return applyEnv(own, devshell);
 	const base = withoutDirenv(own);
-	const launched = base.IN_NIX_SHELL && (name === "none" || findRoot(dir) !== findRoot(sessionCwd)) ? await devshellOf(sessionCwd) : undefined;
+	const launched = base.IN_NIX_SHELL && (name === "none" || findRoot(dir) !== findRoot(state.sessionCwd)) ? await devshellOf(state.sessionCwd) : undefined;
 	return applyEnv(base, devshell, launched);
 };
 /** Why `dir`'s devshell lacks a program: it failed to load, or a Nix file changed since, and then the next command loads it again. */
 export const devshellProblem = async (dir: string, name?: string): Promise<string | undefined> => {
 	const key = devshellKey(dir, name);
-	const error = devshellErrors.get(key);
+	const error = state.devshellErrors.get(key);
 	if (error) return `devshell failed, ran without it:\n${error}`;
-	const devshell = await devshells.get(key)?.pending;
+	const devshell = await state.devshells.get(key)?.pending;
 	const file = devshell && (await newerNixFile(devshell));
 	if (!file) return undefined;
-	devshells.delete(key);
-	outdated.add(key);
+	state.devshells.delete(key);
+	state.outdated.add(key);
 	return `devshell is older than ${file}; the next command loads it again.`;
 };
-export const devshellError = (dir: string, name?: string) => devshellErrors.get(devshellKey(dir, name));
+export const devshellError = (dir: string, name?: string) => state.devshellErrors.get(devshellKey(dir, name));
 
 export const switchTo = (pi: ExtensionAPI, ctx: ExtensionContext, next: Worktree | undefined) => {
-	worktree = next;
-	setSessionDir(ctx, next?.path, repo?.root);
-	pi.appendEntry(ENTRY, next ?? { main: sessionCwd, guarded });
+	state.worktree = next;
+	setSessionDir(ctx, next?.path, state.repo?.root);
+	pi.appendEntry(ENTRY, next ?? { main: state.sessionCwd, guarded: state.guarded });
 	if (next && ctx.hasUI) ctx.ui.notify(`Worktree ${next.path} on ${next.branch}`, "info");
 };
 
@@ -177,7 +194,7 @@ function setupCommand(root: string): string | undefined {
 export function registerRuntime(pi: ExtensionAPI) {
 	pi.on("user_bash", async (event) => {
 		const local = createLocalBashOperations();
-		const dir = worktree?.path ?? event.cwd;
+		const dir = state.worktree?.path ?? event.cwd;
 		const shellEnv = await env(dir);
 		const operations: BashOperations = {
 			exec: (command, _cwd, options) => local.exec(command, dir, { ...options, env: { ...options.env, ...shellEnv } }),
@@ -186,33 +203,33 @@ export function registerRuntime(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
-		sessionCwd = ctx.cwd;
-		repo = await detectRepo(ctx.cwd);
-		guarded = Boolean(repo && !repo.linked && repo.hasCommits);
-		ponytailWarned = false;
+		state.sessionCwd = ctx.cwd;
+		state.repo = await detectRepo(ctx.cwd);
+		state.guarded = Boolean(state.repo && !state.repo.linked && state.repo.hasCommits);
+		state.ponytailWarned = false;
 		const saved = ctx.sessionManager
 			.getBranch()
 			.filter((entry) => entry.type === "custom" && entry.customType === ENTRY)
 			.at(-1);
 		const data = saved?.type === "custom" ? (saved.data as Worktree | { main?: string; guarded?: boolean } | null | undefined) : undefined;
 		if (data && "main" in data && typeof data.main === "string" && existsSync(data.main)) {
-			sessionCwd = data.main;
-			repo = (await detectRepo(data.main)) ?? repo;
-			guarded = data.guarded ?? Boolean(repo && !repo.linked && repo.hasCommits);
-			worktree = undefined;
+			state.sessionCwd = data.main;
+			state.repo = (await detectRepo(data.main)) ?? state.repo;
+			state.guarded = data.guarded ?? Boolean(state.repo && !state.repo.linked && state.repo.hasCommits);
+			state.worktree = undefined;
 			setSessionDir(ctx, data.main);
 		} else {
-			worktree = data && "path" in data && existsSync(data.path) ? data : undefined;
-			setSessionDir(ctx, worktree?.path, repo?.root);
+			state.worktree = data && "path" in data && existsSync(data.path) ? data : undefined;
+			setSessionDir(ctx, state.worktree?.path, state.repo?.root);
 			// Its first commits must not start the guard when this session is resumed.
-			if (repo && !repo.hasCommits) pi.appendEntry(ENTRY, { main: sessionCwd, guarded });
+			if (state.repo && !state.repo.hasCommits) pi.appendEntry(ENTRY, { main: state.sessionCwd, guarded: state.guarded });
 		}
 	});
 
 	pi.on("before_agent_start", (event, ctx) => {
-		if (event.messageType === "user" && !request) request = slug(event.prompt);
-		event.systemPromptOptions.cwd = worktree?.path ?? sessionCwd;
-		if (!repo) return;
+		if (event.messageType === "user" && !state.request) state.request = slug(event.prompt);
+		event.systemPromptOptions.cwd = state.worktree?.path ?? state.sessionCwd;
+		if (!state.repo) return;
 		const skill = event.systemPromptOptions.skills?.find((candidate) => candidate.name === "ponytail");
 		let body: string | undefined;
 		if (skill) {
@@ -223,14 +240,14 @@ export function registerRuntime(pi: ExtensionAPI) {
 			}
 		}
 		if (body) event.systemPromptOptions.sections = { ...event.systemPromptOptions.sections, ponytail: body };
-		else if (!ponytailWarned && ctx.hasUI) {
-			ponytailWarned = true;
+		else if (!state.ponytailWarned && ctx.hasUI) {
+			state.ponytailWarned = true;
 			ctx.ui.notify("The ponytail skill is missing; codebase rules were not injected.", "warning");
 		}
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
 		setSessionDir(ctx, undefined);
-		ponytailWarned = false;
+		state.ponytailWarned = false;
 	});
 }
