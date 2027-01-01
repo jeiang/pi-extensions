@@ -134,7 +134,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", (event, ctx) => {
 		const { sections } = event.systemPromptOptions;
-		if (/^deepseek-/.test(ctx.model?.id ?? "") && pi.getActiveTools().includes("codemode")) sections.habits = HABITS;
+		if (/(^|\/)deepseek-/.test(ctx.model?.id ?? "") && pi.getActiveTools().includes("codemode")) sections.habits = HABITS;
 		else delete sections.habits;
 	});
 
