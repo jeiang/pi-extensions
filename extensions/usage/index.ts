@@ -331,6 +331,12 @@ interface Shared {
 const store = globalThis as typeof globalThis & { [KEY]?: Shared };
 export const usageShared = (): Shared => (store[KEY] ??= { reports: [] });
 
+/** The reports from the provider the current model uses; other providers stay hidden. */
+export function reportsForProvider(reports: Report[], provider: string | undefined): Report[] {
+	const name = SOURCES.find((source) => source.provider === provider)?.name;
+	return name === undefined ? [] : reports.filter((report) => report.name === name);
+}
+
 /** The windows `provider`'s subscription reported last; none without an OAuth login or a report yet. */
 export function providerWindows(provider: string): UsageWindow[] {
 	const name = SOURCES.find((source) => source.provider === provider)?.name;
