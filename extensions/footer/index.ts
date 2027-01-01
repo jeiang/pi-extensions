@@ -4,7 +4,7 @@ import { basename, dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { costsIn, digests, headOf } from "../history/files.ts";
-import { limits, usageLevel, usageShared } from "../usage/index.ts";
+import { limits, reportsForProvider, usageLevel, usageShared } from "../usage/index.ts";
 import { sessionDir, sessionRoot } from "../base/cwd.ts";
 import { costBreakdown, SOURCES, type Totals } from "../base/cost.ts";
 
@@ -141,7 +141,7 @@ export default function (pi: ExtensionAPI) {
 			out.push(percent >= 90 ? theme.fg("error", text) : percent >= 70 ? theme.bold(theme.fg("warning", text)) : theme.fg(percent >= 50 ? "warning" : "muted", text));
 		}
 
-		for (const report of usageShared().reports) {
+		for (const report of reportsForProvider(usageShared().reports, ctx.model?.provider)) {
 			if (!("windows" in report)) continue;
 			const windows = report.windows
 				// A model's own weekly window can be full while the shared ones are not; then it is the one that refuses requests.

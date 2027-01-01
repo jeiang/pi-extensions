@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { attemptFailed, chartLines, dueFor, parseAnthropic, parseCodex, parseOpencodeGo, parseRouterPlus, reportsOf } from "../extensions/usage/index.ts";
+import { attemptFailed, chartLines, dueFor, limits, parseAnthropic, parseCodex, parseOpencodeGo, parseRouterPlus, type Report, reportsForProvider, reportsOf } from "../extensions/usage/index.ts";
 
 test("parses Anthropic limits, marking model-scoped ones", () => {
 	const windows = parseAnthropic({
@@ -69,6 +69,22 @@ test("parses RouterPlus pass allowance and first-day windows", () => {
 		{ label: "pass", percent: 25.5, resetsAt: Date.parse("2027-02-01T00:00:00.000Z") },
 		{ label: "day1", percent: 80, resetsAt: Date.parse("2027-01-02T00:00:00.000Z") },
 	]);
+});
+
+test("shows usage reports for the current model's provider and windows for its model", () => {
+	const reports: Report[] = [
+		{ name: "claude", windows: [{ label: "5h", percent: 10 }] },
+		{ name: "opencode go", windows: [{ label: "5h", percent: 20 }] },
+		{ name: "routerplus", windows: [{ label: "pass", percent: 30 }] },
+	];
+	assert.deepEqual(reportsForProvider(reports, "anthropic"), [reports[0]]);
+	assert.deepEqual(reportsForProvider(reports, "opencode-go"), [reports[1]]);
+	assert.deepEqual(reportsForProvider(reports, "routerplus"), [reports[2]]);
+	assert.deepEqual(reportsForProvider(reports, "google"), []);
+	assert.deepEqual(reportsForProvider(reports, undefined), []);
+	const fable = { label: "7d Fable", percent: 1, scoped: true, model: "Fable" };
+	assert.equal(limits(fable, "claude-fable-5-2"), true);
+	assert.equal(limits(fable, "claude-opus-5-5"), false);
 });
 
 test("ignores malformed payloads", () => {
