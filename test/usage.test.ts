@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { attemptFailed, chartLines, dueFor, parseAnthropic, parseCodex, parseOpencodeGo, reportsOf } from "../extensions/usage/index.ts";
+import { attemptFailed, chartLines, dueFor, parseAnthropic, parseCodex, parseOpencodeGo, parseRouterPlus, reportsOf } from "../extensions/usage/index.ts";
 
 test("parses Anthropic limits, marking model-scoped ones", () => {
 	const windows = parseAnthropic({
@@ -48,11 +48,35 @@ test("parses OpenCode Go rolling, weekly, and monthly windows", () => {
 	]);
 });
 
+test("parses RouterPlus pass allowance and first-day windows", () => {
+	const windows = parseRouterPlus({
+		version: 1,
+		accounts: [
+			{
+				id: "routerplus",
+				label: "RouterPlus (laptop)",
+				windows: [
+					{ id: "pass", kind: "other", label: "Pass, $93 left", usedPercent: 25.5, resetsAt: "2027-02-01T00:00:00.000Z" },
+					{ id: "pass-first-day", kind: "other", label: "First day, $20 left", usedPercent: 80, resetsAt: "2027-01-02T00:00:00.000Z" },
+					{ id: "credit", kind: "other", label: "Credit, $0 left", usedPercent: 100 },
+					{ id: "key-limit", kind: "other", label: "Key daily limit", usedPercent: 10 },
+					{ id: "pass", usedPercent: "bad" },
+				],
+			},
+		],
+	});
+	assert.deepEqual(windows, [
+		{ label: "pass", percent: 25.5, resetsAt: Date.parse("2027-02-01T00:00:00.000Z") },
+		{ label: "day1", percent: 80, resetsAt: Date.parse("2027-01-02T00:00:00.000Z") },
+	]);
+});
+
 test("ignores malformed payloads", () => {
-	for (const payload of [null, "x", [], { limits: "x" }, { rate_limit: [] }, { usage: "x" }]) {
+	for (const payload of [null, "x", [], { limits: "x" }, { rate_limit: [] }, { usage: "x" }, { accounts: "x" }, { accounts: [null] }, { accounts: [{ windows: "x" }] }]) {
 		assert.deepEqual(parseAnthropic(payload), []);
 		assert.deepEqual(parseCodex(payload), []);
 		assert.deepEqual(parseOpencodeGo(payload), []);
+		assert.deepEqual(parseRouterPlus(payload), []);
 	}
 });
 

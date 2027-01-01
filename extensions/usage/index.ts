@@ -88,6 +88,21 @@ export function parseCodex(payload: unknown): UsageWindow[] {
 	});
 }
 
+/** RouterPlus `GET /v1/usage/t3code`: the monthly pass allowance and its first-day cap. */
+export function parseRouterPlus(payload: unknown): UsageWindow[] {
+	if (!isRecord(payload) || !Array.isArray(payload.accounts)) return [];
+	const labels: Record<string, string> = { pass: "pass", "pass-first-day": "day1" };
+	const account = payload.accounts.find((candidate) => isRecord(candidate) && Array.isArray(candidate.windows));
+	if (!isRecord(account) || !Array.isArray(account.windows)) return [];
+	return account.windows.flatMap((window): UsageWindow[] => {
+		if (!isRecord(window) || typeof window.id !== "string" || typeof window.usedPercent !== "number") return [];
+		const label = labels[window.id];
+		if (label === undefined) return [];
+		const resetsAt = typeof window.resetsAt === "string" ? Date.parse(window.resetsAt) : Number.NaN;
+		return [{ label, percent: window.usedPercent, ...(Number.isFinite(resetsAt) ? { resetsAt } : {}) }];
+	});
+}
+
 /** OpenCode Go `GET /zen/go/v1/usage`: rolling (5h), weekly (7d), monthly (30d). */
 export function parseOpencodeGo(payload: unknown): UsageWindow[] {
 	if (!isRecord(payload) || !isRecord(payload.usage)) return [];
@@ -118,6 +133,14 @@ const SOURCES: Source[] = [
 		headers: {},
 		credential: "api-key",
 		parse: parseOpencodeGo,
+	},
+	{
+		provider: "routerplus",
+		name: "routerplus",
+		url: "https://api.routerplus.com/v1/usage/t3code",
+		headers: {},
+		credential: "api-key",
+		parse: parseRouterPlus,
 	},
 ];
 
@@ -213,7 +236,7 @@ async function locked<T>(work: () => Promise<T>): Promise<T | undefined> {
 	}
 }
 
-/** The credential a usage source accepts: OAuth only for Anthropic/Codex, stored API key allowed for OpenCode Go. */
+/** The credential a usage source accepts: OAuth only for Anthropic/Codex, stored API key allowed for OpenCode Go and RouterPlus. */
 async function tokenFor(ctx: ExtensionContext, source: Source): Promise<string | undefined> {
 	const auth = await ctx.modelRegistry.getProviderAuth(source.provider).catch(() => undefined);
 	const key = auth?.auth.apiKey;
@@ -332,7 +355,7 @@ function formatSpan(ms: number): string {
 
 /** One bar per window: used, remaining, and the time to its reset. */
 export function chartLines(reports: Report[], now: number, color: (level: UsageLevel, text: string) => string = (_level, text) => text): string[] {
-	if (reports.length === 0) return ["No subscription logins for anthropic, openai-codex, or opencode-go"];
+	if (reports.length === 0) return ["No subscription logins for anthropic, openai-codex, opencode-go, or routerplus"];
 	return reports.flatMap((report) => {
 		if (!("windows" in report)) return [`${report.name}: ${report.error}`];
 		const lines = report.windows.map((window) => {
@@ -352,7 +375,7 @@ interface Snapshot {
 	at: number;
 }
 
-/** Subscription usage limits (Claude, ChatGPT Codex, OpenCode Go): published for the footer extension, and charted by `/usage`. */
+/** Subscription usage limits (Claude, ChatGPT Codex, OpenCode Go, RouterPlus): published for the footer extension, and charted by `/usage`. */
 export default function (pi: ExtensionAPI) {
 	let pending: Promise<Report[]> | undefined;
 
@@ -396,7 +419,7 @@ export default function (pi: ExtensionAPI) {
 	);
 
 	pi.registerCommand("usage", {
-		description: "Chart subscription usage limits for Claude, ChatGPT Codex, and OpenCode Go",
+		description: "Chart subscription usage limits for Claude, ChatGPT Codex, OpenCode Go, and RouterPlus",
 		handler: async (_args, ctx) => {
 			const snapshot: Snapshot = { reports: await refresh(ctx), at: Date.now() };
 			// An entry is drawn in the transcript and never sent to the model.
