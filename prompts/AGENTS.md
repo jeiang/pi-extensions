@@ -48,6 +48,16 @@ An implementation request authorizes local commits: one working checkpoint
 per logical change, Conventional Commits, only your own changes. Push, open
 a pull request, merge, or deploy only when authorized.
 
+## Research
+
+Shared research notes live in `~/.pi/agent/research/`: one Markdown file per
+topic, named by topic, and a line in its `README.md` with the note and a
+one-line summary. Before research, check that folder. After research worth
+keeping (web sources, comparisons, investigations that later sessions may
+need), write a note there with the date, sources, verified findings, and open
+questions; create the folder or index if missing. Save reusable findings,
+not session memory or transcripts.
+
 ## Habits
 
 Prefer the tool to the shell habit. A `Hints:` block under a result names
