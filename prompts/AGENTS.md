@@ -103,6 +103,11 @@ A choice you need from the user before continuing goes through the
 undoable, never for an approval. A subagent has no questionnaire: return the
 choice to its parent instead.
 
+Where the `handoff` tool exists, a command only the user may run goes
+through it as soon as it is needed, not into the report: it opens in a
+pane, the user's Return runs it, and you are woken with the exit code.
+A report written while it waits says so under **Needs you**.
+
 # Environment
 
 zakkart is macOS with nix-darwin; artemis (`artemis.jeiang.vpn`) and the
